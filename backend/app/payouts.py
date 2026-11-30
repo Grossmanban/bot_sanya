@@ -252,17 +252,19 @@ def employee_view(conn: sqlite3.Connection, user_id: int, today: date) -> dict:
 
 def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: Rates,
               network_id: int | None = None, amounts: dict[int, int] | None = None,
-              included: set[int] | None = None) -> list[dict]:
+              included: set[int] | None = None, show_blocked: bool = False) -> list[dict]:
     """The wizard grid (18.11: the owner enters each person's amount by hand; the accountant's report rules).
     `amounts is None` — the legacy auto mode (pieces × the rates of the day); with `amounts` the manual one:
     entered rubles are the pay, the units for the trainers'/instructors' commission are amount / the person's rate,
     and only the checkbox-`included` people's units count. The period's plan/fact stay as a reference.
-    `rates` are the common rates (the wizard may change them for one payout); personal rates still apply over them."""
+    `rates` are the common rates (the wizard may change them for one payout); personal rates still apply over them.
+    30.11: `show_blocked` also lists the blocked (their open debts can be settled by a payout); commit/edit pass
+    it so a ticked blocked person is present — only the checkbox-`picked` people actually get paid."""
     if date_to < date_from or (date_to - date_from).days > 92:
         raise ServiceError("Период от 1 дня до 3 месяцев", 422, "bad_range")
     manual = amounts is not None
     book = Book.load(conn, rates.as_dict())
-    people = [u for u in svc.list_users(conn) if u["account_state"] != "blocked"]
+    people = [u for u in svc.list_users(conn) if show_blocked or u["account_state"] != "blocked"]
     if network_id is not None:
         people = [u for u in people if u["network_id"] == network_id]
     # first pass — everyone's units at once: a trainer's row may come before his people's (name order)
@@ -333,6 +335,7 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             "user_id": u["id"],
             "name": svc.full_name(u),
             "role": perms.role_of(u),
+            "blocked": u["account_state"] == "blocked",
             "network": nets.get(u["network_id"]),
             "phone": pretty_phone(profile["phone"]) if profile else None,
             "bank": profile["bank"] if profile else None,
@@ -548,7 +551,7 @@ def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, d
         actor = _fresh_actor(conn, actor)
         if not perms.can(actor, "money"):
             raise ServiceError("Выплаты фиксирует только владелец", 403, "owner_only")
-        rows = [r for r in calculate(conn, date_from, date_to, rates, network_id, amounts, included)
+        rows = [r for r in calculate(conn, date_from, date_to, rates, network_id, amounts, included, show_blocked=True)
                 if r["user_id"] in picked]
         if amounts is not None:
             _require_amounts(conn, rows, picked)
@@ -651,7 +654,7 @@ def edit(conn: sqlite3.Connection, actor: dict, batch_id: int, choices: list[dic
         revert(conn, b, 1)
         date_from, date_to = date.fromisoformat(b["period_from"]), date.fromisoformat(b["period_to"])
         rows = [r for r in calculate(conn, date_from, date_to, Rates.from_dict(json.loads(b["rates"])), b["network_id"],
-                                     amounts, included)
+                                     amounts, included, show_blocked=True)
                 if r["user_id"] in picked]
         if amounts is not None:
             _require_amounts(conn, rows, picked)

@@ -137,6 +137,8 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   const [rows, setRows] = useState<PayoutRow[]>([]);
   const [summary, setSummary] = useState<PayoutSummary | null>(null);
   const [include, setInclude] = useState<Record<number, boolean>>({});
+  // 30.11: «Показывать заблокированных» — off by default; on it the blocked appear with their open debts
+  const [showBlocked, setShowBlocked] = useState(false);
   // 18.11: the owner's hand-entered amount per person (the accountant's report rules), "" — not entered yet
   const [amounts, setAmounts] = useState<Record<number, string>>({});
   // the parsed report survives closing the dialog — an accidental tap must not re-run the recognition
@@ -154,7 +156,7 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   async function calc() {
     try {
       const res = await run("calc", () => api.admin.previewPayout({ date_from: from, date_to: to, network_id: network, rates,
-        manual: true, amounts: {}, included: [] }));
+        manual: true, amounts: {}, included: [], show_blocked: showBlocked }));
       if (!res) return;
       setRows(res.rows);
       setSummary(res.summary);
@@ -169,10 +171,11 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   }
 
   /** recalculate with what is entered now: the commissions and the settling come back from the server */
-  async function recalc(keepTicks = true) {
+  async function recalc(keepTicks = true, blocked = showBlocked) {
     try {
       const res = await api.admin.previewPayout({ date_from: from, date_to: to, network_id: network, rates,
-        manual: true, amounts: entered, included: rows.filter((r) => include[r.user_id]).map((r) => r.user_id) });
+        manual: true, amounts: entered, included: rows.filter((r) => include[r.user_id]).map((r) => r.user_id),
+        show_blocked: blocked });
       setRows(res.rows);
       setSummary(res.summary);
       if (!keepTicks) {
@@ -320,6 +323,11 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
               {dayMonth(from)} – {dayMonth(to)} · впишите сумму каждому по отчёту бухгалтера — штуки и тренерские посчитаются сами.
               Галочка — человек в выплате, без галочки — мимо. {summary ? `План/факт за период — справка под именем.` : ""}
             </p>
+            <label className="flex items-center gap-2 px-5 pb-3 text-sm md:px-6">
+              <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={showBlocked}
+                     onChange={(e) => { setShowBlocked(e.target.checked); void recalc(true, e.target.checked); }} />
+              <span className="text-muted-foreground">Показывать заблокированных</span>
+            </label>
             {rows.length === 0 ? (
               <p className="px-5 pb-5 text-sm text-muted-foreground md:px-6">За период нет людей: ни планов, ни начислений.</p>
             ) : (
@@ -482,7 +490,11 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
           {on && <Check className="size-4" />}
         </button>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-semibold">{row.name}</p>
+          <p className="truncate font-semibold">{row.name}
+            {row.blocked && (
+              <span className="ml-2 inline-block rounded-md bg-cancel/10 px-1.5 py-0.5 align-middle text-[11px] font-semibold text-cancel">Заблокирован</span>
+            )}
+          </p>
           <p className="text-xs text-muted-foreground">
             {ROLE_TITLES[row.role]}{row.network ? ` · ${row.network}` : ""}
             {(row.plan_volume || row.personal_volume) ? ` · за период: план ${row.plan_volume ?? 0} / факт ${row.personal_volume} шт.` : ""}

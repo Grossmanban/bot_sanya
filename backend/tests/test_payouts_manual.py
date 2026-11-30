@@ -260,3 +260,61 @@ class Http:
 
     def post_raw(self, path, tg_id, data: bytes, content_type="image/png"):
         return self.inner.post(path, content=data, headers={**headers(tg_id), "Content-Type": content_type})
+
+
+# ---------------------------------------------------------------- 30.11: «Показывать заблокированных»
+
+
+def test_blocked_are_hidden_by_default_and_shown_with_the_toggle(conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    did(conn, petya, WEEK[0], 10)
+    finance.create(conn, owner, ivan["id"], "deduction", 1440, "Вычет", svc.new_key())
+    finance.create(conn, owner, ivan["id"], "fine", None, "Штраф", svc.new_key(), units=23)  # 23 × 120 = 2760
+    svc.set_account_state(conn, owner, ivan["id"], "blocked", "Долг", svc.new_key())
+    default = rows_of(conn, WEEK[0], WEEK[-1], {}, set())
+    assert ivan["id"] not in default and petya["id"] in default
+    shown = {r["user_id"]: r for r in payouts.calculate(conn, WEEK[0], WEEK[-1], payouts.Rates.from_dict(None),
+                                                        None, {}, set(), show_blocked=True)}
+    assert shown[ivan["id"]]["blocked"] is True
+    assert sum(t["amount"] for t in shown[ivan["id"]]["open_debts"]) == 4200
+    assert shown[petya["id"]]["blocked"] is False
+
+
+def test_a_blocked_person_with_nothing_to_pay_stays_out(conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    svc.set_account_state(conn, owner, petya["id"], "blocked", "Ушёл", svc.new_key())
+    shown = {r["user_id"]: r for r in payouts.calculate(conn, WEEK[0], WEEK[-1], payouts.Rates.from_dict(None),
+                                                        None, {}, set(), show_blocked=True)}
+    assert petya["id"] not in shown  # no shifts, no money — nothing to pay
+
+
+def test_a_payout_settles_a_blocked_persons_debt(conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    ded = finance.create(conn, owner, ivan["id"], "deduction", 1440, "Вычет", svc.new_key()).tx
+    fine = finance.create(conn, owner, ivan["id"], "fine", None, "Штраф", svc.new_key(), units=23).tx  # 2760
+    svc.set_account_state(conn, owner, ivan["id"], "blocked", "Долг", svc.new_key())
+    batch = payouts.commit(conn, owner, "Долг Сабира", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                           [{"user_id": ivan["id"], "amount": 4200}], [], [], svc.new_key())
+    item = next(i for i in batch["items"] if i["user_id"] == ivan["id"])
+    assert item["total"] == 0 and item["deductions"] == 1440 and item["fines"] == 2760
+    assert finance.get(conn, ded["id"])["status"] == "offset"
+    assert finance.get(conn, fine["id"])["status"] == "offset"
+    # editing the same payout keeps the blocked person and recalculates
+    payouts.edit(conn, owner, batch["id"], [{"user_id": ivan["id"], "amount": 5000}], svc.new_key())
+    item = next(i for i in payouts.batch(conn, batch["id"])["items"] if i["user_id"] == ivan["id"])
+    assert item["total"] == 800  # 5000 − 4200
+
+
+def test_preview_show_blocked_over_http(conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    finance.create(conn, owner, ivan["id"], "deduction", 1440, "Вычет", svc.new_key())
+    svc.set_account_state(conn, owner, ivan["id"], "blocked", "Долг", svc.new_key())
+    client = Http(conn)
+    body = {"date_from": WEEK[0].isoformat(), "date_to": WEEK[-1].isoformat(), "network_id": north["id"],
+            "manual": True, "amounts": {}, "included": []}
+    r = client.inner.post("/api/admin/payouts/preview", json=body, headers=headers(owner["telegram_id"]))
+    assert r.status_code == 200 and ivan["id"] not in {x["user_id"] for x in r.json()["rows"]}
+    r = client.inner.post("/api/admin/payouts/preview", json={**body, "show_blocked": True},
+                          headers=headers(owner["telegram_id"]))
+    rows = {x["user_id"]: x for x in r.json()["rows"]}
+    assert r.status_code == 200 and rows[ivan["id"]]["blocked"] is True

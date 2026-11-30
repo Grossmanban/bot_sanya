@@ -1248,6 +1248,8 @@ export interface PayoutRow {
   user_id: number;
   name: string;
   role: Role;
+  /** 30.11: the person is blocked — shown only with «Показывать заблокированных», badge in the row */
+  blocked?: boolean;
   network: string | null;
   phone: string | null;
   bank: string | null;
@@ -1840,7 +1842,9 @@ export const api = {
     payoutExcel: (id: number) => post<{ ok: boolean }>(`/api/admin/payouts/${id}/excel`, {}),
     previewPayout: (body: { date_from: string; date_to: string; network_id: number | null; rates: PayoutRates;
       /** 18.11: the manual wizard — the entered amounts (user_id → ₽) and the checkbox-included people */
-      manual?: boolean; amounts?: Record<number, number>; included?: number[] }) =>
+      manual?: boolean; amounts?: Record<number, number>; included?: number[];
+      /** 30.11: also list the blocked so their open debts can be settled (off by default) */
+      show_blocked?: boolean }) =>
       post<{ rows: PayoutRow[]; rates: PayoutRates; summary: PayoutSummary }>("/api/admin/payouts/preview", body),
     resetLazyPool: (key: string) =>
       post<{ since: string }>("/api/admin/lazy-pool/reset", { idempotency_key: key }),

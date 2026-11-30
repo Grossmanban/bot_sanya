@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-11-24 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-11-30 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -88,7 +88,10 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 выплаты `POST /api/admin/payouts/preview` (18.11: `manual: true` + `amounts` + `included` — ручные суммы; без них —
 легаси-авторасчёт; 19.11: в ручном режиме `pieces_pay` = введённой сумме, `lazy_units` = 0 — копилка не режет сумму;
 24.11: каждая строка несёт `open_debts [{id, type, amount, pieces, event_date}]` — активные вычеты и штрафы человека
-старыми первыми, мастер вычитает их из вписанной суммы живьём), `POST /api/admin/payouts` (choices с `amount`), `GET /api/admin/payouts(/{id})` (в списке — флаг `ocr`),
+старыми первыми, мастер вычитает их из вписанной суммы живьём; 30.11: `show_blocked: bool` — показать заблокированных
+в списке, по умолчанию `false`; строка несёт `blocked: bool`), `POST /api/admin/payouts` (choices с `amount`; отмеченный
+заблокированный принимается — сервер включает заблокированных в расчёт фиксации, в выплату идут только отмеченные),
+`GET /api/admin/payouts(/{id})` (в списке — флаг `ocr`),
 `POST /api/admin/payouts/{id}/edit|annul|excel` · `POST /api/admin/lazy-pool/reset` (18.11: обнулить копилки налога на лень) ·
 `POST /api/admin/payouts/parse-photo?network_id=` (18.11: raw-картинка ведомости → строки с сопоставлением; 409 `ocr_not_configured`) ·
 продуктовые выплаты `POST /api/admin/alice/payout/preview|commit`.
@@ -169,3 +172,5 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
   `location_bonus` в карточке смены, `assign_points` в грантах, `pricing.point_locked` в `GET /api/me`, `location: null`
   в сменах; новые `GET/POST /api/admin/assign`, `POST /api/admin/assign/notice`; `kind` у шаблонов; `/api/admin/points`
   дописан в справочник (раньше не был описан).
+- 2026-11-30 — мастер выплат: `show_blocked` в `POST /api/admin/payouts/preview` (показать заблокированных,
+  по умолчанию `false`), `blocked` в строке; фиксация/правка принимают отмеченного заблокированного.

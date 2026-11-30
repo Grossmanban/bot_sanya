@@ -109,6 +109,10 @@ echo "0 4 * * * root cd $DIR && docker compose exec -T app python scripts/backup
 say "Жду HTTPS-сертификат"
 for _ in $(seq 1 30); do
   if curl -s -m 5 -o /dev/null "https://$DOMAIN/healthz"; then
+    # 30.11: не даём диску забиваться остатками сборки — убираем «висячие» образы и кэш сборки старше суток.
+    # Тегованные образы (в т.ч. rollback-* и образы соседнего проекта) не трогаем; чистка не должна ронять деплой.
+    docker image prune -f >/dev/null 2>&1 || true
+    docker builder prune -af --filter until=24h >/dev/null 2>&1 || true
     printf '\n\033[1;32mГотово!\033[0m Mini App: https://%s\nНапишите боту /start.\n' "$DOMAIN"
     exit 0
   fi
