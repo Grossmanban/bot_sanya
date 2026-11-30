@@ -1,5 +1,6 @@
-"""18.11: личные разрешения из «Команды» — рассылка всем (тренеру — вне своей сети) и онбординг без админа;
-19.11: третье — «Распределение по всем точкам» (подтверждается тестами test_points_assign.py)."""
+"""Личные разрешения из «Команды»: рассылка всем (тренеру — вне своей сети), онбординг без админа,
+«Распределение по всем точкам» (подтверждается тестами test_points_assign.py). 30.11: формат — список
+capability в user_grants, выдаётся почти всё (см. test_granular_grants.py)."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -32,11 +33,7 @@ def client_of(conn):
 
 
 def grant(conn, owner, user_id, **flags):
-    svc.set_grants(conn, owner, user_id, flags.get("broadcast_all"), flags.get("onboarding"), svc.new_key(),
-                   flags.get("assign_points"))
-
-
-NONE = {"broadcast_all": False, "onboarding": False, "assign_points": False}  # 19.11: the third toggle exists too
+    svc.set_grants(conn, owner, user_id, flags, svc.new_key())
 
 
 # ---------------------------------------------------------------- the toggles themselves
@@ -44,18 +41,21 @@ NONE = {"broadcast_all": False, "onboarding": False, "assign_points": False}  # 
 
 def test_grants_change_only_what_is_sent(conn, make_user):
     owner, trainer, mine, theirs, plain, north, south = setup_world(conn, make_user)
-    user, flags, changed = svc.set_grants(conn, owner, plain["id"], True, None, key())
-    assert changed and flags == {**NONE, "broadcast_all": True}
+    user, flags, changed = svc.set_grants(conn, owner, plain["id"], {"broadcast_all": True}, key())
+    assert changed and flags == ["broadcast_all"]
     assert svc.grants_of(svc.get_user(conn, plain["id"])) == flags
-    # the same key again — idempotent
-    _, flags2, changed2 = svc.set_grants(conn, owner, plain["id"], None, True, key())
-    assert changed2 and flags2 == {**NONE, "broadcast_all": True, "onboarding": True}  # broadcast_all untouched
+    # a new key adds the second grant, the first stays
+    _, flags2, changed2 = svc.set_grants(conn, owner, plain["id"], {"registrations": True}, key())
+    assert changed2 and flags2 == ["broadcast_all", "registrations"]
     with pytest.raises(svc.ServiceError) as e:
-        svc.set_grants(conn, owner, plain["id"], None, None, svc.new_key())
+        svc.set_grants(conn, owner, plain["id"], {}, svc.new_key())
     assert e.value.code == "empty"
-    # 19.11: the third toggle goes the same way — on a plain employee, any role
-    _, flags3, changed3 = svc.set_grants(conn, owner, plain["id"], None, None, svc.new_key(), True)
-    assert changed3 and flags3 == {**flags2, "assign_points": True}
+    # the third toggle goes the same way — on a plain employee, any role
+    _, flags3, changed3 = svc.set_grants(conn, owner, plain["id"], {"assign_points": True}, svc.new_key())
+    assert changed3 and flags3 == ["assign_points", "broadcast_all", "registrations"]
+    # taking one back leaves the others
+    _, flags4, _ = svc.set_grants(conn, owner, plain["id"], {"broadcast_all": False}, svc.new_key())
+    assert flags4 == ["assign_points", "registrations"]
 
 
 def test_only_owners_and_admins_flip_the_toggles(conn, make_user):
@@ -63,13 +63,14 @@ def test_only_owners_and_admins_flip_the_toggles(conn, make_user):
     client = client_of(conn)
     th = headers(trainer["telegram_id"], "Вера", "Петров", None)
     r = client.post(f"/api/admin/team/{mine['id']}/grants",
-                    json={"broadcast_all": True, "idempotency_key": key()}, headers=th)
+                    json={"grants": {"broadcast_all": True}, "idempotency_key": key()}, headers=th)
     assert r.status_code == 403
     # the owner over HTTP
     r = client.post(f"/api/admin/team/{mine['id']}/grants",
-                    json={"broadcast_all": True, "onboarding": True, "idempotency_key": key()}, headers=headers(999))
+                    json={"grants": {"broadcast_all": True, "registrations": True}, "idempotency_key": key()},
+                    headers=headers(999))
     assert r.status_code == 200, r.text
-    both = {**NONE, "broadcast_all": True, "onboarding": True}
+    both = ["broadcast_all", "registrations"]
     assert r.json()["grants"] == both
     assert r.json()["user"]["grants"] == both
     # the team list carries the flags for the switches
@@ -77,14 +78,14 @@ def test_only_owners_and_admins_flip_the_toggles(conn, make_user):
     assert item["grants"] == both
     # an owner needs no grant; a pending person can't get one
     with pytest.raises(svc.ServiceError) as e:
-        svc.set_grants(conn, owner, owner["id"], True, None, svc.new_key())
+        svc.set_grants(conn, owner, owner["id"], {"broadcast_all": True}, svc.new_key())
     assert e.value.code == "owner"
     newbie, _ = svc.create_registration(conn, 777, "new", "Новый", "Человек")
     with pytest.raises(svc.ServiceError) as e:
-        svc.set_grants(conn, owner, newbie["id"], True, None, svc.new_key())
+        svc.set_grants(conn, owner, newbie["id"], {"broadcast_all": True}, svc.new_key())
     assert e.value.code == "not_found"
     with pytest.raises(svc.ServiceError) as e:
-        svc.set_grants(conn, owner, mine["id"], None, None, svc.new_key())
+        svc.set_grants(conn, owner, mine["id"], {}, svc.new_key())
     assert e.value.code == "empty"
 
 
@@ -97,7 +98,7 @@ def test_employee_broadcasts_to_everyone_with_the_grant(conn, make_user):
     ph = headers(plain["telegram_id"], "Иван", "Петров", "ivan")
     # before: no admin panel, no capabilities
     me = client.get("/api/me", headers=ph).json()
-    assert me["capabilities"] == [] and me["user"]["grants"] == NONE
+    assert me["capabilities"] == [] and me["user"]["grants"] == []
     assert client.get("/api/admin/broadcasts", headers=ph).status_code == 403
 
     grant(conn, owner, plain["id"], broadcast_all=True)
@@ -139,7 +140,7 @@ def test_without_the_grant_the_old_fences_hold(conn, make_user):
     people = svc.broadcast_recipients(conn, ["working"], actor=svc.get_user(conn, trainer["id"]))
     assert {u["id"] for u in people} == {mine["id"]}
     # an employee with the onboarding grant (no broadcast one) still broadcasts to nobody new
-    grant(conn, owner, plain["id"], onboarding=True)
+    grant(conn, owner, plain["id"], registrations=True)
     assert svc.broadcast_recipients(conn, ["working"], actor=svc.get_user(conn, plain["id"])) == []
 
 
@@ -152,7 +153,7 @@ def test_onboarding_without_an_admin_with_the_grant(conn, make_user):
     ph = headers(plain["telegram_id"], "Иван", "Петров", "ivan")
     assert client.get("/api/admin/onboarding", headers=ph).status_code == 403
 
-    grant(conn, owner, plain["id"], onboarding=True)
+    grant(conn, owner, plain["id"], registrations=True)
     assert client.get("/api/admin/onboarding", headers=ph).status_code == 200
     me = client.get("/api/me", headers=ph).json()
     assert "registrations" in me["capabilities"]
@@ -162,23 +163,23 @@ def test_onboarding_without_an_admin_with_the_grant(conn, make_user):
 
 def test_a_grant_holder_decides_a_registration_in_the_bot(conn, make_user):
     owner, trainer, mine, theirs, plain, north, south = setup_world(conn, make_user)
-    grant(conn, owner, plain["id"], onboarding=True)
+    grant(conn, owner, plain["id"], registrations=True)
     actor = svc.get_user_by_tg(conn, plain["telegram_id"])
     assert perms.can(actor, "registrations")  # what bot.allowed() checks for the «reg:» buttons
 
 
 def test_grants_do_not_manage_anyone_and_die_with_the_account(conn, make_user):
     owner, trainer, mine, theirs, plain, north, south = setup_world(conn, make_user)
-    grant(conn, owner, plain["id"], broadcast_all=True, onboarding=True)
+    grant(conn, owner, plain["id"], broadcast_all=True, registrations=True)
     actor = svc.get_user(conn, plain["id"])
-    # a granted employee manages nobody — not even their own network neighbours
+    # a granted employee manages nobody by role — the grant opens only its own capability
     assert not perms.manages(actor, svc.get_user(conn, mine["id"])) and not perms.manages(actor, actor)
     assert not perms.sees_everyone(actor)
-    # the team list still shows only themselves
+    # 30.11: the people picker opens for any grant holder — the whole team, read-only
     client = client_of(conn)
     items = client.get("/api/admin/team", headers=headers(plain["telegram_id"], "Иван", "Петров", "ivan")).json()["items"]
-    assert [u["id"] for u in items] == [plain["id"]]
-    # a blocked account loses everything, flag or not
+    assert {u["id"] for u in items} == {owner["id"], trainer["id"], mine["id"], theirs["id"], plain["id"]}
+    # a blocked account loses everything, grant or not
     svc.set_account_state(conn, owner, plain["id"], "blocked", "проверка", svc.new_key())
     actor = svc.get_user(conn, plain["id"])
     assert not perms.is_staff(actor) and perms.capabilities(actor) == []

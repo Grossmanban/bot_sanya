@@ -1111,7 +1111,11 @@ class Notifier:
         what = "профиля" if req["kind"] == "profile" else "реквизитов для выплат"
         user = svc.get_user(self.conn, req["user_id"])
         name, place = who(user), "«Команда» → «Изменения профилей»"
-        chats = svc.owner_telegram_ids() if req["kind"] == "payment" else svc.admin_telegram_ids(self.conn)
+        # 30.11: personal grants decide too — payment details: money, profile data: profiles
+        if req["kind"] == "payment":
+            chats = sorted(set(svc.owner_telegram_ids()) | svc.granted_telegram_ids(self.conn, "money"))
+        else:
+            chats = sorted(set(svc.admin_telegram_ids(self.conn)) | svc.granted_telegram_ids(self.conn, "profiles"))
         if digest.on(self.conn):  # the digest carries the line without the button (19.11)
             await self.staff_notice(chats, f"📝 {name}: заявка на изменение {what} — {place}", "staff")
             return
@@ -1757,7 +1761,8 @@ class Notifier:
         user = svc.get_user(self.conn, tx["user_id"])
         text = (f"🧾 <b>Заявка на штраф</b> от тренера {who(trainer)}\n{who(user)}: <b>{finance.staff_text(tx)}</b>\n"
                 f"Причина: {escape(tx['reason'])}")
-        for chat in svc.admin_telegram_ids(self.conn):  # owners and admins decide
+        # owners, admins and personal approve_fines grants decide (30.11)
+        for chat in sorted(set(svc.admin_telegram_ids(self.conn)) | svc.granted_telegram_ids(self.conn, "approve_fines")):
             await self._photo_or_text(chat, tx["media_file_id"], text, fine_decision_keyboard(tx["id"]))
 
     async def tx_created(self, tx: dict, actor: dict) -> None:

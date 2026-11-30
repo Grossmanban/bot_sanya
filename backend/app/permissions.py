@@ -33,9 +33,8 @@ def is_staff(user: dict | None) -> bool:
     """Has the admin panel at all (scope may still be limited for trainers)."""
     if not user or user["status"] != "approved" or user["account_state"] == "blocked":
         return False
-    # a personal grant from «Команда» opens the panel too, even for a plain employee (18.11)
-    return role_of(user) in (OWNER, ADMIN, TRAINER, INSTRUCTOR) or has_grant(user, "broadcast_all") \
-        or has_grant(user, "registrations") or has_grant(user, "assign_points")
+    # any personal grant from «Команда» opens the panel too, even for a plain employee (30.11)
+    return role_of(user) in (OWNER, ADMIN, TRAINER, INSTRUCTOR) or bool(user.get("grants"))
 
 
 def sees_everyone(user: dict | None) -> bool:
@@ -96,28 +95,67 @@ CAN = {
     "grants": {OWNER, ADMIN},       # 18.11: the personal toggles in «Команда» (broadcasts to everyone, onboarding)
 }
 
-# 18.11: personal grants — the users columns the toggles in «Команда» set; they widen CAN for this one person
-GRANTS = {
-    "broadcast_all": "can_broadcast_all",     # may write to everyone; a trainer — outside their network too
-    "broadcast_network": "can_broadcast_all",  # the grant also opens the «Рассылка» section itself
-    "registrations": "can_onboard",            # onboarding: questionnaires, training, hiring — without an admin
-    "assign_points": "can_assign_points",      # 19.11: may put ANY employee on any point, outside their network
+# 30.11: personal grants live in user_grants (a list of capabilities in user["grants"]). Everything except
+# roles/grants can be granted from «Команда» — those two would let the holder promote themselves.
+GRANTABLE = frozenset(CAN) - {"roles", "grants"}
+
+# a granted capability may open related ones: «Рассылка всем» also opens the «Рассылка» section itself
+GRANT_IMPLIES = {"broadcast_all": ("broadcast_network",)}
+
+# the granting UI reads this catalog (GET /api/admin/grants-catalog): Russian title, hint, group
+GRANT_GROUPS = ("Финансы", "Смены и график", "Люди", "Связь", "Настройки и материалы")
+GRANT_CATALOG = {
+    "money": ("Выплаты и деньги", "Мастер выплат, вычеты, личные ставки и налог на лень — по всей команде", "Финансы"),
+    "fine_direct": ("Штрафы без согласования", "Назначать и отменять штрафы любому сотруднику сразу", "Финансы"),
+    "fine_request": ("Штрафы на согласование", "Предлагать штрафы — их утверждает владелец или администратор", "Финансы"),
+    "approve_fines": ("Согласование штрафов", "Утверждать или отклонять предложенные штрафы", "Финансы"),
+    "forgive_fines": ("Прощение штрафов", "Прощать штрафы любому сотруднику", "Финансы"),
+    "bonus": ("Бонусы", "Начислять бонусы любому сотруднику", "Финансы"),
+    "schedule": ("График смен", "Править и удалять смены любого сотрудника", "Смены и график"),
+    "raspred": ("Распред", "Списки смен для рабочего чата по всей команде", "Смены и график"),
+    "assign_points": ("Распределение по точкам", "Ставить любого сотрудника на любую точку, вне сети", "Смены и график"),
+    "review": ("Отчёты и журнал", "Отчёты, дисциплина и журнал финансов по всей команде", "Смены и график"),
+    "work_status": ("Статус работы", "Переключать «Работаю / Не работаю» любому сотруднику", "Смены и график"),
+    "pause": ("Пауза", "Ставить и снимать паузу любому сотруднику", "Смены и график"),
+    "global_actual": ("Факт дня", "Глобальный факт дня и массовое аннулирование штрафов за день", "Смены и график"),
+    "export": ("Выгрузка", "Экспорт таблицы смен по всей команде", "Смены и график"),
+    "registrations": ("Онбординг", "Анкеты, обучение и приём в команду — без согласования с админом", "Люди"),
+    "profiles": ("Профили", "Правка данных сотрудников и решение заявок на изменения", "Люди"),
+    "remind_profiles": ("Напоминания о профиле", "«Напомнить о заполнении» по всей команде", "Люди"),
+    "block": ("Блокировка", "Блокировать и разблокировать сотрудников, скрывать из списка", "Люди"),
+    "networks": ("Сети", "Создание и правка сетей, привязка тренеров и инструкторов", "Люди"),
+    "all_people": ("Цели и события всей команды", "Общекомандные цели и события, не только своей сети", "Люди"),
+    "invites": ("Приглашения", "Инвайты, QR-коды и обновление ссылок доступа", "Люди"),
+    "access_log": ("Попытки доступа", "Журнал попыток входа и восстановление доступа", "Люди"),
+    "groups": ("Группы Telegram", "«Предзакреп» / «Основная команда»: режимы и состав", "Люди"),
+    "products": ("Продукты «Работа»", "Выдача и отзыв доступа к продуктам сотрудникам", "Люди"),
+    "broadcast_all": ("Рассылка всем", "Рассылки всей команде; включает и право «Рассылка»", "Связь"),
+    "broadcast_network": ("Рассылка", "Раздел «Рассылка»; личный грант действует на всю команду", "Связь"),
+    "alice": ("Алиса и Плюс", "Модерация выполнений, QR-коды и статистика продуктов «Работа»", "Связь"),
+    "settings": ("Настройки", "Настройки приложения, шаблоны текстов и причин", "Настройки и материалы"),
+    "points": ("Точки", "Создание и правка точек, надбавки за точку", "Настройки и материалы"),
+    "manuals": ("Методички", "Создание, выдача и отзыв методичек", "Настройки и материалы"),
 }
+
+# granting these asks for a confirmation in the UI — real money, disabling people, mass annulment
+DANGEROUS_GRANTS = {"money", "block", "global_actual"}
 
 
 def has_grant(user: dict | None, capability: str) -> bool:
-    column = GRANTS.get(capability)
-    return bool(column and user and user.get(column))
+    if not user:
+        return False
+    grants = user.get("grants") or ()
+    return capability in grants or any(capability in GRANT_IMPLIES.get(g, ()) for g in grants)
 
 
 def can(actor: dict | None, capability: str, target: dict | None = None) -> bool:
     if not actor or not is_staff(actor):
         return False
-    if not (has_grant(actor, capability) or role_of(actor) in CAN[capability]):
+    if has_grant(actor, capability):
+        return True  # a personal grant acts on the whole team, like an admin's (30.11)
+    if role_of(actor) not in CAN[capability]:
         return False
-    if target is not None and not manages(actor, target):
-        return False
-    return True
+    return target is None or manages(actor, target)
 
 
 def capabilities(user: dict) -> list[str]:

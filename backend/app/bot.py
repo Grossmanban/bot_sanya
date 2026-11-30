@@ -567,7 +567,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         if actor is None:
             return
         only = None
-        if not perms.sees_everyone(actor):
+        if not perms.sees_everyone(actor) and not perms.has_grant(actor, "review"):
             only = {u["id"] for u in svc.list_users(conn) if perms.manages(actor, u)}
         people = finance.summary(conn, only)
         if not people:

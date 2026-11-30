@@ -57,8 +57,11 @@
 (`work-status`, 18.11: `{work_status}` — переключают только начальники: инструктор своим, тренер своей сети, админ/владелец любому; 403 у чужих;
 `rates` (19.11): тело с `fines_exempt` — при `true` висящие нарушения и неявки человека прощаются, ответ несёт `cleared {violations, no_shows}`) ·
 `POST /api/admin/team/{uid}/hide` `{on}` (19.11, право `block`): «Скрыть»/«Вернуть» заблокированного — только заблокированных (иначе 409 `not_blocked`), `users.hidden_at`, событие `MEMBER_HIDDEN`; разблокировка снимает скрытие сама ·
-`POST /api/admin/team/{uid}/grants` — личные разрешения `{broadcast_all?, onboarding?, assign_points?}` (owner/admin, 18.11;
-24.11 — третье, «Распределение по всем точкам», любой роли; в `GET /api/me` и «Команде» поля приходят как `grants`) ·
+`POST /api/admin/team/{uid}/grants` — личные разрешения (30.11): тело `{grants: {capability: bool}, idempotency_key}` —
+частичная карта, выдаётся любая capability кроме `roles`/`grants` (422 `bad_capability`), цель — approved, не владелец
+(409 `owner`), не себе (409 `self`), не заблокированный (409 `blocked`); ответ `{user, grants: [capability…], changed}`,
+в `GET /api/me` и «Команде» `grants` — список capability · `GET /api/admin/grants-catalog` (право `grants`) — каталог
+выдаваемых прав: `{groups, items: [{capability, title, hint, group, danger, implies}]}` ·
 инвайты `GET/POST /api/admin/invites`, `/{id}/revoke|qr`, `POST /api/admin/invites/rotate` · попытки доступа
 `GET /api/admin/access-attempts`, `POST /api/admin/access-attempts/restore` · группы `GET/POST /api/admin/groups(/check|/invite|/mode|/not-newbie|/remove)`.
 
@@ -135,6 +138,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 - 2026-11-17 — страница создана по всем маршрутам коммита `78c73da`.
 - 2026-11-18 — добавлен `POST /api/admin/team/{uid}/grants` (личные разрешения), поле `grants` в user.
+- 2026-11-30 — гранты гранулярные: тело `{grants: {capability: bool}}`, ответ-список, `GET /admin/grants-catalog`;
+  видимость списков по capability (`visible/visible_ids`), справочники людей/сетей и профиль — держателю любого гранта.
 - 2026-11-18 — превью/коммит выплат: `manual`/`amounts`/`included`/`amount`; новый `POST /api/admin/lazy-pool/reset`.
 - 2026-11-18 — добавлен `POST /api/admin/payouts/parse-photo` («Заполнить по фото»), флаг `ocr` в списке выплат.
 - 2026-11-18 — `GET /api/admin/team`: держателю `money` приходит `lazy_pool` (копилка налога на лень, шт.).

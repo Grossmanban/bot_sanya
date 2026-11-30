@@ -22,9 +22,10 @@ KEYS = ("review", "no_show", "actual_missing", "actual_overdue", "fines_pending"
 ALICE_GIVE_UP = 20  # alice.deliver stops retrying after this many attempts
 
 
-def scope(conn: sqlite3.Connection, viewer: dict) -> set[int] | None:
-    """None — everyone; otherwise the ids the viewer manages (themselves included, like the lists)."""
-    if perms.sees_everyone(viewer):
+def scope(conn: sqlite3.Connection, viewer: dict, capability: str | None = None) -> set[int] | None:
+    """None — everyone; otherwise the ids the viewer manages (themselves included, like the lists).
+    A personal grant of the capability opens everyone too (30.11)."""
+    if perms.sees_everyone(viewer) or (capability and perms.has_grant(viewer, capability)):
         return None
     return {u["id"] for u in svc.list_users(conn) if u["id"] == viewer["id"] or perms.manages(viewer, u)}
 
@@ -39,13 +40,14 @@ def unmarked(conn: sqlite3.Connection, viewer: dict, day: date, with_violations:
         """SELECT user_id FROM attendance_violations WHERE kind = 'unmarked' AND week_start_date = ?""",
         (day.isoformat(),))}
     return [u for u in violations.unmarked(conn, day)
-            if u["id"] not in taken and (perms.sees_everyone(viewer) or perms.manages(viewer, u))]
+            if u["id"] not in taken
+            and (perms.sees_everyone(viewer) or perms.has_grant(viewer, "schedule") or perms.manages(viewer, u))]
 
 
 def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) -> dict[str, int]:
     today = today or today_local()
     out = {k: 0 for k in KEYS}
-    only = scope(conn, viewer)
+    only = scope(conn, viewer, "review")
 
     def mine(user_id: int) -> bool:
         return only is None or user_id in only
@@ -96,9 +98,10 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
         out["payment_changes"] = conn.execute(
             "SELECT COUNT(*) FROM profile_requests WHERE kind = 'payment' AND status = 'pending'").fetchone()[0]
     if perms.can(viewer, "schedule"):
+        sched = scope(conn, viewer, "schedule")
         out["urgent"] = sum(1 for r in conn.execute(
             "SELECT user_id FROM shifts WHERE status = 'awaiting_approval' AND shift_date = ?", (today.isoformat(),))
-            if mine(r["user_id"]) and r["user_id"] != viewer["id"])
+            if (sched is None or r["user_id"] in sched) and r["user_id"] != viewer["id"])
         # ТЗ 29.10 §5: today and tomorrow (each person-day once; with a violation it is «Дисциплина»'s)
         out["unmarked"] = len(unmarked(conn, viewer, today)) + len(unmarked(conn, viewer, today + timedelta(days=1)))
     if perms.can(viewer, "alice") and products.PRODUCTS_ENABLED:  # 18.11: off — no counts, no queries at all

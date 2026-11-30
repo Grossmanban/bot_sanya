@@ -162,11 +162,8 @@ class RoleBody(BaseModel):
 
 
 class GrantsBody(BaseModel):
-    """18.11: the personal toggles from «Команда»; only what is sent changes."""
-    broadcast_all: bool | None = None
-    onboarding: bool | None = None
-    # 19.11: «Распределение по всем точкам» — any role, even a plain employee
-    assign_points: bool | None = None
+    """30.11: the personal permissions from «Команда» — a partial capability → bool map, only what is sent changes."""
+    grants: dict[str, bool]
     idempotency_key: str
 
 
@@ -859,16 +856,18 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Смена не найдена", 404, "not_found")
         return shift["user_id"]
 
-    def visible(actor: dict, users: list[dict]) -> list[dict]:
-        """Owners and admins see everyone, trainers their network (and themselves)."""
-        if perms.sees_everyone(actor):
+    def visible(actor: dict, users: list[dict], capability=None) -> list[dict]:
+        """Owners and admins see everyone, trainers their network (and themselves). A personal grant of the
+        capability (30.11) opens everyone too; the people pickers pass GRANTABLE — any grant opens them."""
+        caps = () if capability is None else ((capability,) if isinstance(capability, str) else tuple(capability))
+        if perms.sees_everyone(actor) or any(perms.has_grant(actor, c) for c in caps):
             return users
         return [u for u in users if u["id"] == actor["id"] or perms.manages(actor, u)]
 
-    def visible_ids(actor: dict) -> set[int] | None:
+    def visible_ids(actor: dict, capability=None) -> set[int] | None:
         if perms.sees_everyone(actor):
             return None
-        return {u["id"] for u in visible(actor, svc.list_users(conn))}
+        return {u["id"] for u in visible(actor, svc.list_users(conn), capability)}
 
     async def read_photo(request: Request, required: bool) -> tuple[bytes, str] | None:
         """Raw image body (the Mini App sends a compressed JPEG); jpg/png/webp up to 10 MB."""
@@ -1554,7 +1553,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.get("/admin/users")
     async def admin_users(admin: dict = Depends(admin_user)):
         # 19.11: a hidden blocked member is out of every list — «Команда» keeps them under «Скрытые» only
-        return {"items": [public_user(u) for u in visible(admin, svc.list_users(conn)) if not u["hidden_at"]]}
+        return {"items": [public_user(u) for u in visible(admin, svc.list_users(conn), perms.GRANTABLE)
+                          if not u["hidden_at"]]}
 
     @api.get("/admin/team")
     async def admin_team(admin: dict = Depends(admin_user)):
@@ -1572,7 +1572,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                   "profile_state": profiles.state(conn, u),
                   "candidate": u["status"] == "pending" and svc.is_candidate(conn, u["id"]),
                   "training": {"granted": training.granted(conn, u["id"]), "assigned": training.assigned(conn, u["id"])}}
-                 for u in visible(admin, people)]
+                 for u in visible(admin, people, perms.GRANTABLE)]
         return {"items": items, "bot_username": app.state.bot_username}
 
     @api.post("/admin/team/{user_id}/role")
@@ -1668,7 +1668,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                 f"SELECT user_id FROM shifts WHERE shift_date = ? AND status IN {svc.ACTIVE}", (day.isoformat(),))}
             for day in (today_local(), today_local() + timedelta(days=1))
         }
-        everyone = perms.can(admin, "broadcast_all")
+        everyone = perms.can(admin, "broadcast_all") or perms.has_grant(admin, "broadcast_network")
         # 18.11: whoever may write to everyone picks from the whole team; network names without the members tree
         pool = svc.list_users(conn) if everyone else visible(admin, svc.list_users(conn))
         people = [
@@ -1696,7 +1696,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_broadcast(body: BroadcastBody, admin: dict = Depends(staff("broadcast_network"))):
         if notifier.bot is None:
             raise svc.ServiceError("Бот не запущен: рассылка недоступна", 503, "no_bot")
-        if not perms.can(admin, "broadcast_all") and body.network_id not in (None, admin["network_id"]):
+        if not (perms.can(admin, "broadcast_all") or perms.has_grant(admin, "broadcast_network")) \
+                and body.network_id not in (None, admin["network_id"]):
             raise svc.ServiceError("Тренер пишет только своей сети", 403, "forbidden")
         signature = notify.broadcast_signature(admin, body.signed)  # the role decides, not the switch (§13)
         row, recipients = svc.create_broadcast(conn, admin, body.audiences, body.html, body.signed, body.network_id,
@@ -1773,7 +1774,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Период от 1 дня до года", 422, "bad_range")
         if notifier.bot is None:
             raise svc.ServiceError("Бот не запущен: файл некуда отправить", 503, "no_bot")
-        data = export.build_xlsx(conn, date_from, date_to, body.user_id, visible_ids(admin))
+        data = export.build_xlsx(conn, date_from, date_to, body.user_id, visible_ids(admin, "export"))
         ok = await notifier.send_document(admin["telegram_id"], data, export.export_filename(date_from, date_to),
                                           "Выгрузка графика: итоги, смены и штрафы")
         if not ok:
@@ -1798,7 +1799,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         d = svc.parse_date(day)
         today = today_local()
         items = []
-        only = visible_ids(admin)
+        only = visible_ids(admin, ("schedule", "assign_points", "review"))
         for s in svc.shifts_on(conn, d):
             if only is not None and s["user_id"] not in only:
                 continue
@@ -1958,7 +1959,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/reports")
     async def admin_reports(kind: str = "review", day: str | None = None, admin: dict = Depends(staff("review"))):
-        only = visible_ids(admin)
+        only = visible_ids(admin, "review")
         items = reports.queue(conn, kind, svc.parse_date(day) if day else None)
         items = [i for i in items if (only is None or i["user_id"] in only) and i["user_id"] != admin["id"]
                  or perms.is_owner(admin)]
@@ -2311,7 +2312,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if user_id is not None:
             require(admin, "review", user_id)
         items = finance.journal(
-            conn, user_id=user_id, only=visible_ids(admin), types=(type,) if type else None,
+            conn, user_id=user_id, only=visible_ids(admin, "review"), types=(type,) if type else None,
             statuses=(status,) if status else None,
             date_from=svc.parse_date(date_from) if date_from else None, date_to=svc.parse_date(date_to) if date_to else None,
         )
@@ -2320,14 +2321,19 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/finances/summary")
     async def admin_finance_summary(admin: dict = Depends(staff("review"))):
-        only = visible_ids(admin)
+        only = visible_ids(admin, "review")
         pending = finance.journal(conn, only=only, statuses=("pending_admin_approval",)) if perms.can(admin, "approve_fines") else []
         drafts = finance.journal(conn, only=only, statuses=("draft",))
         return {"people": finance.summary(conn, only), "pending": pending, "drafts": drafts}
 
     @api.post("/admin/finances")
     async def admin_tx_create(body: TxBody, admin: dict = Depends(admin_user)):
-        require(admin, "review", body.user_id)
+        # 30.11: a personal fine/bonus grant works without «review»; finance.create checks the exact right per type
+        target = svc.get_user(conn, body.user_id)
+        if target is None:
+            raise svc.ServiceError("Пользователь не найден", 404, "not_found")
+        if not any(perms.can(admin, c, target) for c in ("review", "fine_direct", "fine_request", "bonus", "money")):
+            raise svc.ServiceError("Недостаточно прав", 403, "forbidden")
         if body.media_file_id and len(body.media_file_id) > 300:
             raise svc.ServiceError("Некорректный файл", 422, "bad_media")
         result = finance.create(conn, admin, body.user_id, body.type, body.amount, body.reason, body.idempotency_key,
@@ -2421,7 +2427,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/users/{user_id}/profile")
     async def admin_user_profile(user_id: int, admin: dict = Depends(admin_user)):
-        target = require(admin, "pause", user_id) if not perms.sees_everyone(admin) else svc.get_user(conn, user_id)
+        # 30.11: any grant holder sees the whole team picker, so the profile view opens too
+        target = svc.get_user(conn, user_id) if (perms.sees_everyone(admin) or admin.get("grants")) \
+            else require(admin, "pause", user_id)
         if target is None:
             raise svc.ServiceError("Пользователь не найден", 404, "not_found")
         return {**profiles.view(conn, target), "history": profiles.history(conn, user_id) if perms.can(admin, "profiles") else [],
@@ -2649,11 +2657,22 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.post("/admin/team/{user_id}/grants")
     async def admin_set_grants(user_id: int, body: GrantsBody, admin: dict = Depends(staff("grants"))):
-        """18.11: personal permissions — broadcasts to everyone and onboarding without an admin;
-        19.11: + «Распределение по всем точкам» (any role)."""
-        user, grants, changed = svc.set_grants(conn, admin, user_id, body.broadcast_all, body.onboarding,
-                                               body.idempotency_key, body.assign_points)
+        """30.11: personal permissions — any capability except roles/grants, acting on the whole team."""
+        user, grants, changed = svc.set_grants(conn, admin, user_id, body.grants, body.idempotency_key)
         return {"user": public_user(user), "grants": grants, "changed": changed}
+
+    @api.get("/admin/grants-catalog")
+    async def admin_grants_catalog(admin: dict = Depends(staff("grants"))):
+        """The granting UI's catalog: Russian titles, hints, groups, the danger flag and implications."""
+        return {
+            "groups": list(perms.GRANT_GROUPS),
+            "items": [
+                {"capability": c, "title": title, "hint": hint, "group": group,
+                 "danger": c in perms.DANGEROUS_GRANTS, "implies": list(perms.GRANT_IMPLIES.get(c, ()))}
+                for c, (title, hint, group) in sorted(perms.GRANT_CATALOG.items(),
+                                                      key=lambda kv: (perms.GRANT_GROUPS.index(kv[1][2]), kv[0]))
+            ],
+        }
 
     # ------------------------------------------------------------ «Обучение» for the candidate's trainer (§3–§4)
 

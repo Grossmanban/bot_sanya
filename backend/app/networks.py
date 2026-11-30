@@ -36,7 +36,8 @@ def listing(conn: sqlite3.Connection, viewer: dict, include_archived: bool = Fal
 
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM networks" + ("" if include_archived else " WHERE status = 'active'") + " ORDER BY status, name")]
-    if not perms.sees_everyone(viewer):
+    # 30.11: any personal grant opens the whole tree read-only — the pickers need it; ladders stay money-gated
+    if not perms.sees_everyone(viewer) and not viewer.get("grants"):
         rows = [r for r in rows if r["id"] == viewer.get("network_id")]
     out = []
     for n in rows:

@@ -67,7 +67,12 @@ def new_key() -> str:
 
 
 def _row(r: sqlite3.Row | None) -> dict | None:
-    return dict(r) if r is not None else None
+    if r is None:
+        return None
+    d = dict(r)
+    if "grants_json" in d:
+        d["grants"] = sorted(json.loads(d.pop("grants_json") or "[]"))
+    return d
 
 
 def format_name(last: str, first: str, middle: str = "") -> str:
@@ -191,8 +196,9 @@ def validate_payload(start_time, end_time, volume, location, location_required: 
 
 
 # ТЗ 28.10 В32: the network a person leads is networks.trainer_id — the one definition of «тренер сети»
-_USER = """SELECT u.*, (SELECT n.id FROM networks n WHERE n.trainer_id = u.id AND n.status = 'active'
-                        ORDER BY n.id LIMIT 1) AS led_network_id FROM users u"""
+_GRANTS_JSON = "(SELECT json_group_array(g.capability) FROM user_grants g WHERE g.user_id = u.id) AS grants_json"
+_USER = f"""SELECT u.*, (SELECT n.id FROM networks n WHERE n.trainer_id = u.id AND n.status = 'active'
+                        ORDER BY n.id LIMIT 1) AS led_network_id, {_GRANTS_JSON} FROM users u"""
 
 
 def get_user_by_tg(conn: sqlite3.Connection, telegram_id: int) -> dict | None:
@@ -246,14 +252,8 @@ def owner_telegram_ids() -> list[int]:
 
 
 def onboarding_telegram_ids(conn: sqlite3.Connection) -> list[int]:
-    """Who decides questionnaires and training: owners, admins and people with the personal onboarding grant (18.11)."""
-    granted = {
-        r[0]
-        for r in conn.execute(
-            "SELECT telegram_id FROM users WHERE can_onboard = 1 AND status = 'approved' AND account_state != 'blocked'"
-        )
-    }
-    return sorted(granted | set(admin_telegram_ids(conn)))
+    """Who decides questionnaires and training: owners, admins and people with the personal onboarding grant."""
+    return sorted(granted_telegram_ids(conn, "registrations") | set(admin_telegram_ids(conn)))
 
 
 def create_registration(conn, telegram_id: int, username: str | None, first_name: str, last_name: str) -> tuple[dict, bool]:
@@ -367,11 +367,11 @@ def is_owner(user: dict) -> bool:
 
 def team(conn) -> list[dict]:
     rows = conn.execute(
-        """SELECT * FROM users
-           ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
-                    role = 'employee', first_name, last_name"""
+        f"""SELECT u.*, {_GRANTS_JSON} FROM users u
+           ORDER BY CASE u.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                    u.role = 'employee', u.first_name, u.last_name"""
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [_row(r) for r in rows]
 
 
 def set_role(conn, actor: dict, user_id: int, role: str, key: str) -> tuple[dict, bool]:
@@ -454,20 +454,31 @@ def _fresh_actor(conn, actor: dict) -> dict:
     return fresh
 
 
-GRANT_COLUMNS = {"broadcast_all": "can_broadcast_all", "onboarding": "can_onboard"}  # the toggles in «Команда» (18.11)
+def grants_of(user: dict) -> list[str]:
+    return sorted(user.get("grants") or [])
 
 
-def grants_of(user: dict) -> dict[str, bool]:
-    return {"broadcast_all": bool(user.get("can_broadcast_all")), "onboarding": bool(user.get("can_onboard")),
-            "assign_points": bool(user.get("can_assign_points"))}
+def granted_telegram_ids(conn: sqlite3.Connection, capability: str) -> set[int]:
+    """Active people holding a personal grant of the capability (30.11) — notification recipients."""
+    return {
+        r[0]
+        for r in conn.execute(
+            """SELECT u.telegram_id FROM users u JOIN user_grants g ON g.user_id = u.id AND g.capability = ?
+               WHERE u.status = 'approved' AND u.account_state != 'blocked'""",
+            (capability,),
+        )
+    }
 
 
-def set_grants(conn, actor: dict, user_id: int, broadcast_all: bool | None, onboarding: bool | None,
-               key: str, assign_points: bool | None = None) -> tuple[dict, dict[str, bool], bool]:
-    """The personal permissions from «Команда»: broadcast to everyone (a trainer — outside their network too),
-    onboarding without an admin's confirmation, and «Распределение по всем точкам» (19.11 — any role, even a
-    plain employee). Owners and admins set them (the «grants» capability)."""
+def set_grants(conn, actor: dict, user_id: int, changes: dict[str, bool], key: str) -> tuple[dict, list[str], bool]:
+    """The personal permissions from «Команда» (30.11): any capability except roles/grants, acting on the
+    whole team like an admin's. A partial map — only the sent keys change. Owners and admins set them."""
     _check_key(key)
+    bad = sorted(set(changes) - perms.GRANTABLE)
+    if bad:
+        raise ServiceError("Это право личным разрешением не выдать", 422, "bad_capability")
+    if not changes:
+        raise ServiceError("Нечего менять", 422, "empty")
     with transaction(conn):
         actor = _fresh_actor(conn, actor)
         if not perms.can(actor, "grants"):
@@ -479,12 +490,19 @@ def set_grants(conn, actor: dict, user_id: int, broadcast_all: bool | None, onbo
             return user, grants_of(user), False
         if is_owner(user):
             raise ServiceError("Владельцу разрешения не нужны", 409, "owner")
-        changes = {c: int(v) for c, v in (("can_broadcast_all", broadcast_all), ("can_onboard", onboarding),
-                                          ("can_assign_points", assign_points)) if v is not None}
-        if not changes:
-            raise ServiceError("Нечего менять", 422, "empty")
+        if user["id"] == actor["id"]:
+            raise ServiceError("Себе разрешения не выдают", 409, "self")
+        if user["account_state"] == "blocked":
+            raise ServiceError("Заблокированному разрешения не выдают", 409, "blocked")
         before = grants_of(user)
-        conn.execute(f"UPDATE users SET {', '.join(f'{c} = ?' for c in changes)} WHERE id = ?", (*changes.values(), user_id))
+        for capability, on in changes.items():
+            if on:
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_grants (user_id, capability, granted_at, granted_by) VALUES (?, ?, ?, ?)",
+                    (user_id, capability, now_iso(), actor["telegram_id"]),
+                )
+            else:
+                conn.execute("DELETE FROM user_grants WHERE user_id = ? AND capability = ?", (user_id, capability))
         user = get_user(conn, user_id)
         log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="GRANTS_CHANGED", key=key,
                   old=before, new=grants_of(user))
@@ -568,9 +586,10 @@ def set_user_hidden(conn, actor: dict, user_id: int, on: bool, key: str) -> tupl
 def list_users(conn, statuses=("approved",)) -> list[dict]:
     marks = ",".join("?" * len(statuses))
     rows = conn.execute(
-        f"SELECT * FROM users WHERE status IN ({marks}) ORDER BY first_name, last_name", tuple(statuses)
+        f"SELECT u.*, {_GRANTS_JSON} FROM users u WHERE u.status IN ({marks}) ORDER BY u.first_name, u.last_name",
+        tuple(statuses),
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [_row(r) for r in rows]
 
 
 # ---------------------------------------------------------------- shifts: reads
@@ -1335,7 +1354,7 @@ def raspred(conn, day: date, viewer: dict | None = None) -> dict:
     an instructor only the people assigned to them."""
     shifts = active_shifts_on(conn, day)
     network = None
-    if viewer is not None and not perms.sees_everyone(viewer):
+    if viewer is not None and not perms.sees_everyone(viewer) and not perms.has_grant(viewer, "raspred"):
         mine = viewer.get("network_id")
         shifts = [s for s in shifts if mine is not None and s["network_id"] == mine]
         if perms.role_of(viewer) == perms.INSTRUCTOR:
@@ -1727,8 +1746,8 @@ def broadcast_recipients(conn, audiences: list[str] | str, network_id: int | Non
     people = [dict(r) for r in conn.execute(
         f"""SELECT * FROM users WHERE status = 'approved' AND account_state != 'blocked' AND ({' OR '.join(parts)})
             ORDER BY id""", params)]
-    # who may write to everyone (broadcast_all) skips the network fence — owners, admins and personal grants (18.11)
-    if actor is not None and not perms.can(actor, "broadcast_all"):
+    # who may write to everyone skips the network fence — owners, admins and personal grants (30.11: either broadcast grant)
+    if actor is not None and not (perms.can(actor, "broadcast_all") or perms.has_grant(actor, "broadcast_network")):
         people = [u for u in people if perms.manages(actor, u)]
     if only_unmarked is not None:
         marked = marked_on(conn, only_unmarked)

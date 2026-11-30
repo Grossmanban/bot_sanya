@@ -311,10 +311,10 @@ def test_who_may_distribute_whom(conn, make_user):
     ivan = fresh("ivan")
     assert not any(may(conn, ivan, fresh(t)) for t in ("petya", "olga", "gosha", "masha", "vera")) and not perms.is_staff(ivan)
     # the grant «Распределение по всем точкам»: any employee from anywhere, and the panel opens
-    svc.set_grants(conn, owner, ivan["id"], None, None, key(), True)
+    svc.set_grants(conn, owner, ivan["id"], {"assign_points": True}, key())
     ivan = fresh("ivan")
     assert perms.is_staff(ivan) and "assign_points" in perms.capabilities(ivan)
-    assert ivan["can_assign_points"] == 1 and svc.grants_of(ivan)["assign_points"] is True
+    assert svc.grants_of(ivan) == ["assign_points"]
     assert all(may(conn, ivan, fresh(t)) for t in ("petya", "olga", "gosha", "masha"))
     assert not may(conn, ivan, fresh("vera")) and not may(conn, ivan, fresh("igor"))  # managers stay undistributed
     # blocked people are nobody's targets
@@ -637,7 +637,7 @@ def test_templates_are_split_by_kind(conn, make_user):
     assert client.post("/api/admin/broadcast-templates", headers=plain,
                        json={"title": "х", "html": "y", "kind": "assign"}).status_code == 403
     # the grant opens the schedule texts — and only them
-    svc.set_grants(conn, w["owner"], w["masha"]["id"], None, None, key(), True)
+    svc.set_grants(conn, w["owner"], w["masha"]["id"], {"assign_points": True}, key())
     assert client.get("/api/admin/broadcast-templates", params={"kind": "assign"}, headers=plain).status_code == 200
     assert client.get("/api/admin/broadcast-templates", headers=plain).status_code == 403
     r = client.post("/api/admin/broadcast-templates", headers=plain,

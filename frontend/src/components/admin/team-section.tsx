@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, ROLE_TITLES, type Capability, type Role, type User } from "@/lib/api";
+import { api, ROLE_TITLES, type Capability, type GrantCatalogItem, type Role, type User } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { dayMonth, offFor } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
@@ -483,8 +483,7 @@ function MemberSheet({
               {productsOn && approved && caps.includes("products") && <ProductAccess key={`p-${user.id}`} user={user} />}
               {approved && caps.includes("manuals") && <ManualAccess key={`m-${user.id}`} userId={user.id} />}
               {approved && caps.includes("registrations") && <TrainingAccess key={`t-${user.id}`} user={user} onChanged={() => onUpdated(user)} />}
-              {approved && caps.includes("grants") && !isSelf && !user.is_owner
-                && ["employee", "trainer", "instructor"].includes(user.role)
+              {approved && caps.includes("grants") && !isSelf && !user.is_owner && user.account_state !== "blocked"
                 && <Grants key={`g-${user.id}`} user={user} onUpdated={onUpdated} />}
 
               {canRole && (
@@ -911,15 +910,17 @@ function TrainingAccess({ user, onChanged }: { user: User; onChanged: () => void
   );
 }
 
-/** 18.11: personal permissions — broadcasts to everyone (a trainer: outside their network too) and onboarding
- * without an admin's confirmation; 19.11: «Распределение по всем точкам». Owners and admins flip them; the roles
- * that already have the right don't need the first two. */
+/** 30.11: personal permissions — any admin function except roles/grants, granted from the catalog and acting
+ * on the whole team like an admin's. Dangerous ones (money, block, global actual) ask for a confirmation. */
 function Grants({ user, onUpdated }: { user: User; onUpdated: (u: User) => void }) {
-  const [state, setState] = useState(user.grants ?? { broadcast_all: false, onboarding: false });
+  const { data: catalog } = useLoad(() => api.admin.grantsCatalog(), []);
+  const [state, setState] = useState<Capability[]>(user.grants ?? []);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [confirm, setConfirm] = useState<GrantCatalogItem | null>(null);
   const { busy, run } = useAction();
-  const flip = async (field: "broadcast_all" | "onboarding" | "assign_points", v: boolean) => {
+  const flip = async (item: GrantCatalogItem, v: boolean) => {
     try {
-      const res = await run(`grant-${field}`, (k) => api.admin.setGrants(user.id, { [field]: v }, k),
+      const res = await run(`grant-${item.capability}`, (k) => api.admin.setGrants(user.id, { [item.capability]: v }, k),
         v ? "Разрешение выдано" : "Разрешение снято");
       if (res) {
         setState(res.grants);
@@ -929,38 +930,67 @@ function Grants({ user, onUpdated }: { user: User; onUpdated: (u: User) => void 
       /* toast shown */
     }
   };
-  const broadcastHint = user.role === "trainer"
-    ? "Рассылки всей команде — и вне своей сети"
-    : user.role === "instructor"
-      ? "Рассылки всей команде — и не только своим людям"
-      : "Рассылки всей команде";
-  const assignHint = user.role === "employee"
-    ? "Любого сотрудника — на любую точку, вне сети; открывает раздел «Смены → Распределение по точкам»"
-    : "Любого сотрудника — на любую точку, вне своей сети и подчинённости";
+  if (!catalog) return <Skeleton className="mt-4 h-24 rounded-2xl" />;
   return (
-    <div className="mt-4 space-y-2 rounded-2xl bg-muted/50 px-4 py-3">
-      <span className="block text-[15px] font-semibold">Личные разрешения</span>
-      <label className="flex cursor-pointer items-center gap-3">
-        <span className="min-w-0 flex-1">
-          <span className="block text-[15px]">Рассылка всем</span>
-          <span className="block text-xs text-muted-foreground">{broadcastHint}</span>
-        </span>
-        <Switch checked={state.broadcast_all} disabled={!!busy} onCheckedChange={(v) => flip("broadcast_all", v)} />
-      </label>
-      <label className="flex cursor-pointer items-center gap-3">
-        <span className="min-w-0 flex-1">
-          <span className="block text-[15px]">Онбординг без админа</span>
-          <span className="block text-xs text-muted-foreground">Анкеты, обучение и приём в команду — без согласования</span>
-        </span>
-        <Switch checked={state.onboarding} disabled={!!busy} onCheckedChange={(v) => flip("onboarding", v)} />
-      </label>
-      <label className="flex cursor-pointer items-center gap-3">
-        <span className="min-w-0 flex-1">
-          <span className="block text-[15px]">Распределение по всем точкам</span>
-          <span className="block text-xs text-muted-foreground">{assignHint}</span>
-        </span>
-        <Switch checked={!!state.assign_points} disabled={!!busy} onCheckedChange={(v) => flip("assign_points", v)} />
-      </label>
+    <div className="mt-4 rounded-2xl bg-muted/50 px-4 py-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[15px] font-semibold">Личные разрешения</span>
+        {state.length > 0 && <span className="shrink-0 text-xs text-muted-foreground">Выдано: {state.length}</span>}
+      </div>
+      <p className="mt-0.5 text-xs text-muted-foreground">Действуют поверх роли — на всю команду, как у администратора.</p>
+      <div className="mt-2 space-y-2">
+        {catalog.groups.map((group) => {
+          const items = catalog.items.filter((i) => i.group === group);
+          const granted = items.filter((i) => state.includes(i.capability)).length;
+          const isOpen = open[group] ?? granted > 0;
+          return (
+            <div key={group} className="rounded-xl bg-background/60">
+              <button type="button" className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+                      onClick={() => setOpen({ ...open, [group]: !isOpen })}>
+                <span className="text-sm font-medium">{group}</span>
+                <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  {granted > 0 && <span className="rounded-full bg-primary/10 px-2 py-0.5 font-medium text-primary">{granted}</span>}
+                  <ChevronRight className={cn("h-4 w-4 transition-transform", isOpen && "rotate-90")} />
+                </span>
+              </button>
+              {isOpen && (
+                <div className="space-y-2.5 px-3 pb-3">
+                  {items.map((item) => (
+                    <label key={item.capability} className="flex cursor-pointer items-center gap-3">
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px]">
+                          {item.title}
+                          {item.danger && <span className="ml-1.5 text-xs text-destructive">опасное</span>}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">{item.hint}</span>
+                      </span>
+                      <Switch checked={state.includes(item.capability)} disabled={!!busy}
+                              onCheckedChange={(v) => (v && item.danger ? setConfirm(item) : flip(item, v))} />
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <AlertDialog open={!!confirm} onOpenChange={(o) => { if (!o) setConfirm(null); }}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Выдать «{confirm?.title}»?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {user.name} получит это право на всю команду, как у владельца. Действия попадут в журнал и архив —
+              отменить их задним числом нельзя. Само право можно снять в любой момент.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+            <AlertDialogAction className="rounded-xl" onClick={() => { if (confirm) flip(confirm, true); setConfirm(null); }}>
+              Выдать
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

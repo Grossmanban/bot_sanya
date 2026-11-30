@@ -53,9 +53,8 @@ export interface User {
   personal_commission?: number | null;
   /** ТЗ 27.10 §22: the instructor this person works under (null — directly under the trainer) */
   instructor_id?: number | null;
-  /** 18.11: the personal toggles from «Команда» — broadcast to everyone and onboarding without an admin;
-   * 19.11: assign_points — «Распределение по всем точкам» (any role) */
-  grants?: { broadcast_all: boolean; onboarding: boolean; assign_points?: boolean };
+  /** 30.11: the personal grants from «Команда» — the capabilities granted to this person, acting on the whole team */
+  grants?: Capability[];
 }
 
 export type Role = "owner" | "admin" | "trainer" | "instructor" | "employee";
@@ -243,10 +242,20 @@ export interface AccessAttempt {
   restore_result: "granted" | "sent" | "not_delivered" | null;
 }
 
-/** 18.11: a personal grant from «Команда» opens the admin tab even for a plain employee */
+/** 30.11: any personal grant from «Команда» opens the admin tab even for a plain employee */
 export const isStaff = (u: User) =>
-  (u.role !== "employee" || !!u.grants?.broadcast_all || !!u.grants?.onboarding || !!u.grants?.assign_points)
-  && u.account_state !== "blocked";
+  (u.role !== "employee" || (u.grants?.length ?? 0) > 0) && u.account_state !== "blocked";
+
+/** 30.11: the catalog of grantable rights (GET /api/admin/grants-catalog) — the server owns titles and groups */
+export interface GrantCatalogItem {
+  capability: Capability;
+  title: string;
+  hint: string;
+  group: string;
+  danger: boolean;
+  implies: Capability[];
+}
+export interface GrantCatalog { groups: string[]; items: GrantCatalogItem[] }
 
 export interface Pricing {
   base_rate: number;
@@ -1700,9 +1709,10 @@ export const api = {
       post<{ request: TrainingRequest; requests: TrainingRequest[] }>(`/api/admin/training-requests/${id}/decide`, { ...body, idempotency_key: key }),
     trainingAccess: (userId: number, allow: boolean, key: string) =>
       post<{ training: { granted: boolean; assigned: number } }>(`/api/admin/team/${userId}/training-access`, { allow, idempotency_key: key }),
-    setGrants: (userId: number, body: { broadcast_all?: boolean; onboarding?: boolean; assign_points?: boolean }, key: string) =>
-      post<{ user: User; grants: { broadcast_all: boolean; onboarding: boolean; assign_points: boolean }; changed: boolean }>(
-        `/api/admin/team/${userId}/grants`, { ...body, idempotency_key: key }),
+    setGrants: (userId: number, grants: Partial<Record<Capability, boolean>>, key: string) =>
+      post<{ user: User; grants: Capability[]; changed: boolean }>(
+        `/api/admin/team/${userId}/grants`, { grants, idempotency_key: key }),
+    grantsCatalog: () => request<GrantCatalog>("/api/admin/grants-catalog"),
     // 18.11: «Работаю» switches only whoever stands above the person (the employee themself can't)
     setUserWorkStatus: (userId: number, work_status: User["work_status"], key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/work-status`, { work_status, idempotency_key: key }),

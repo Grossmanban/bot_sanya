@@ -483,6 +483,9 @@ def reviewers(conn: sqlite3.Connection, user: dict) -> list[int]:
     from . import networks
 
     ids = set(svc.admin_telegram_ids(conn))
+    # 30.11: personal grants of review/fine_direct/fine_request get the cards too — the fine button is per-reviewer
+    for capability in ("review", "fine_direct", "fine_request"):
+        ids |= svc.granted_telegram_ids(conn, capability)
     trainer = networks.trainer_of(conn, user)  # ТЗ 28.10 В32: the network's trainer is networks.trainer_id, everywhere
     if trainer is not None:
         ids.add(trainer["telegram_id"])

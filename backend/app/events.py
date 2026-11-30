@@ -256,7 +256,7 @@ def managed(conn: sqlite3.Connection, viewer: dict, limit: int = 100) -> list[di
         "SELECT * FROM events WHERE deleted_at IS NULL ORDER BY (status = 'active') DESC, id DESC LIMIT ?", (limit,))]
     if not products.PRODUCTS_ENABLED:  # 18.11: the products are switched off — their events are hidden entirely
         rows = [r for r in rows if not r.get("product")]
-    if perms.sees_everyone(viewer):
+    if perms.sees_everyone(viewer) or perms.has_grant(viewer, "all_people"):
         return rows
     return [r for r in rows if r["network_id"] is not None and r["network_id"] == viewer.get("network_id")]
 
@@ -320,7 +320,7 @@ def create(conn: sqlite3.Connection, actor: dict, *, title: str, mode: str, star
         actor = _fresh_actor(conn, actor)
         if not perms.is_staff(actor):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
-        if not perms.sees_everyone(actor):
+        if not perms.sees_everyone(actor) and not perms.has_grant(actor, "all_people"):
             if perms.role_of(actor) == perms.INSTRUCTOR:  # ТЗ 27.10 §22: not the whole network
                 raise ServiceError("События проводят тренеры, администраторы и владелец", 403, "forbidden")
             if network_id is None or network_id != actor.get("network_id"):

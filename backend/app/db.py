@@ -1682,3 +1682,32 @@ def _point_allowance(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_point_allowance)
+
+
+def _granular_grants(conn: sqlite3.Connection) -> None:
+    """Migration 54 — 30.11: granular personal permissions. user_grants replaces the three users.can_*
+    columns: any capability except roles/grants can be granted from «Команда» and acts on the whole team
+    like an admin's. The existing toggles are carried over, the old columns are dropped."""
+    from .timeutil import now_iso  # local: db.py is below timeutil's users
+
+    _run_script(conn, """
+        CREATE TABLE user_grants (
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            capability TEXT NOT NULL,
+            granted_at TEXT NOT NULL,
+            granted_by INTEGER,
+            PRIMARY KEY (user_id, capability)
+        );
+        CREATE INDEX idx_user_grants_capability ON user_grants (capability);
+    """)
+    stamp = now_iso()
+    for column, capability in (("can_broadcast_all", "broadcast_all"), ("can_onboard", "registrations"),
+                               ("can_assign_points", "assign_points")):
+        conn.execute(f"INSERT INTO user_grants (user_id, capability, granted_at) "
+                     f"SELECT id, ?, ? FROM users WHERE {column} = 1", (capability, stamp))
+    _run_script(conn, "ALTER TABLE users DROP COLUMN can_broadcast_all; "
+                      "ALTER TABLE users DROP COLUMN can_onboard; "
+                      "ALTER TABLE users DROP COLUMN can_assign_points;")
+
+
+MIGRATIONS.append(_granular_grants)

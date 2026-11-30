@@ -39,16 +39,17 @@ def hide_after_days(conn: sqlite3.Connection) -> int:
 def can_manage(conn: sqlite3.Connection, actor: dict | None, kind: str, item: dict) -> bool:
     if not perms.is_staff(actor):
         return False
-    if perms.sees_everyone(actor):
+    if perms.sees_everyone(actor) or perms.has_grant(actor, "all_people"):
         return True
-    if item["created_by"] != actor["telegram_id"] or actor.get("network_id") is None:
+    review = perms.has_grant(actor, "review")  # 30.11: the grant acts on the whole team, not only own creations
+    if not review and (item["created_by"] != actor["telegram_id"] or actor.get("network_id") is None):
         return False
     if kind == "goal" and item["kind"] == "personal":
-        return perms.manages(actor, svc.get_user(conn, item["user_id"]))
+        return perms.manages(actor, svc.get_user(conn, item["user_id"])) or review
     if kind == "goal" and item["kind"] == "group":  # their own group of their own people
         ids = [r[0] for r in conn.execute("SELECT user_id FROM goal_participants WHERE goal_id = ?", (item["id"],))]
-        return bool(ids) and all(perms.manages(actor, svc.get_user(conn, i)) for i in ids)
-    return item["network_id"] == actor["network_id"]
+        return bool(ids) and all(perms.manages(actor, svc.get_user(conn, i)) or review for i in ids)
+    return item["network_id"] is not None and item["network_id"] == actor["network_id"]
 
 
 def in_feed(item: dict, ended: str | None, today: date, days: int) -> bool:

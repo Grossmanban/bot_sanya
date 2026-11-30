@@ -260,13 +260,15 @@ def listing(conn: sqlite3.Connection, viewer: dict) -> list[dict]:
         if g.get("product") and not products.PRODUCTS_ENABLED:  # 18.11: the products are switched off
             continue
         if not perms.sees_everyone(viewer):
-            if g["kind"] in ("team", "point"):
+            everyone = perms.has_grant(viewer, "all_people")
+            if g["kind"] in ("team", "point") and not everyone:
                 continue
             if g["kind"] == "group" and not lifecycle.can_manage(conn, viewer, "goal", g):
                 continue
-            if g["kind"] == "network" and g["network_id"] != viewer.get("network_id"):
+            if g["kind"] == "network" and not everyone and g["network_id"] != viewer.get("network_id"):
                 continue
-            if g["kind"] == "personal" and not perms.manages(viewer, svc.get_user(conn, g["user_id"])):
+            if g["kind"] == "personal" and not (perms.manages(viewer, svc.get_user(conn, g["user_id"]))
+                                                or perms.has_grant(viewer, "review")):
                 continue
         out.append({**view(conn, g), "in_feed": in_feed(conn, g), "can_manage": lifecycle.can_manage(conn, viewer, "goal", g)})
     return out
@@ -350,11 +352,12 @@ def create(conn: sqlite3.Connection, actor: dict, *, title: str, kind: str, targ
             group = [u for u in (svc.get_user(conn, i) for i in ids) if u is not None and u["status"] == "approved"]
             if not group:
                 raise ServiceError("Отметьте, для кого цель", 422, "people_required")
-            if not all(perms.sees_everyone(actor) or perms.manages(actor, u) for u in group):
+            if not all(perms.sees_everyone(actor) or perms.has_grant(actor, "review") or perms.manages(actor, u)
+                       for u in group):
                 raise ServiceError("Тренер ставит цели только людям своей сети", 403, "forbidden")
             user_id = network_id = None
         elif kind == "point":
-            if not perms.sees_everyone(actor):
+            if not perms.sees_everyone(actor) and not perms.has_grant(actor, "all_people"):
                 raise ServiceError("Цели точек ставят владелец и администраторы", 403, "forbidden")
             location = _point_location(conn, location)
             reset_time = _check_reset(reset_time)
@@ -362,20 +365,22 @@ def create(conn: sqlite3.Connection, actor: dict, *, title: str, kind: str, targ
             mode = "shared"
         elif kind == "personal":
             target_user = svc.get_user(conn, user_id) if user_id else None
-            if target_user is None or not perms.manages(actor, target_user):
+            if target_user is None or not (perms.manages(actor, target_user) or perms.has_grant(actor, "review")):
                 raise ServiceError("Выберите сотрудника из своей команды", 403, "forbidden")
             network_id, mode = None, "each"
         elif kind == "network":
             net = networks.get(conn, network_id) if network_id else None
             if net is None or net["status"] != "active":
                 raise ServiceError("Выберите сеть", 422, "network_required")
-            if not perms.sees_everyone(actor) and actor.get("network_id") != network_id:
+            if not perms.sees_everyone(actor) and not perms.has_grant(actor, "all_people") \
+                    and actor.get("network_id") != network_id:
                 raise ServiceError("Тренер ставит цели только своей сети", 403, "forbidden")
-            if perms.role_of(actor) == perms.INSTRUCTOR:  # the network is wider than the instructor's people
+            if perms.role_of(actor) == perms.INSTRUCTOR and not perms.has_grant(actor, "all_people"):
+                # the network is wider than the instructor's people
                 raise ServiceError("Инструктор ставит цели только своим людям — личные или группой", 403, "forbidden")
             user_id = None
         else:
-            if not perms.sees_everyone(actor):
+            if not perms.sees_everyone(actor) and not perms.has_grant(actor, "all_people"):
                 raise ServiceError("Командные цели ставят владелец и администраторы", 403, "forbidden")
             user_id = network_id = None
         cur = conn.execute(
