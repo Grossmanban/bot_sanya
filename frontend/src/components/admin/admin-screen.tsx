@@ -624,6 +624,9 @@ function UnmarkedList({ data, onDone, bare }: { data: AdminDay; onDone: () => vo
   const [form, setForm] = useState<{ user: UnmarkedPerson; start: string; end: string; volume: string; location: string } | null>(null);
   const [fining, setFining] = useState<UnmarkedPerson | null>(null);
   const { busy, run } = useAction();
+  // 01.12: the point is picked from the existing catalog, not typed — the same source as «Настройки → Точки»
+  const { data: pointsData } = useLoad(() => api.admin.points(), []);
+  const points = pointsData?.items;
   const remind = async (ids: number[] | "all") => {
     try {
       const res = await run(ids === "all" ? "remind-all" : `remind-${ids[0]}`,
@@ -720,8 +723,19 @@ function UnmarkedList({ data, onDone, bare }: { data: AdminDay; onDone: () => vo
                          onChange={(e) => setForm({ ...form, end: e.target.value })} />
                   <input inputMode="numeric" placeholder="Объём, шт." className={cn(field, "h-10 min-w-0 px-3")} value={form.volume}
                          onChange={(e) => setForm({ ...form, volume: e.target.value.replace(/\D/g, "").slice(0, 5) })} />
-                  <input placeholder="Точка" className={cn(field, "h-10 min-w-0 px-3")} value={form.location}
-                         onChange={(e) => setForm({ ...form, location: e.target.value.slice(0, 100) })} />
+                  {points === undefined ? (
+                    <div className={cn(field, "h-10 min-w-0 animate-pulse px-3")} aria-hidden />
+                  ) : points.length > 0 ? (
+                    <select aria-label="Точка" className={cn(field, "h-10 min-w-0 px-3")} value={form.location}
+                            onChange={(e) => setForm({ ...form, location: e.target.value })}>
+                      <option value="" disabled>Точка</option>
+                      {points.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+                    </select>
+                  ) : (
+                    <p className="col-span-2 rounded-xl bg-muted px-3 py-2 text-sm text-muted-foreground">
+                      Точки не созданы — добавьте их в «Настройки → Точки», чтобы записать смену.
+                    </p>
+                  )}
                   <Button className="press col-span-2 h-10 rounded-xl" disabled={!!busy || !form.volume || !form.location.trim()}
                           onClick={() => mark(p, "shift")}>
                     {busy === `shift-${p.user_id}` && <LoaderCircle className="animate-spin" />} Записать
