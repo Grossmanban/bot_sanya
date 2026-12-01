@@ -1,4 +1,5 @@
 import json
+import logging
 import sqlite3
 from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs
@@ -21,6 +22,8 @@ from .bot import open_app_keyboard
 from .notify import broadcast_keyboard as notify_keyboard
 from .timeutil import now_iso, now_local, today_local
 from .db import transaction
+
+log = logging.getLogger(__name__)
 
 
 def products_on() -> None:
@@ -779,7 +782,7 @@ def public_user(user: dict) -> dict:
         "work_status": user["work_status"],
         "account_state": user["account_state"],
         "state_reason": user["state_reason"],
-        # 19.11: a hidden blocked member — «Команда» tucks the card under «Скрытые»
+        # 01.12: a hidden member (blocked or not) — «Команда» tucks the card under «Скрытые»
         "hidden": bool(user.get("hidden_at")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
@@ -1609,9 +1612,22 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.post("/admin/team/{user_id}/hide")
     async def admin_user_hide(user_id: int, body: PriorityBody, admin: dict = Depends(staff("block"))):
-        """19.11: «Скрыть» a blocked member — out of the team lists and pickers, under «Скрытые»; unblock returns."""
+        """01.12: «Скрыт из команды» for any approved member — out of the counts, broadcasts and payouts,
+        under «Скрытые»; access to the bot/app stays. An owner may be hidden only by an owner."""
         user, changed = svc.set_user_hidden(conn, admin, user_id, body.on, body.idempotency_key)
         return {"user": public_user(user), "changed": changed}
+
+    @api.post("/admin/team/{user_id}/delete")
+    async def admin_user_delete(user_id: int, body: KeyOnly, admin: dict = Depends(staff("delete_accounts"))):
+        """01.12: full account deletion with all data — irreversible; a fresh link registers the person anew."""
+        user = svc.get_user(conn, user_id)
+        if user is not None and not perms.is_owner(user) and user["id"] != admin["id"]:
+            try:  # out of the Telegram groups first (kick logs under the still-existing user)
+                await groups.kick_blocked(conn, notifier.bot, notifier, user, admin)
+            except Exception:
+                log.exception("group kick before account deletion failed")
+        deleted, changed = svc.delete_account(conn, admin, user_id, body.idempotency_key)
+        return {"deleted": deleted, "changed": changed}
 
     @api.get("/admin/points")
     async def admin_points(_: dict = Depends(admin_user)):
@@ -1675,7 +1691,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             {"id": u["id"], "name": svc.full_name(u), "working": u["work_status"] == "working", "admin": u["role"] == "admin",
              "network_id": u["network_id"], "network": nets.get(u["network_id"]), "marked_tomorrow": u["id"] in marked,
              "shift_today": u["id"] in on_shift[today_local()], "shift_tomorrow": u["id"] in on_shift[today_local() + timedelta(days=1)]}
-            for u in pool if u["account_state"] != "blocked"
+            for u in pool if u["account_state"] != "blocked" and not u["hidden_at"]
         ]
         role = perms.role_of(admin)
         return {
@@ -2442,8 +2458,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     def remind_targets(admin: dict) -> list[dict]:
         return [u for u in visible(admin, svc.list_users(conn))
-                if u["status"] == "approved" and u["account_state"] != "blocked" and u["id"] != admin["id"]
-                and profiles.needs_reminder(conn, u)]
+                if u["status"] == "approved" and u["account_state"] != "blocked" and not u["hidden_at"]
+                and u["id"] != admin["id"] and profiles.needs_reminder(conn, u)]
 
     @api.get("/admin/profile-reminder")
     async def admin_profile_reminder_preview(admin: dict = Depends(staff("remind_profiles"))):
@@ -2489,7 +2505,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         # §2: any active employee may train a candidate (the inviter is put first on each card); 18.11: the
         # owners and the trainers/instructors are marked and sorted first in the picker
         people = [{"id": u["id"], "name": svc.full_name(u), "username": u["username"], "role": perms.role_of(u)}
-                  for u in svc.list_users(conn) if u["status"] == "approved" and u["account_state"] == "active"]
+                  for u in svc.list_users(conn)
+                  if u["status"] == "approved" and u["account_state"] == "active" and not u["hidden_at"]]
         cfg = app_settings.get_all(conn)
         return {"items": [application_out(a) for a in recruiting.listing(conn, tab)], "counts": recruiting.counts(conn),
                 "trainers": people, "points": [p["name"] for p in svc.list_points(conn)],
@@ -2684,7 +2701,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.get("/training")
     async def my_training(user: dict = Depends(trainer_user)):
         people = [{"id": u["id"], "name": svc.full_name(u)} for u in svc.list_users(conn)
-                  if u["status"] == "approved" and u["account_state"] == "active" and u["id"] != user["id"]]
+                  if u["status"] == "approved" and u["account_state"] == "active" and not u["hidden_at"]
+                  and u["id"] != user["id"]]
         return {"items": [application_out(a) for a in training.my_candidates(conn, user)], "trainers": people,
                 "points": [p["name"] for p in svc.list_points(conn)]}
 

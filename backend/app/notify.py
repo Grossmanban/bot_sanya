@@ -2055,7 +2055,8 @@ class Notifier:
         sent = 0
         for user in svc.list_users(self.conn):
             # «Не работаю» — no announcements for active staff (ТЗ 28.10 §9, В27)
-            if user["account_state"] == "active" and user["work_status"] == "working" and goals.eligible(self.conn, goal, user):
+            if (user["account_state"] == "active" and user["work_status"] == "working"
+                    and not user["hidden_at"] and goals.eligible(self.conn, goal, user)):
                 sent += await self._photo_or_text(user["telegram_id"], goal["prize_photo"], text, join)
                 await asyncio.sleep(0.05)
         return sent

@@ -93,7 +93,7 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
         # 18.11: a person of the system with no network is a decision — put them somewhere («Сети» → «Без сети»)
         out["no_network"] = conn.execute(
             """SELECT COUNT(*) FROM users WHERE status = 'approved' AND account_state != 'blocked'
-               AND role = 'employee' AND network_id IS NULL""").fetchone()[0]
+               AND hidden_at IS NULL AND role = 'employee' AND network_id IS NULL""").fetchone()[0]
     if perms.can(viewer, "money"):
         out["payment_changes"] = conn.execute(
             "SELECT COUNT(*) FROM profile_requests WHERE kind = 'payment' AND status = 'pending'").fetchone()[0]

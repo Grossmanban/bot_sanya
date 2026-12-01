@@ -229,7 +229,7 @@ def _score(text: str, first: str, last: str) -> float:
 
 def match_rows(conn: sqlite3.Connection, rows: list[dict], network_id: int | None) -> list[dict]:
     """Attach the best candidate (and alternatives for the picker) to every recognized row."""
-    people = [u for u in svc.list_users(conn) if u["account_state"] != "blocked"]
+    people = [u for u in svc.list_users(conn) if u["account_state"] != "blocked" and not u["hidden_at"]]
     if network_id is not None:
         people = [u for u in people if u["network_id"] == network_id]
     out = []

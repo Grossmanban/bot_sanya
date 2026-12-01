@@ -72,7 +72,8 @@ export type Capability =
   | "money" | "block" | "roles" | "global_actual" | "networks" | "fine_direct" | "approve_fines" | "fine_request"
   | "bonus" | "pause" | "review" | "schedule" | "broadcast_all" | "broadcast_network" | "settings" | "points"
   | "registrations" | "export" | "raspred" | "all_people" | "forgive_fines" | "invites" | "access_log" | "groups"
-  | "products" | "alice" | "profiles" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points";
+  | "products" | "alice" | "profiles" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
+  | "delete_accounts";
 
 /** ТЗ 27.10 §28: «Работа» — products a person has access to */
 export type Product = "alice" | "plus";
@@ -1955,9 +1956,11 @@ export const api = {
       post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/access`, { allow, idempotency_key: key }),
     setState: (userId: number, state: User["account_state"], reason: string | null, key: string) =>
       post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/state`, { state, reason, idempotency_key: key }),
-    // 19.11: «Скрыть» a blocked member — out of the team lists, under «Скрытые»
+    // 01.12: «Скрыт из команды» for any approved member — out of the counts, broadcasts and payouts
     hideUser: (userId: number, on: boolean, key: string) =>
       post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/hide`, { on, idempotency_key: key }),
+    deleteUser: (userId: number, key: string) =>
+      post<{ deleted: boolean; changed: boolean }>(`/api/admin/team/${userId}/delete`, { idempotency_key: key }),
     raspred: (when: "today" | "tomorrow" = "tomorrow") => request<Raspred>(`/api/admin/raspred/${when}`),
     raspredOn: (date: string) => request<Raspred>(`/api/admin/raspred?date=${date}`),
     setNorm: (userId: number, norm: number | null, key: string) =>

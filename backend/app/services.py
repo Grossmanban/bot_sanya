@@ -552,9 +552,6 @@ def set_account_state(conn, actor: dict, user_id: int, state: str, reason: str |
         )
         if state == "blocked":
             conn.execute("UPDATE networks SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
-        if state != "blocked":  # 19.11: unblocked — back to the lists; «Скрытые» is for blocked ones only
-            conn.execute("UPDATE users SET hidden_at = NULL, hidden_by = NULL WHERE id = ? AND hidden_at IS NOT NULL",
-                         (user_id,))
         event = {"paused": "ACCOUNT_PAUSED", "blocked": "ACCOUNT_BLOCKED", "active": "ACCOUNT_ACTIVATED"}[state]
         log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type=event, key=key,
                   old={"account_state": current}, new={"account_state": state}, description=reason)
@@ -562,8 +559,9 @@ def set_account_state(conn, actor: dict, user_id: int, state: str, reason: str |
 
 
 def set_user_hidden(conn, actor: dict, user_id: int, on: bool, key: str) -> tuple[dict, bool]:
-    """19.11: «Скрыть» a blocked member — out of «Команда» and every picker list (the payout wizard never had
-    blocked people), under «Скрытые» below. Unblock returns the person to the lists on its own."""
+    """01.12: «Скрыт из команды» for any approved member, blocked or not — out of the team counts, broadcasts,
+    reminders and the payout wizard, under «Скрытые» below. Access to the bot/app stays. An owner may be hidden
+    only by an owner; unblocking no longer unhides."""
     _check_key(key)
     with transaction(conn):
         actor = _fresh_actor(conn, actor)
@@ -572,8 +570,12 @@ def set_user_hidden(conn, actor: dict, user_id: int, on: bool, key: str) -> tupl
             raise ServiceError("Пользователь не найден", 404, "not_found")
         if _seen(conn, key):
             return user, False
-        if user["status"] != "approved" or user["account_state"] != "blocked":
-            raise ServiceError("Скрывать можно только заблокированных", 409, "not_blocked")
+        if user["status"] != "approved":
+            raise ServiceError("Скрывать можно только принятых в команду", 409, "not_approved")
+        if user["id"] == actor["id"]:
+            raise ServiceError("Нельзя скрыть свой аккаунт", 409, "self")
+        if perms.is_owner(user) and not perms.is_owner(actor):
+            raise ServiceError("Владельца может скрыть только владелец", 403, "owner_only")
         if bool(user["hidden_at"]) == on:
             return user, False
         conn.execute("UPDATE users SET hidden_at = ?, hidden_by = ? WHERE id = ?",
@@ -581,6 +583,84 @@ def set_user_hidden(conn, actor: dict, user_id: int, on: bool, key: str) -> tupl
         log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="MEMBER_HIDDEN",
                   key=key, old={"hidden": bool(user["hidden_at"])}, new={"hidden": bool(on)})
     return get_user(conn, user_id), True
+
+
+def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, bool]:
+    """01.12: full account deletion — the person and every record of theirs (shifts, reports, money, questionnaires,
+    links, grants) disappear for good; other people's references to them are nulled. The journal keeps one
+    ACCOUNT_DELETED entry under the actor. Afterwards a fresh referral link registers the person from scratch.
+    Returns (deleted, changed)."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "delete_accounts"):
+            raise ServiceError("Удалять аккаунты может только владелец", 403, "forbidden")
+        if _seen(conn, key):
+            return True, False
+        user = get_user(conn, user_id)
+        if user is None:
+            raise ServiceError("Пользователь не найден", 404, "not_found")
+        if perms.is_owner(user):
+            raise ServiceError("Владельца удалить нельзя", 409, "owner")
+        if user["id"] == actor["id"]:
+            raise ServiceError("Нельзя удалить свой аккаунт", 409, "self")
+        tg = user["telegram_id"]
+        snapshot = {
+            "telegram_id": tg, "name": full_name(user), "status": user["status"], "account_state": user["account_state"],
+            "shifts": conn.execute("SELECT COUNT(*) FROM shifts WHERE user_id = ?", (user_id,)).fetchone()[0],
+            "transactions": conn.execute("SELECT COUNT(*) FROM financial_transactions WHERE user_id = ?", (user_id,)).fetchone()[0],
+        }
+        mine_apps = "(SELECT id FROM applications WHERE user_id = ?)"
+        mine_tx = "(SELECT id FROM financial_transactions WHERE user_id = ?)"
+        mine_links = "(SELECT id FROM invite_links WHERE user_id = ?)"
+        # training tree first (request_messages → requests → cancellations/messages → applications)
+        conn.execute(f"""DELETE FROM request_messages WHERE request_id IN (
+            SELECT id FROM training_requests WHERE initiator_id = ? OR application_id IN {mine_apps})""",
+                     (user_id, user_id))
+        conn.execute(f"DELETE FROM training_requests WHERE initiator_id = ? OR application_id IN {mine_apps}",
+                     (user_id, user_id))
+        conn.execute(f"DELETE FROM training_cancellations WHERE application_id IN {mine_apps}", (user_id,))
+        conn.execute(f"DELETE FROM candidate_messages WHERE application_id IN {mine_apps}", (user_id,))
+        conn.execute("DELETE FROM applications WHERE user_id = ?", (user_id,))
+        # other people's rows pointing at his money (referral bonuses on their applications, linked transactions)
+        conn.execute(f"UPDATE applications SET stage1_bonus_tx = NULL WHERE stage1_bonus_tx IN {mine_tx}", (user_id,))
+        conn.execute(f"UPDATE applications SET stage2_bonus_tx = NULL WHERE stage2_bonus_tx IN {mine_tx}", (user_id,))
+        conn.execute(f"UPDATE financial_transactions SET linked_tx_id = NULL WHERE linked_tx_id IN {mine_tx}", (user_id,))
+        conn.execute(f"""UPDATE attendance_violations SET linked_fine_transaction_id = NULL
+                         WHERE linked_fine_transaction_id IN {mine_tx}""", (user_id,))
+        for table in ("shift_change_requests", "reports", "attendance_violations", "financial_transactions",
+                      "payout_items", "payment_profile_log", "payment_profiles", "broadcast_deliveries",
+                      "broadcast_replies", "event_entries", "product_access", "group_members", "group_invites",
+                      "training_access", "manual_access", "manual_progress", "profile_requests", "user_grants"):
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM alice_photos WHERE task_id IN (SELECT id FROM alice_tasks WHERE user_id = ?)", (user_id,))
+        for table in ("alice_tasks", "alice_qr_assign", "alice_topics"):
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM goal_participants WHERE user_id = ? OR goal_id IN (SELECT id FROM goals WHERE user_id = ?)",
+                     (user_id, user_id))
+        conn.execute("DELETE FROM goal_days WHERE goal_id IN (SELECT id FROM goals WHERE user_id = ?)", (user_id,))
+        conn.execute("DELETE FROM goals WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM shifts WHERE user_id = ?", (user_id,))  # event_logs.shift_id sets itself NULL
+        # links and telegram-keyed traces — a fresh link must find nothing of this person
+        conn.execute(f"DELETE FROM referral_hits WHERE referrer_id = ? OR telegram_id = ? OR link_id IN {mine_links}",
+                     (user_id, tg, user_id))
+        conn.execute(f"DELETE FROM invite_uses WHERE user_id = ? OR telegram_id = ? OR link_id IN {mine_links}",
+                     (user_id, tg, user_id))
+        conn.execute(f"UPDATE invite_links SET replaced_by = NULL WHERE replaced_by IN {mine_links}", (user_id,))
+        conn.execute("DELETE FROM invite_links WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM access_attempts WHERE telegram_id = ?", (tg,))
+        # other people's references to the person
+        conn.execute("UPDATE users SET referrer_id = NULL WHERE referrer_id = ?", (user_id,))
+        conn.execute("UPDATE users SET instructor_id = NULL WHERE instructor_id = ?", (user_id,))
+        conn.execute("UPDATE networks SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
+        conn.execute("UPDATE applications SET referrer_id = NULL WHERE referrer_id = ?", (user_id,))
+        conn.execute("UPDATE applications SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
+        conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL WHERE resolution_admin_id = ?", (user_id,))
+        conn.execute("DELETE FROM event_logs WHERE user_id = ?", (user_id,))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACCOUNT_DELETED", key=key,
+                  old=snapshot, description=f"Удалён аккаунт: {full_name(user)} (ID {tg})")
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    return True, True
 
 
 def list_users(conn, statuses=("approved",)) -> list[dict]:
@@ -1744,8 +1824,8 @@ def broadcast_recipients(conn, audiences: list[str] | str, network_id: int | Non
         parts.append(f"(id IN ({','.join('?' * len(user_ids))}))")
         params += list(user_ids)
     people = [dict(r) for r in conn.execute(
-        f"""SELECT * FROM users WHERE status = 'approved' AND account_state != 'blocked' AND ({' OR '.join(parts)})
-            ORDER BY id""", params)]
+        f"""SELECT * FROM users WHERE status = 'approved' AND account_state != 'blocked' AND hidden_at IS NULL
+            AND ({' OR '.join(parts)}) ORDER BY id""", params)]
     # who may write to everyone skips the network fence — owners, admins and personal grants (30.11: either broadcast grant)
     if actor is not None and not (perms.can(actor, "broadcast_all") or perms.has_grant(actor, "broadcast_network")):
         people = [u for u in people if perms.manages(actor, u)]

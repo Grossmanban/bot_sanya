@@ -113,7 +113,7 @@ def get_entry(conn: sqlite3.Connection, entry_id: int) -> dict | None:
 
 def eligible(event: dict, user: dict, conn: sqlite3.Connection | None = None) -> bool:
     """May take part: active, of the event's network (if any), with access to its product (ТЗ 27.10 §29)."""
-    return user["status"] == "approved" and user["account_state"] == "active" and (
+    return user["status"] == "approved" and user["account_state"] == "active" and not user.get("hidden_at") and (
         event["network_id"] is None or user.get("network_id") == event["network_id"]) and (
         not event.get("product") or (conn is not None and products.has(conn, user, event["product"])))
 

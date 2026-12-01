@@ -37,14 +37,14 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
 
   if (!data) return <Skeleton className="h-80 rounded-3xl" />;
 
-  const live = (u: User) => u.status === "approved" && u.account_state !== "blocked";
+  const live = (u: User) => u.status === "approved" && u.account_state !== "blocked" && !u.hidden;
   // ТЗ 28.10 §14: a candidate with a questionnaire is decided in «Онбординг» — not counted or shown here twice
   const pending = data.items.filter((u) => u.status === "pending" && !u.candidate);
   const candidates = data.items.filter((u) => u.status === "pending" && u.candidate).length;
   const leads = data.items.filter((u) => live(u) && u.role !== "employee");
   const staff = data.items.filter((u) => live(u) && u.role === "employee");
   const blocked = data.items.filter((u) => u.status === "approved" && u.account_state === "blocked" && !u.hidden);
-  // 19.11: hidden blocked members — out of every list, sit under «Скрытые» below until returned
+  // 01.12: hidden members (blocked or not) — out of every list and count, under «Скрытые» below until returned
   const hidden = data.items.filter((u) => u.status === "approved" && u.hidden);
   const closed = data.items.filter((u) => u.status === "rejected");
   const canDecide = caps.includes("registrations");
@@ -58,11 +58,11 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
     }
   }
 
-  /** 19.11: a blocked member leaves the lists («Скрыть») or comes back from «Скрытые» («Вернуть»). */
+  /** 01.12: a member leaves the team lists («Скрыт из команды») or comes back from «Скрытые» («Вернуть»). */
   async function setHidden(user: User, on: boolean) {
     try {
       await run(`${on ? "hide" : "unhide"}-${user.id}`, (k) => api.admin.hideUser(user.id, on, k),
-        on ? "Скрыт из списка" : "Вернул в список");
+        on ? "Скрыт из команды" : "Вернул в список");
       await reload();
     } catch {
       /* toast shown */
@@ -141,7 +141,7 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
                   <Avatar user={u} className="size-10 rounded-xl bg-muted text-sm text-muted-foreground" />
                   <span className="min-w-0">
                     <span className="block truncate font-medium text-muted-foreground">{u.name}</span>
-                    <span className="block text-sm text-muted-foreground">заблокирован и скрыт из списков</span>
+                    <span className="block text-sm text-muted-foreground">скрыт из списков команды</span>
                   </span>
                 </button>
                 <Button size="sm" variant="secondary" className="press h-10 rounded-xl" disabled={!!busy}
@@ -314,6 +314,7 @@ function MemberSheet({
   const [pausing, setPausing] = useState(false);
   const [money, setMoney] = useState(false);
   const [blocking, setBlocking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [reason, setReason] = useState("");
 
   const isSelf = user?.id === me.id;
@@ -323,6 +324,9 @@ function MemberSheet({
   const canRole = touchable && caps.includes("roles") && state !== "blocked";
   const canPause = touchable && caps.includes("pause") && state !== "blocked";
   const canBlock = touchable && caps.includes("block");
+  // 01.12: hiding is not blocking — any approved member, an owner only by an owner; access stays
+  const canHide = !!user && approved && !isSelf && caps.includes("block") && (!user.is_owner || me.is_owner);
+  const canDelete = !!user && !isSelf && !user.is_owner && caps.includes("delete_accounts");
   const canDecide = caps.includes("registrations");
 
   async function act(name: string, fn: (key: string) => Promise<unknown>, success: string) {
@@ -330,6 +334,7 @@ function MemberSheet({
       await run(name, fn, success);
       setPausing(false);
       setBlocking(false);
+      setDeleting(false);
       setReason("");
       onChanged();
     } catch {
@@ -365,6 +370,7 @@ function MemberSheet({
           if (!o) {
             setPausing(false);
             setMoney(false);
+            setDeleting(false);
             setReason("");
             onClose();
           }
@@ -405,7 +411,7 @@ function MemberSheet({
                   {state === "paused" ? <Pause className="mt-0.5 size-4 shrink-0" /> : <Ban className="mt-0.5 size-4 shrink-0" />}
                   <div className="text-sm">
                     <p className="font-semibold">
-                      {state === "paused" ? "На паузе" : user.hidden ? "Заблокирован · скрыт из списков" : "Заблокирован"}
+                      {state === "paused" ? "На паузе" : user.hidden ? "Заблокирован · скрыт из команды" : "Заблокирован"}
                     </p>
                     {user.state_reason && <p className="mt-0.5 text-foreground/80">{user.state_reason}</p>}
                   </div>
@@ -447,6 +453,22 @@ function MemberSheet({
                   {busy === "work-status" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
                   <Switch checked={user.work_status === "working"} disabled={!!busy || user.account_state === "paused"}
                           onCheckedChange={(v) => setWork(v)} />
+                </label>
+              )}
+
+              {canHide && (
+                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold">Скрыт из команды</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Не считается в команде, не получает рассылки и напоминания, не показывается в мастере выплат.
+                      Доступ к боту и приложению сохраняется.
+                    </span>
+                  </span>
+                  {(busy === "hide" || busy === "unhide") && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                  <Switch checked={!!user.hidden} disabled={!!busy}
+                          onCheckedChange={(v) => act(v ? "hide" : "unhide", (k) => api.admin.hideUser(user.id, v, k),
+                            v ? "Скрыт из команды" : "Вернул в список")} />
                 </label>
               )}
 
@@ -577,22 +599,17 @@ function MemberSheet({
                     {busy === "unblock" && <LoaderCircle className="animate-spin" />} Разблокировать
                   </Button>
                 )}
-                {canBlock && state === "blocked" && !user.hidden && (
-                  <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy}
-                          onClick={() => act("hide", (k) => api.admin.hideUser(user.id, true, k), "Скрыт из списка")}>
-                    {busy === "hide" ? <LoaderCircle className="animate-spin" /> : <EyeOff />} Скрыть из списка
-                  </Button>
-                )}
-                {canBlock && user.hidden && (
-                  <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy}
-                          onClick={() => act("unhide", (k) => api.admin.hideUser(user.id, false, k), "Вернул в список")}>
-                    {busy === "unhide" ? <LoaderCircle className="animate-spin" /> : <EyeOff />} Вернуть в список
-                  </Button>
-                )}
                 {canBlock && state !== "blocked" && (
                   <Button variant="ghost" className="h-12 w-full rounded-2xl text-[15px] font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
                           disabled={!!busy} onClick={() => { setPausing(false); setReason(""); setBlocking(true); }}>
                     <Ban /> Заблокировать
+                  </Button>
+                )}
+
+                {canDelete && (
+                  <Button variant="ghost" className="h-12 w-full rounded-2xl text-[15px] font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
+                          disabled={!!busy} onClick={() => setDeleting(true)}>
+                    <X /> Удалить аккаунт навсегда
                   </Button>
                 )}
 
@@ -627,6 +644,28 @@ function MemberSheet({
               onClick={() => user && act("block", (k) => api.admin.setState(user.id, "blocked", reason.trim() || null, k), "Заблокирован")}
             >
               Заблокировать
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={deleting} onOpenChange={setDeleting}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Удалить аккаунт {user?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Аккаунт и все данные человека (смены, отчёты, штрафы, выплаты, анкеты) будут удалены безвозвратно.
+              Итоги прошлых выплат изменятся. Зарегистрироваться заново он сможет только по новой ссылке.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              className="rounded-xl"
+              onClick={() => user && act("delete", (k) => api.admin.deleteUser(user.id, k), "Аккаунт удалён")}
+            >
+              {busy === "delete" ? <LoaderCircle className="animate-spin" /> : null} Удалить навсегда
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

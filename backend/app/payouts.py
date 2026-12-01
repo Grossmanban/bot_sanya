@@ -264,7 +264,8 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         raise ServiceError("Период от 1 дня до 3 месяцев", 422, "bad_range")
     manual = amounts is not None
     book = Book.load(conn, rates.as_dict())
-    people = [u for u in svc.list_users(conn) if show_blocked or u["account_state"] != "blocked"]
+    # 01.12: hidden members are out of the team — never in the wizard, even with show_blocked (debts stay in the journal)
+    people = [u for u in svc.list_users(conn) if not u["hidden_at"] and (show_blocked or u["account_state"] != "blocked")]
     if network_id is not None:
         people = [u for u in people if u["network_id"] == network_id]
     # first pass — everyone's units at once: a trainer's row may come before his people's (name order)

@@ -195,7 +195,7 @@ def scan(conn: sqlite3.Connection, common: int, today: date | None = None) -> li
     created = []
     with transaction(conn):
         for u in conn.execute(
-            """SELECT * FROM users WHERE status = 'approved' AND account_state = 'active'
+            """SELECT * FROM users WHERE status = 'approved' AND account_state = 'active' AND hidden_at IS NULL
                AND (decided_at IS NULL OR substr(decided_at, 1, 10) < ?)""", (start.isoformat(),)).fetchall():
             u = dict(u)
             # 19.11: «без штрафов» — the norm check doesn't create violations for this person at all
@@ -229,7 +229,7 @@ def unmarked(conn: sqlite3.Connection, day: date) -> list[dict]:
     marked = svc.marked_on(conn, day)
     return [dict(u) for u in conn.execute(
         """SELECT * FROM users WHERE status = 'approved' AND account_state = 'active' AND work_status = 'working'
-           ORDER BY first_name, last_name""")
+           AND hidden_at IS NULL ORDER BY first_name, last_name""")
         if u["id"] not in marked and perms.role_of(dict(u)) in (perms.EMPLOYEE, perms.TRAINER, perms.INSTRUCTOR)]
 
 

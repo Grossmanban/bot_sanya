@@ -176,7 +176,7 @@ async def eve_reminders(conn, notifier: Notifier, day: date) -> int:
         for r in conn.execute(
             f"""SELECT s.*, u.telegram_id, u.first_name, u.last_name FROM shifts s JOIN users u ON u.id = s.user_id
                 WHERE s.shift_date = ? AND s.status IN {svc.ACTIVE} AND s.reminded_at IS NULL
-                  AND u.status = 'approved' AND u.notify_reminders = 1""",
+                  AND u.status = 'approved' AND u.notify_reminders = 1 AND u.hidden_at IS NULL""",
             (day.isoformat(),),
         )
     ]
@@ -217,6 +217,7 @@ async def week_reminders(conn, notifier: Notifier, today: date) -> int:
         for r in conn.execute(
             """SELECT u.* FROM users u
                WHERE u.status = 'approved' AND u.work_status = 'working' AND u.notify_reminders = 1
+                 AND u.hidden_at IS NULL
                  AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.user_id = u.id AND s.shift_date BETWEEN ? AND ?
                                  AND s.status NOT IN ('withdrawn','removed'))""",
             (nxt[0].isoformat(), nxt[-1].isoformat()),
@@ -239,7 +240,8 @@ def _open_shifts(conn, since: date, extra: str) -> list[dict]:
         for r in conn.execute(
             f"""SELECT s.*, u.telegram_id FROM shifts s JOIN users u ON u.id = s.user_id
                 WHERE s.status IN {svc.ACTIVE} AND s.start_time IS NOT NULL AND s.report_state IS NULL
-                  AND s.shift_date >= ? AND u.status = 'approved' AND u.account_state != 'blocked' {extra}""",
+                  AND s.shift_date >= ? AND u.status = 'approved' AND u.account_state != 'blocked'
+                  AND u.hidden_at IS NULL {extra}""",
             (since.isoformat(),),
         )
     ]

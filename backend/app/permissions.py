@@ -93,6 +93,7 @@ CAN = {
     "products": {OWNER, ADMIN},     # ТЗ 27.10 §28: give and take access to «Работа» products
     "alice": {OWNER, ADMIN},        # ТЗ 27.10 §32, §38: QR codes, search queries, moderation, statistics
     "grants": {OWNER, ADMIN},       # 18.11: the personal toggles in «Команда» (broadcasts to everyone, onboarding)
+    "delete_accounts": {OWNER},     # 01.12: full account deletion with all data — irreversible
 }
 
 # 30.11: personal grants live in user_grants (a list of capabilities in user["grants"]). Everything except
@@ -122,7 +123,8 @@ GRANT_CATALOG = {
     "registrations": ("Онбординг", "Анкеты, обучение и приём в команду — без согласования с админом", "Люди"),
     "profiles": ("Профили", "Правка данных сотрудников и решение заявок на изменения", "Люди"),
     "remind_profiles": ("Напоминания о профиле", "«Напомнить о заполнении» по всей команде", "Люди"),
-    "block": ("Блокировка", "Блокировать и разблокировать сотрудников, скрывать из списка", "Люди"),
+    "block": ("Блокировка", "Блокировать и разблокировать сотрудников, скрывать из команды", "Люди"),
+    "delete_accounts": ("Удаление аккаунтов", "Полное удаление аккаунта сотрудника со всеми данными — безвозвратно", "Люди"),
     "networks": ("Сети", "Создание и правка сетей, привязка тренеров и инструкторов", "Люди"),
     "all_people": ("Цели и события всей команды", "Общекомандные цели и события, не только своей сети", "Люди"),
     "invites": ("Приглашения", "Инвайты, QR-коды и обновление ссылок доступа", "Люди"),
@@ -138,7 +140,7 @@ GRANT_CATALOG = {
 }
 
 # granting these asks for a confirmation in the UI — real money, disabling people, mass annulment
-DANGEROUS_GRANTS = {"money", "block", "global_actual"}
+DANGEROUS_GRANTS = {"money", "block", "global_actual", "delete_accounts"}
 
 
 def has_grant(user: dict | None, capability: str) -> bool:

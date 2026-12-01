@@ -93,7 +93,7 @@ def may_assign(conn, actor: dict | None, target: dict | None) -> bool:
     Blocked people and other managers are nobody's targets."""
     if not actor or not target or not perms.is_staff(actor):
         return False
-    if target["status"] != "approved" or target["account_state"] == "blocked":
+    if target["status"] != "approved" or target["account_state"] == "blocked" or target.get("hidden_at"):
         return False
     if perms.role_of(target) != perms.EMPLOYEE:
         return False

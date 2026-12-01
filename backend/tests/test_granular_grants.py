@@ -60,7 +60,7 @@ def test_catalog_lists_everything_except_roles_and_grants(conn, make_user):
     assert {i["capability"] for i in body["items"]} == set(perms.GRANTABLE)
     assert len(body["items"]) == len(perms.CAN) - 2
     assert body["groups"] == list(perms.GRANT_GROUPS)
-    assert {i["capability"] for i in body["items"] if i["danger"]} == {"money", "block", "global_actual"}
+    assert {i["capability"] for i in body["items"] if i["danger"]} == {"money", "block", "global_actual", "delete_accounts"}
     assert all(i["title"] and i["hint"] and i["group"] in body["groups"] for i in body["items"])
     th = headers(trainer["telegram_id"], "Вера", "Петров", None)
     assert client.get("/api/admin/grants-catalog", headers=th).status_code == 403
