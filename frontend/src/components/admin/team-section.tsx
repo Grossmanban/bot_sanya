@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Ban, Check, ChevronRight, Copy, EyeOff, LoaderCircle, MessageCircle, Pause, Play, Send, Wallet, X } from "lucide-react";
+import { Ban, Check, ChevronRight, EyeOff, LoaderCircle, MessageCircle, Pause, Play, Wallet, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,7 +21,7 @@ import { api, ROLE_TITLES, type Capability, type GrantCatalogItem, type Role, ty
 import { useProductsEnabled } from "@/lib/caps";
 import { dayMonth, offFor } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
-import { haptic, openProfile, webApp } from "@/lib/telegram";
+import { openProfile } from "@/lib/telegram";
 import { useWide } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import { Avatar } from "../avatar";
@@ -71,7 +71,6 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
 
   return (
     <div className="space-y-4">
-      {canDecide && <Invite botUsername={data.bot_username} />}
       {(me.role === "trainer" || me.role === "instructor") && (
         <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
           <p className="text-sm text-hero-muted">Ваша сеть</p>
@@ -125,7 +124,7 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
 
       {leads.length > 0 && <Group title="Руководство" users={leads} me={me} onPick={setSelected} />}
       <Group title="Сотрудники" users={staff} me={me} onPick={setSelected}
-             empty={canDecide ? "Пока никого. Отправьте приглашение выше." : "В вашей сети пока никого."} />
+             empty={canDecide ? "Пока никого. Пригласите человека по реферальной ссылке («Профиль → Мои рефералы»)." : "В вашей сети пока никого."} />
       {blocked.length > 0 && <Group title="Заблокированы" users={blocked} me={me} onPick={setSelected} muted />}
       {hidden.length > 0 && (
         <details className="rounded-3xl bg-card shadow-lift">
@@ -170,59 +169,6 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
         }}
       />
     </div>
-  );
-}
-
-function Invite({ botUsername }: { botUsername: string | null }) {
-  const [copied, setCopied] = useState(false);
-  if (!botUsername) {
-    return (
-      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
-        <h2 className="font-semibold">Как добавить сотрудника</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Человек открывает бота, нажимает /start и отправляет заявку. Она появится здесь и придёт в бот.
-        </p>
-      </section>
-    );
-  }
-  const link = `https://t.me/${botUsername}`;
-  const text = "Регистрация в графике: открой бота, нажми «Старт» и отправь заявку.";
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(link);
-    } catch {
-      /* clipboard blocked: the link is visible anyway */
-    }
-    haptic("success");
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }
-
-  return (
-    <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
-      <h2 className="font-display text-xl font-semibold">Новый сотрудник</h2>
-      <p className="mt-1.5 text-[15px] text-hero-muted">
-        Отправьте ссылку на бота. Человек нажмёт «Старт», введёт фамилию и имя, а заявка появится здесь.
-      </p>
-      <p className="mt-4 truncate rounded-2xl bg-white/[0.08] px-4 py-3 font-medium">{link.replace("https://", "")}</p>
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <Button
-          className="press h-12 rounded-2xl bg-white text-[15px] font-semibold text-hero hover:bg-white/90"
-          onClick={() => {
-            const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
-            const tg = webApp();
-            if (tg) tg.openTelegramLink(share);
-            else window.open(share, "_blank");
-          }}
-        >
-          <Send /> Отправить
-        </Button>
-        <Button className="press h-12 rounded-2xl bg-white/10 text-[15px] font-semibold text-white hover:bg-white/15" onClick={copy}>
-          {copied ? <Check className="pop" /> : <Copy />} {copied ? "Скопировано" : "Скопировать"}
-        </Button>
-      </div>
-    </section>
   );
 }
 
