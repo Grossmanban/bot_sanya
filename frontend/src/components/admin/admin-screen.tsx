@@ -39,6 +39,8 @@ import { EventsAdmin } from "../events/events-admin";
 import { ExportCard, PointsSection, SettingsSection } from "./admin-extra";
 import { AssignSection } from "./assign-section";
 import { LimitsSection } from "./limits-section";
+import { LadderSection } from "./ladder-section";
+import { LpSection } from "./lp-section";
 import { BroadcastSection } from "./broadcast-section";
 import { UnmarkedFineDrawer, ViolationsSection } from "./violations-section";
 import { OnboardingSection } from "./onboarding-section";
@@ -47,7 +49,7 @@ import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
 
-type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "reports" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "reports" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -56,6 +58,9 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "assign", label: "Распределение", need: "assign_points" },
   // 01.12: team daily limits — the exception requests, decided by owners/admins
   { id: "limits", label: "Лимиты", need: "settings" },
+  // 01.12 LADDER: career statuses (owners/admins) and the LP ledger (owners/admins/trainers + the lp_manage grant)
+  { id: "ladder", label: "LADDER", need: "ladder" },
+  { id: "lp", label: "LP", need: "lp" },
   { id: "onboarding", label: "Онбординг", need: "registrations" },
   { id: "reports", label: "Отчёты", need: "review" },
   { id: "discipline", label: "Дисциплина", need: "review" },
@@ -79,18 +84,19 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
 ];
 
 // ТЗ 28.10 §27 (согласовано 29.10): the 20+ sections are grouped; «Решения» stands first, on its own
-type Group = "decisions" | "people" | "shifts" | "money" | "products" | "comms";
+type Group = "decisions" | "people" | "shifts" | "money" | "career" | "products" | "comms";
 const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
   { id: "people", label: "Люди", sections: ["team", "onboarding", "groups", "access"] },
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts"] },
+  { id: "career", label: "Карьера", sections: ["ladder", "lp"] },
   { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
 ];
 // «Решения» is shown to whoever decides anything at all (the same capabilities pending.counts looks at)
 const DECIDES: Capability[] = ["review", "schedule", "registrations", "global_actual", "approve_fines", "fine_direct",
-  "profiles", "money", "alice", "settings"];
+  "profiles", "money", "alice", "settings", "ladder"];
 const RED: Section[] = ["reports", "discipline"];
 const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s))!.id;
 
@@ -100,7 +106,9 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   network?: string | null; manageable?: Product[]; productsEnabled?: boolean }) {
   // 18.11: «Алиса»/«Яндекс Плюс» are switched off — their sections vanish (the server refuses them anyway)
   const sections = SECTIONS.filter((s) => ((s.id === "alice" || s.id === "plus") && !productsEnabled) ? false
-    : (s.id === "decisions" ? DECIDES.some((c) => caps.includes(c)) : caps.includes(s.need)));
+    : (s.id === "decisions" ? DECIDES.some((c) => caps.includes(c))
+      : s.id === "lp" ? (caps.includes("lp") || !!me.grants?.includes("lp_manage"))
+      : caps.includes(s.need)));
   const visible = new Set(sections.map((s) => s.id));
   const groups = GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => visible.has(s)) })).filter((g) => g.sections.length > 0);
   // the open section and its scroll survive a reload and switching tabs
@@ -197,6 +205,8 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
         {section === "raspred" && <RaspredSection version={version} onEdit={setEditing} />}
         {section === "assign" && <AssignSection version={version} me={me} onEdit={setEditing} />}
         {section === "limits" && <LimitsSection onChanged={() => setVersion((v) => v + 1)} />}
+        {section === "ladder" && <LadderSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
+        {section === "lp" && <LpSection me={me} isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
         {section === "onboarding" && <OnboardingSection me={me} />}
         {section === "reports" && <ReportsSection onChanged={() => setVersion((v) => v + 1)} />}
         {section === "discipline" && <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />}

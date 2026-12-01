@@ -163,7 +163,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 422 `bad_amount`/`nothing_to_deduct`) · `POST /api/admin/lp/{tx}/annul` `{reason?, key}` ·
 `GET /api/admin/lp?user_id=&period=&kind=` (видимость по `lp`, `lp_manage` — только своя) ·
 `GET /api/admin/lp-recommendations?user_id=&week=` (подсказка) · `GET/POST/PATCH/DELETE /api/admin/lp-templates(/{id})`
-(**owner**) · `POST /api/admin/ladder/{uid}/hide-history/{hid}` `{on, key}`.
+(**owner**) · `GET /api/admin/ladder/{uid}/status-history` · `POST /api/admin/ladder/{uid}/hide-history/{hid}` `{on, key}`.
 `GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`. Счётчики `pending`: `ladder_promotions`,
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.
 

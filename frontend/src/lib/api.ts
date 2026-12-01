@@ -57,6 +57,9 @@ export interface User {
   instructor_id?: number | null;
   /** 30.11: the personal grants from «Команда» — the capabilities granted to this person, acting on the whole team */
   grants?: Capability[];
+  /** 01.12 LADDER: career status and the total LP balance (protected/bonus split is computed from the status) */
+  ladder_status?: LadderStatus;
+  lp_total?: number;
 }
 
 export type Role = "owner" | "admin" | "trainer" | "instructor" | "employee";
@@ -75,7 +78,7 @@ export type Capability =
   | "bonus" | "pause" | "review" | "schedule" | "broadcast_all" | "broadcast_network" | "settings" | "points"
   | "registrations" | "export" | "raspred" | "all_people" | "forgive_fines" | "invites" | "access_log" | "groups"
   | "products" | "alice" | "profiles" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
-  | "delete_accounts";
+  | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage";
 
 /** ТЗ 27.10 §28: «Работа» — products a person has access to */
 export type Product = "alice" | "plus";
@@ -293,6 +296,8 @@ export interface Me {
   products?: Product[];
   /** 18.11: whether «Алиса»/«Яндекс Плюс» are on at all (false — every product section is hidden) */
   products_enabled?: boolean;
+  /** 01.12 LADDER: the career system is on (owner enables it in «Настройки») */
+  ladder_enabled?: boolean;
   /** ТЗ «Яндекс Плюс» §11: products this person may tie goals and events to (owner, admins — all; others — their own) */
   manageable_products?: Product[];
   /** ТЗ 28.10 §3: «Обучение» — the trainer of a candidate or a grant */
@@ -1094,6 +1099,53 @@ export interface AdminLimitRequest extends LimitRequest {
   decided_by_name: string | null;
 }
 
+// ---------------------------------------------------------------- 01.12 LADDER (docs/tz-ladder.md)
+
+export type LadderStatus = "BROKE" | "GRINDER" | "CHAMP" | "HUSTLER" | "PRIME";
+export const LADDER_STATUSES: LadderStatus[] = ["BROKE", "GRINDER", "CHAMP", "HUSTLER", "PRIME"];
+export interface LpBalance { total: number; protected: number; bonus: number }
+export interface LadderWeek {
+  week_start?: string; done: number; rejected: number; pct: number | null; plan: number; fulfillment: number | null;
+}
+export interface LadderRecommendation {
+  id: number; user_id: number; name: string | null; kind: "promote" | "demote"; target_status: LadderStatus;
+  current_status: LadderStatus | null; weeks: LadderWeek[]; lp_at_creation: number;
+  status: "pending" | "confirmed" | "rejected"; created_at: string; decided_at: string | null;
+  decision_reason: string | null; decided_by_name: string | null;
+}
+export interface LadderMe {
+  enabled: boolean; status: LadderStatus; lp: LpBalance;
+  next: { status: LadderStatus; norm: number; min_total: number; protected: number; lp_enough: boolean } | null;
+  requirements: { norm: number; min_activity: number; min_total: number; quality_max: number };
+  week: LadderWeek; warnings: { quality_over: number; below_activity: number; lp_below: boolean };
+  exceptions: { used: number; limit: number; month: string }; pending: LadderRecommendation[];
+}
+export interface LpTx {
+  id: number; user_id: number; delta: number; kind: "award" | "deduct" | "annul" | "manual"; category: string;
+  reason: string | null; comment: string | null; recommended: number | null; status: "active" | "annulled";
+  linked_tx_id: number | null; annulled_by: number | null; annulled_at: string | null; annul_reason: string | null;
+  balance_after: number; created_by: number; created_at: string; author_name?: string | null;
+}
+export interface LpTemplate {
+  id: number; kind: "award" | "deduct"; title: string; min: number; max: number; free_form: number;
+  recommended: number; enabled: number; created_by: number; created_at: string; updated_at: string | null;
+}
+export interface LpJournal { period: string; stats: { awarded: number; deducted: number; net: number }; items: LpTx[] }
+export interface LadderOverviewItem {
+  user: User; lp: LpBalance; week: { done: number; rejected: number; pct: number | null; plan: number; fulfillment: number | null };
+  warnings: { quality_over: number; below_activity: number; lp_below: boolean }; pending: LadderRecommendation[];
+}
+export interface LpRecommendations {
+  week: LadderWeek;
+  quality: { amount: number; category: string; deduct?: boolean; min?: number; max?: number } | null;
+  performance: { amount: number; category: string; fulfillment: number } | null;
+}
+export interface LadderHistoryItem {
+  id: number; old_status: LadderStatus | null; new_status: LadderStatus; kind: "promotion" | "demotion" | "manual" | "initial";
+  reason: string | null; changed_at: string; basis?: { weeks?: LadderWeek[]; lp?: number; exceptions?: number } | null;
+  changed_by_name?: string | null; hidden_from_employee?: boolean; recommendation_id?: number | null;
+}
+
 export interface ShiftPayload {
   start_time: string;
   end_time: string;
@@ -1181,6 +1233,10 @@ export interface ScheduleSettings {
   team_daily_limit: number;
   team_limit_days: (number | null)[] | null;
   team_limits_show_remaining: boolean;
+  ladder_enabled: boolean;
+  ladder_hide_names: boolean;
+  ladder_block_profiles: boolean;
+  ladder_group_tags: boolean;
   /** ТЗ №22: finished goals and events move to «Архив» after this many days */
   feed_hide_after_days: number;
   /** recruiting: units of the internship and of the second stage (the referrer's bonuses) */
@@ -1667,6 +1723,11 @@ export const api = {
     post<{ request: LimitRequest; changed: boolean }>(`/api/limit-requests/${id}/cancel`, { idempotency_key: key }),
   myLimitRequests: () => request<{ items: LimitRequest[] }>("/api/limit-requests/mine"),
 
+  // 01.12 LADDER — employee views
+  ladderMe: () => request<LadderMe>("/api/ladder/me"),
+  ladderHistory: (period: "week" | "month" | "all") => request<LpJournal>(`/api/ladder/me/history?period=${period}`),
+  ladderStatusHistory: () => request<{ items: LadderHistoryItem[] }>("/api/ladder/me/status-history"),
+
   admin: {
     alice: (p: Product = "alice") => request<{ forum: { chat_id: number; title: string | null } | null;
       counts: Partial<Record<AliceStatus, number>>; people: { id: number; name: string }[]; rate: number; title: string;
@@ -1994,6 +2055,43 @@ export const api = {
     limitDecide: (id: number, approve: boolean, reason: string | null, key: string) =>
       post<{ request: LimitRequest; changed: boolean }>(`/api/admin/limit-requests/${id}/decide`,
         { approve, ...(reason ? { reason } : {}), idempotency_key: key }),
+    // 01.12 LADDER (docs/tz-ladder.md)
+    ladder: () => request<{ items: LadderOverviewItem[] }>("/api/admin/ladder"),
+    ladderRecommendations: (status?: string) =>
+      request<{ items: LadderRecommendation[] }>(`/api/admin/ladder/recommendations${status ? `?status=${status}` : ""}`),
+    ladderDecide: (id: number, approve: boolean, targetStatus: string | null, reason: string | null, key: string) =>
+      post<{ recommendation: LadderRecommendation | null; changed: boolean }>(`/api/admin/ladder/recommendations/${id}/decide`,
+        { approve, ...(targetStatus ? { target_status: targetStatus } : {}), ...(reason ? { reason } : {}), idempotency_key: key }),
+    ladderException: (uid: number, weekStart: string, kind: "excused" | "no_tasks", reason: string, key: string) =>
+      post<{ exception: unknown; changed: boolean }>(`/api/admin/ladder/${uid}/exception`,
+        { week_start: weekStart, kind, reason, idempotency_key: key }),
+    ladderManualStatus: (uid: number, status: LadderStatus, reason: string | null, key: string) =>
+      post<{ user: User; changed: boolean }>(`/api/admin/ladder/${uid}/status`,
+        { status, ...(reason ? { reason } : {}), idempotency_key: key }),
+    ladderManualLp: (uid: number, total: number, reason: string | null, key: string) =>
+      post<{ user: User; lp: LpBalance; changed: boolean }>(`/api/admin/ladder/${uid}/lp`,
+        { total, ...(reason ? { reason } : {}), idempotency_key: key }),
+    lpOp: (uid: number, body: { kind: "award" | "deduct"; template_id?: number | null; category?: string | null;
+      amount: number; reason: string; comment?: string | null; recommended?: number | null }, key: string) =>
+      post<{ tx: LpTx | null; changed: boolean }>(`/api/admin/ladder/${uid}/lp-op`, { ...body, idempotency_key: key }),
+    lpAnnul: (txId: number, reason: string | null, key: string) =>
+      post<{ tx: LpTx | null; changed: boolean }>(`/api/admin/lp/${txId}/annul`,
+        { ...(reason ? { reason } : {}), idempotency_key: key }),
+    lpJournal: (userId?: number, period = "all", kind?: string) =>
+      request<LpJournal>(`/api/admin/lp?period=${period}${userId ? `&user_id=${userId}` : ""}${kind ? `&kind=${kind}` : ""}`),
+    lpRecommendations: (userId: number, week?: string) =>
+      request<LpRecommendations>(`/api/admin/lp-recommendations?user_id=${userId}${week ? `&week=${week}` : ""}`),
+    lpTemplates: (kind?: string) =>
+      request<{ items: LpTemplate[] }>(`/api/admin/lp-templates${kind ? `?kind=${kind}` : ""}`),
+    lpTemplateCreate: (body: Partial<LpTemplate>, key: string) =>
+      post<{ template: LpTemplate; changed: boolean }>("/api/admin/lp-templates", { ...body, idempotency_key: key }),
+    lpTemplateUpdate: (id: number, body: Partial<LpTemplate>, key: string) =>
+      patch<{ template: LpTemplate; changed: boolean }>(`/api/admin/lp-templates/${id}`, { ...body, idempotency_key: key }),
+    lpTemplateDelete: (id: number, key: string) =>
+      request<{ changed: boolean }>(`/api/admin/lp-templates/${id}?idempotency_key=${key}`, { method: "DELETE" }),
+    ladderStatusHistory: (uid: number) => request<{ items: LadderHistoryItem[] }>(`/api/admin/ladder/${uid}/status-history`),
+    ladderHideHistory: (uid: number, hid: number, on: boolean, key: string) =>
+      post<{ changed: boolean }>(`/api/admin/ladder/${uid}/hide-history/${hid}`, { on, idempotency_key: key }),
     violations: (status: "pending" | "resolved") =>
       request<{ items: Violation[]; pending: number; quota: number; personal: boolean }>(`/api/admin/violations?status=${status}`),
     scanViolations: () => post<{ created: number }>("/api/admin/violations/scan", {}),

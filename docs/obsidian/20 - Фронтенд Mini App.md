@@ -30,9 +30,16 @@
 ## Экран руководителя (components/admin/)
 
 `admin-screen.tsx` — группы разделов (ТЗ 28.10 §27): **Решения · Люди** (team, onboarding, groups, access) · **Смены**
-(raspred, day, reports, discipline, actual, stats) · **Деньги** (penalties, payouts) · **Продукты** (alice, plus, manuals,
-goals, events) · **Связь и настройки** (broadcast, points, networks, settings). Раздел виден по capability
-(`need: …` из [[03 - Роли и права]]), бейджи «ждут решения» на разделах и суммарный на вкладке.
+(raspred, assign, limits, day, reports, discipline, actual, stats) · **Деньги** (penalties, payouts) · **Карьера**
+(ladder, lp — 01.12 LADDER) · **Продукты** (alice, plus, manuals, goals, events) · **Связь и настройки** (broadcast,
+points, networks, settings). Раздел виден по capability (`need: …` из [[03 - Роли и права]]); раздел «LP» виден также
+держателю гранта `lp_manage`; бейджи «ждут решения» на разделах и суммарный на вкладке.
+
+**LADDER (01.12, [[24 - LADDER (статусы, LP, достижения)]]):** `ladder-section.tsx` (рекомендации статусов,
+обзор людей, исключения, история статусов, ручной режим владельца), `lp-section.tsx` (журнал LP, операции,
+аннулирование, шаблоны), общие `components/ladder/shared.tsx` (`StatusChip`, `LpBalanceView`, `LpForm`, палитра
+статусов). В карточке «Команды» — блок «LP — начислить/списать» и тумблер «Управление LP» (только владелец).
+В «Настройках» — карточка «LADDER — статусы и LP» (включение + защита лидерборда + теги групп).
 
 Крупные компоненты: `team-section.tsx` (карточка человека: роли, состояние, «Статус работы» — тумблер «Работаю» для тех,
 кто стоит над человеком (18.11), под ним «Не требовать график» (01.12, то же право `work_status`): освобождение от

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Ban, Check, ChevronRight, EyeOff, LoaderCircle, MessageCircle, Pause, Play, Wallet, X } from "lucide-react";
+import { Ban, Check, ChevronRight, Coins, EyeOff, LoaderCircle, MessageCircle, Pause, Play, Wallet, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,6 +29,7 @@ import { ReasonChips } from "../reason-chips";
 import { PersonForm, StatusPill } from "../profile/person-form";
 import { ReasonForm } from "../training/shared";
 import { TxForm } from "../finance/money";
+import { balanceOf, LpBalanceView, LpForm } from "../ladder/shared";
 
 export function TeamSection({ me, caps, network }: { me: User; caps: Capability[]; network?: string | null }) {
   const { data, reload } = useLoad(() => api.admin.team(), []);
@@ -259,6 +260,7 @@ function MemberSheet({
   const { busy, run } = useAction();
   const [pausing, setPausing] = useState(false);
   const [money, setMoney] = useState(false);
+  const [lp, setLp] = useState(false);
   const [blocking, setBlocking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reason, setReason] = useState("");
@@ -467,6 +469,37 @@ function MemberSheet({
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* 01.12 LADDER: manual LP operations (right lp or the lp_manage grant) and the owner-only toggle */}
+              {approved && state !== "blocked" && (caps.includes("lp") || me.grants?.includes("lp_manage")) && (
+                <div className="mt-4">
+                  <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" onClick={() => setLp((v) => !v)}>
+                    <Coins /> {lp ? "Скрыть" : "LP — начислить / списать"}
+                  </Button>
+                  {lp && user && (
+                    <div className="row-in mt-3 space-y-3 rounded-2xl bg-muted/50 p-4">
+                      <LpBalanceView lp={balanceOf(user.ladder_status, user.lp_total)} />
+                      <LpForm userId={user.id} onDone={() => { setLp(false); onChanged(); }} />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {me.is_owner && approved && !isSelf && !user.is_owner && state !== "blocked" && (
+                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold">Управление LP</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Начислять и списывать LP любому сотруднику. Чужие профили и история LP не открываются;
+                      аннулирование — только своих операций. Выдаёт только владелец.
+                    </span>
+                  </span>
+                  {busy === "lp-manage" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                  <Switch checked={!!user.grants?.includes("lp_manage")} disabled={!!busy}
+                          onCheckedChange={(v) => act("lp-manage", (k) => api.admin.setGrants(user.id, { lp_manage: v }, k),
+                            v ? "Право «Управление LP» выдано" : "Право снято")} />
+                </label>
               )}
 
               {approved && !isSelf && !user.is_owner && ["employee", "trainer", "instructor"].includes(user.role) && caps.includes("review") && (

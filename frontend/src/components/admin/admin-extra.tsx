@@ -547,6 +547,45 @@ export function SettingsSection() {
           </>
         )}
       </section>
+      {/* 01.12 LADDER: the career system and the two independent leaderboard protections (docs/tz-ladder.md) */}
+      <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <div>
+          <span className="block font-medium">LADDER — статусы и LP</span>
+          <span className="block text-sm text-muted-foreground">
+            Карьерные статусы BROKE…PRIME, баллы LP, рейтинг и достижения. Выключено по умолчанию.
+            Управление — «Карьера → LADDER» и «LP», право «Управление LP» — в карточке «Команды».
+          </span>
+        </div>
+        <label className="flex cursor-pointer items-center gap-3">
+          <span className="min-w-0 flex-1 text-sm">Включить LADDER</span>
+          <Switch checked={cfg.ladder_enabled} onCheckedChange={(v) => set({ ladder_enabled: v })} />
+        </label>
+        {cfg.ladder_enabled && (
+          <>
+            <label className="flex cursor-pointer items-center gap-3">
+              <span className="min-w-0 flex-1 text-sm">
+                Запретить переход в профиль из рейтинга
+                <span className="block text-sm text-muted-foreground">ФИО, статус и LP видны, но открыть профиль нельзя.</span>
+              </span>
+              <Switch checked={cfg.ladder_block_profiles} onCheckedChange={(v) => set({ ladder_block_profiles: v })} />
+            </label>
+            <label className="flex cursor-pointer items-center gap-3">
+              <span className="min-w-0 flex-1 text-sm">
+                Скрыть ФИО в рейтинге
+                <span className="block text-sm text-muted-foreground">Вместо имени — «Сотрудник №N». Оба переключателя независимы.</span>
+              </span>
+              <Switch checked={cfg.ladder_hide_names} onCheckedChange={(v) => set({ ladder_hide_names: v })} />
+            </label>
+            <label className="flex cursor-pointer items-center gap-3">
+              <span className="min-w-0 flex-1 text-sm">
+                Статусные теги в Telegram-группах
+                <span className="block text-sm text-muted-foreground">Боту нужно право «Управление тегами» (can_manage_tags) в каждой группе.</span>
+              </span>
+              <Switch checked={cfg.ladder_group_tags} onCheckedChange={(v) => set({ ladder_group_tags: v })} />
+            </label>
+          </>
+        )}
+      </section>
       {/* 19.11: service notices may be grouped into one digest instead of pinging every time */}
       <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
         <div>

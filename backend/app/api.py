@@ -1721,6 +1721,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_lp_template_delete(tid: int, idempotency_key: str = Query(...), admin: dict = Depends(current_user)):
         return {"changed": lp.delete_template(conn, admin, tid, idempotency_key)}
 
+    @api.get("/admin/ladder/{uid}/status-history")
+    async def admin_ladder_status_history(uid: int, admin: dict = Depends(staff("ladder"))):
+        return {"items": ladder.status_history(conn, uid, staff_view=True)}
+
     @api.post("/admin/ladder/{uid}/hide-history/{hid}")
     async def admin_ladder_hide(uid: int, hid: int, body: LadderHideBody, admin: dict = Depends(staff("ladder"))):
         _, changed = ladder.hide_history(conn, admin, uid, hid, body.on, body.idempotency_key)
