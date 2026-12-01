@@ -697,7 +697,7 @@ def test_the_roster_variable_groups_points_with_short_names(conn, make_user):
     tpl = "<p>{распределение}</p>"
     texts = {m["user_id"]: m["html"] for m in assign.render(conn, owner, day, tpl, "all")}
     roster = texts[ivan["id"]]
-    assert "📌 Европа (+500 ₽ от 21 оплач., +1000 ₽ от 28 оплач.)\n• Иван П.\n• Петя П." in roster
+    assert "📌 Европа (+500 ₽ за 21, +1000 ₽ за 28 сделанных за день)\n• Иван П.\n• Петя П." in roster
     assert "📌 Азия\n• Оля П." in roster                         # нет надбавки — нет приписки
     assert "📌 Юг\n• Гоша П." in roster and "300" not in roster  # не в этот день — ни слова о бонусе
     assert "📌 Точка не назначена\n• Маша П." in roster

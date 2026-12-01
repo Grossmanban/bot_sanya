@@ -232,12 +232,12 @@ def _short_name(u: dict) -> str:
 
 
 def _bonus_tag(bonus: dict, weekday: int) -> str:
-    """The point's allowance as a compact roster tag «(+500 ₽ от 21 оплач.)» — only when it acts on this
-    weekday; no allowance or a different weekday — empty, the roster says nothing about a bonus."""
+    """The point's allowance as a compact roster tag «(+500 ₽ за 21 сделанных за день)» — only when it acts
+    on this weekday; no allowance or a different weekday — empty, the roster says nothing about a bonus."""
     if not bonus["tiers"] or weekday not in bonus["days"]:
         return ""
-    steps = ", ".join(f"+{t['amount']} ₽ от {t['from']} оплач." for t in bonus["tiers"])
-    return f" ({steps})"
+    steps = ", ".join(f"+{t['amount']} ₽ за {t['from']}" for t in bonus["tiers"])
+    return f" ({steps} сделанных за день)"
 
 
 def _roster(shifts: list[dict], points: list[dict], weekday: int) -> str:
