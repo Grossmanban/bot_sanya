@@ -231,17 +231,27 @@ def _short_name(u: dict) -> str:
     return f"{svc.given_name(u)} {last[0]}." if last else svc.given_name(u)
 
 
-def _roster(shifts: list[dict], points: list[dict]) -> str:
+def _bonus_tag(bonus: dict, weekday: int) -> str:
+    """The point's allowance as a compact roster tag «(+500 ₽ от 21 оплач.)» — only when it acts on this
+    weekday; no allowance or a different weekday — empty, the roster says nothing about a bonus."""
+    if not bonus["tiers"] or weekday not in bonus["days"]:
+        return ""
+    steps = ", ".join(f"+{t['amount']} ₽ от {t['from']} оплач." for t in bonus["tiers"])
+    return f" ({steps})"
+
+
+def _roster(shifts: list[dict], points: list[dict], weekday: int) -> str:
     """{распределение} (01.12): the day's points in catalog order, each with its people as «• Имя Ф.» —
-    no times, volumes or handles. Empty points are skipped; shifts without a point go last under
-    «Точка не назначена» so nobody is lost."""
+    no times, volumes or handles. A point whose allowance acts on this weekday carries its tag.
+    Empty points are skipped; shifts without a point go last under «Точка не назначена» so nobody is lost."""
     names = lambda group: "\n".join(f"• {escape(_short_name(s))}" for s in sorted(group, key=svc.full_name))  # noqa: E731
     blocks, left = [], list(shifts)
     for p in points:
         key = p["name"].casefold()
         group = [s for s in left if (s["location"] or "").casefold() == key]
         if group:
-            blocks.append(f"📌 {escape(p['name'])}\n{names(group)}")
+            tag = _bonus_tag(svc.parse_point_bonus(p["bonus"]), weekday)
+            blocks.append(f"📌 {escape(p['name'])}{tag}\n{names(group)}")
             left = [s for s in left if (s["location"] or "").casefold() != key]
     if left:
         blocks.append(f"📌 Точка не назначена\n{names(left)}")
@@ -266,7 +276,7 @@ def render(conn, actor: dict, day: date, html: str, mode: str, user_ids: list[in
         raise ServiceError("Среди выбранных никто не выходит на эту дату", 422, "nobody")
     points = svc.list_points(conn)
     bonuses = {p["name"].casefold(): svc.parse_point_bonus(p["bonus"]) for p in points}
-    roster_all = _roster(shifts, points) if mode == "all" else None
+    roster_all = _roster(shifts, points, day.weekday()) if mode == "all" else None
     day_text = f"{day.strftime('%d.%m')} ({WEEKDAYS[day.weekday()]})"
     sender = escape(svc.full_name(actor))
     out = []
@@ -278,7 +288,7 @@ def render(conn, actor: dict, day: date, html: str, mode: str, user_ids: list[in
             same = (s["location"] or "").casefold()
             colleagues = [x for x in shifts if x["id"] != s["id"]
                           and (x["location"] or "").casefold() == same]
-            roster = _roster([x for x in shifts if (x["location"] or "").casefold() == same], points)
+            roster = _roster([x for x in shifts if (x["location"] or "").casefold() == same], points, day.weekday())
         text = (html.replace("{имя}", escape(svc.given_name(s)))
                     .replace("{дата}", day_text)
                     .replace("{точка}", escape(s["location"] or "точка не назначена"))

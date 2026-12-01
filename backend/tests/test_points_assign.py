@@ -681,34 +681,40 @@ def test_the_roster_variable_groups_points_with_short_names(conn, make_user):
     """01.12: {распределение} — раскладка по точкам: «📌 Точка» + «• Имя Ф.», без времени, штук и юзернеймов;
     дефолтный шаблон — заголовок с датой, раскладка и блок ❗️ВАЖНО."""
     w = world(conn, make_user)
-    owner, ivan, petya, olga, masha = w["owner"], w["ivan"], w["petya"], w["olga"], w["masha"]
+    owner, ivan, petya, olga, masha, gosha = (w["owner"], w["ivan"], w["petya"], w["olga"], w["masha"], w["gosha"])
     day = tomorrow()
-    europa(conn, owner, days=(day.weekday(),))
-    svc.create_point(conn, owner, "Азия", None)
+    europa(conn, owner, days=(day.weekday(),))                   # надбавка действует в этот день
+    svc.create_point(conn, owner, "Азия", None)                  # без надбавки
+    svc.create_point(conn, owner, "Юг", None,                    # надбавка есть, но не в этот день
+                     {"tiers": [{"from": 10, "amount": 300}], "days": [(day.weekday() + 1) % 7]})
     shift(conn, ivan, day)                                       # 16:00–19:00, 25 шт. — Европа
     assign.assign(conn, owner, petya["id"], day, "Европа", key())  # точка без времени
     shift(conn, olga, day, location="Азия")
+    shift(conn, gosha, day, location="Юг")
     shift(conn, masha, day)
     conn.execute("UPDATE shifts SET location = NULL WHERE user_id = ? AND shift_date = ?",
                  (masha["id"], day.isoformat()))                 # смена без точки
     tpl = "<p>{распределение}</p>"
     texts = {m["user_id"]: m["html"] for m in assign.render(conn, owner, day, tpl, "all")}
     roster = texts[ivan["id"]]
-    assert "📌 Европа\n• Иван П.\n• Петя П." in roster
-    assert "📌 Азия\n• Оля П." in roster
+    assert "📌 Европа (+500 ₽ от 21 оплач., +1000 ₽ от 28 оплач.)\n• Иван П.\n• Петя П." in roster
+    assert "📌 Азия\n• Оля П." in roster                         # нет надбавки — нет приписки
+    assert "📌 Юг\n• Гоша П." in roster and "300" not in roster  # не в этот день — ни слова о бонусе
     assert "📌 Точка не назначена\n• Маша П." in roster
     assert all(t == roster for t in texts.values())              # раскладка одинакова у всех
     for gone in ("16:00", "шт.", "@", "Петров"):
         assert gone not in roster
-    # «только своя точка» — своя точка и её люди, сам получатель в списке
+    # «только своя точка» — своя точка и её люди, сам получатель в списке; бонус — по той же логике
     close = {m["user_id"]: m["html"] for m in assign.render(conn, owner, day, tpl, "point")}
-    assert "📌 Европа" in close[ivan["id"]] and "Азия" not in close[ivan["id"]]
+    assert "📌 Европа (+500 ₽" in close[ivan["id"]] and "Азия" not in close[ivan["id"]]
     assert "• Иван П." in close[ivan["id"]] and "• Петя П." in close[ivan["id"]]
+    assert "₽" not in close[olga["id"]]                          # своя точка без надбавки
+    assert "₽" not in close[gosha["id"]]                         # надбавка не в этот день
     assert "Точка не назначена" in close[masha["id"]]
     # дефолтный шаблон: заголовок с датой, раскладка, блок ВАЖНО
     default = broadcasts.templates(conn, "assign")[0]["html"]
     row, _, bodies, _ = assign.send(conn, owner, day, default, "all", None, key())
-    assert row["recipients"] == 4
+    assert row["recipients"] == 5
     text = bodies[ivan["id"]]
     assert text.startswith("📍 Распределение по точкам на ")
     assert "📌 Европа" in text and "❗️ВАЖНО" in text
