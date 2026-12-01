@@ -589,11 +589,29 @@ def set_account_state(conn, actor: dict, user_id: int, state: str, reason: str |
             (state, reason if state != "active" else None, now_iso(), actor["telegram_id"], state, state, now_iso(), state,
              state, user_id),
         )
+        removed = 0
         if state == "blocked":
             conn.execute("UPDATE networks SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
+            # 01.12: the cascade — today's and future records with neither a report nor a fine become
+            # `removed` (the soft-delete: kept in the base and the journal, invisible in every list and
+            # report). Past shifts, submitted reports and fined shifts stay — that history is untouched.
+            stamp = now_iso()
+            for row in conn.execute(
+                """SELECT * FROM shifts WHERE user_id = ? AND shift_date >= ?
+                   AND status NOT IN ('withdrawn','removed') AND report_state IS NULL
+                   AND penalty_amount IS NULL AND shortfall_penalty IS NULL""",
+                (user_id, today_local().isoformat())).fetchall():
+                conn.execute("UPDATE shifts SET status = 'removed', updated_at = ? WHERE id = ?", (stamp, row["id"]))
+                log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="SHIFT_REMOVED_BY_ADMIN",
+                          key=f"{key}:rm:{row['id']}", shift_id=row["id"],
+                          old={**_snapshot(dict(row)), "date": row["shift_date"]},
+                          description=f"Блокировка аккаунта: {reason}")
+                removed += 1
         event = {"paused": "ACCOUNT_PAUSED", "blocked": "ACCOUNT_BLOCKED", "active": "ACCOUNT_ACTIVATED"}[state]
         log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type=event, key=key,
-                  old={"account_state": current}, new={"account_state": state}, description=reason)
+                  old={"account_state": current},
+                  new={"account_state": state, **({"removed_shifts": removed} if state == "blocked" else {})},
+                  description=reason)
     return get_user(conn, user_id), True
 
 
