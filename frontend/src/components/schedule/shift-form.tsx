@@ -1,10 +1,11 @@
 "use client";
 
-import { Coins, Lock, Minus, Plus } from "lucide-react";
+import { Coins, Lock } from "lucide-react";
 import type { Point, Pricing, Shift, ShiftPayload } from "@/lib/api";
 import { bonusText, parseDay, rub } from "@/lib/format";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { VolumeStepper } from "./volume-stepper";
 
 export interface FormState {
   start_time: string;
@@ -45,8 +46,6 @@ export function validateForm(f: FormState, pointLocked = false): ShiftPayload | 
   return { start_time: f.start_time, end_time: f.end_time,
            location: pointLocked ? null : f.location.trim(), volume: Number(f.volume) };
 }
-
-const STEP = 5;
 
 export function ShiftForm({
   form,
@@ -94,11 +93,6 @@ export function ShiftForm({
   const assignedBonus = assigned?.bonus?.tiers.length
     ? `${bonusText(assigned.bonus)}${weekday === null || assigned.bonus.days.includes(weekday) ? "" : " — в этот день не действует"}`
     : "";
-
-  const step = (delta: number) => {
-    tapHaptic();
-    set({ volume: String(Math.max(0, volume + delta) || "") });
-  };
 
   return (
     <fieldset disabled={disabled} className="space-y-5 disabled:opacity-50">
@@ -213,19 +207,7 @@ export function ShiftForm({
       ) : (
       <div className="space-y-1.5">
         <span className="text-sm text-muted-foreground">Объём, шт.</span>
-        <div className="flex items-center gap-2">
-          <button type="button" aria-label={`Минус ${STEP}`} onClick={() => step(-STEP)}
-                  className="press grid size-14 shrink-0 place-items-center rounded-2xl bg-muted hover:bg-secondary">
-            <Minus className="size-5" />
-          </button>
-          <input inputMode="numeric" pattern="[0-9]*" aria-label="Объём" placeholder="0"
-                 className={cn(field, "h-14 text-center font-display text-2xl font-semibold tabular")}
-                 value={form.volume} onChange={(e) => set({ volume: e.target.value.replace(/\D/g, "").slice(0, 5) })} />
-          <button type="button" aria-label={`Плюс ${STEP}`} onClick={() => step(STEP)}
-                  className="press grid size-14 shrink-0 place-items-center rounded-2xl bg-muted hover:bg-secondary">
-            <Plus className="size-5" />
-          </button>
-        </div>
+        <VolumeStepper value={form.volume} onChange={(v) => set({ volume: v })} />
         <p className={cn("pt-1 text-sm", lazy && !pricing.training ? "text-wait" : "text-muted-foreground")}>
           {pricing.training
             ? "Учебная смена: не оплачивается, штуки идут в стажировку."

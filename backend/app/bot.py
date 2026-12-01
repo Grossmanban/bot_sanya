@@ -317,6 +317,33 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         await call.answer(verdict_text)
         await notifier.urgent_decided(result.shift, approve)
 
+    # ------------------------------------------------------------ team-limit exceptions (01.12)
+
+    @router.callback_query(F.data.startswith("lim:"))
+    async def limit_decide(call: CallbackQuery):
+        from . import limits
+
+        _, verdict, request_id = call.data.split(":")
+        actor = allowed(call.from_user.id, "settings")
+        if actor is None:
+            return await deny(call)
+        approve = verdict == "ok"
+        try:
+            row, changed = limits.decide(conn, actor, int(request_id), approve, None, svc.new_key())
+        except svc.ServiceError as exc:
+            await call.answer(exc.message, show_alert=True)
+            return
+        if not changed:
+            await call.answer("Уже решено", show_alert=True)
+            return
+        verdict_text = "✅ Разрешено" if approve else "⛔ Отклонено"
+        await call.message.edit_text(
+            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
+            parse_mode="HTML",
+        )
+        await call.answer(verdict_text)
+        await notifier.limit_request_decided(row, actor)
+
     # ------------------------------------------------------------ penalties
 
     async def apply_penalty(admin_tg: int, admin_name: str, shift_id: int, amount: int) -> tuple[bool, str]:

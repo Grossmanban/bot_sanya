@@ -4,15 +4,17 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Camera, ChevronLeft, ChevronRight, Pause, RotateCcw, Trophy, X } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, type Day, type Pricing, type StageProgress, type User, type Week } from "@/lib/api";
+import { api, type Day, type LimitDay, type Pricing, type StageProgress, type User, type Week } from "@/lib/api";
 import { STATUS_META, WEEKDAYS_SHORT, dayMonth, dayState, isGoing, parseDay, planText, plural, rub, timeRange, weekRange } from "@/lib/format";
-import { moscowTime, readLocal, useAction, useLoad, writeLocal } from "@/lib/hooks";
+import { moscowTime, moscowToday, readLocal, useAction, useLoad, writeLocal } from "@/lib/hooks";
+import { linkedDate } from "@/lib/link";
 import { tapHaptic } from "@/lib/telegram";
 import { useWide } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import { MyGoals } from "../goals/goals";
 import { DayTrack, HourAxis } from "../day-line";
 import { DayDetail, DaySheet } from "./day-sheet";
+import { LimitLine, LimitsHero } from "./limits-hero";
 import { deadlineText } from "../report/report-block";
 import { fineShort } from "../finance/money";
 
@@ -33,10 +35,20 @@ export function ScheduleScreen({
   internship?: StageProgress | null;
 }) {
   const wide = useWide();
-  const [offset, setOffset] = useState(0);
+  // 01.12: «Перейти в график» from an approved exception opens its day (this week or the next one)
+  const [linked] = useState(() => linkedDate("schedule"));
+  const [offset, setOffset] = useState(() => {
+    if (!linked) return 0;
+    const today = new Date(`${moscowToday()}T00:00:00`);
+    const monday = new Date(today);
+    monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
+    const nextMonday = new Date(monday);
+    nextMonday.setDate(monday.getDate() + 7);
+    return linked >= nextMonday.toISOString().slice(0, 10) ? 1 : 0;
+  });
   const { data: week, loading, error, reload } = useLoad(() => api.week(offset), [offset]);
   const pointsList = useLoad(() => api.points(), []);
-  const [openDate, setOpenDate] = useState<string | null>(null);
+  const [openDate, setOpenDate] = useState<string | null>(linked);
   const [showHint, setShowHint] = useState(false);
 
   useEffect(() => setShowHint(readLocal(HINT_KEY) !== "1"), []);
@@ -79,6 +91,7 @@ export function ScheduleScreen({
     setOpenDate(day.date);
   };
 
+  const limitByDate = new Map((week?.limits?.days ?? []).map((d) => [d.date, d]));
   const detailProps = {
     user,
     pricing,
@@ -91,7 +104,11 @@ export function ScheduleScreen({
   return (
     <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_26rem] lg:items-start lg:gap-8 xl:grid-cols-[minmax(0,1fr)_28rem]">
       <div className="space-y-4">
-        <WeekHero week={week} offset={offset} setOffset={setOffset} selected={wide ? openDate : null} onPick={open} />
+        {week?.limits?.enabled ? (
+          <LimitsHero week={week} offset={offset} setOffset={setOffset} selected={wide ? openDate : null} onPick={open} />
+        ) : (
+          <WeekHero week={week} offset={offset} setOffset={setOffset} selected={wide ? openDate : null} onPick={open} />
+        )}
 
         {user.account_state === "paused" ? (
           <div className="row-in flex items-start gap-3 rounded-3xl bg-wait-soft p-5 text-wait">
@@ -151,7 +168,8 @@ export function ScheduleScreen({
                   </div>
                 ))
               : week?.days.map((day, i) => (
-                  <DayRow key={`${week.start}-${day.date}`} day={day} index={i} selected={wide && openDate === day.date} onOpen={() => open(day)} />
+                  <DayRow key={`${week.start}-${day.date}`} day={day} index={i} selected={wide && openDate === day.date}
+                          limit={limitByDate.get(day.date) ?? null} onOpen={() => open(day)} />
                 ))}
           </div>
         </section>
@@ -160,13 +178,14 @@ export function ScheduleScreen({
       {wide ? (
         <aside className="sticky top-10 hidden max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-3xl bg-card p-6 shadow-lift lg:block">
           {selected ? (
-            <DayDetail key={selected.date} day={selected} {...detailProps} />
+            <DayDetail key={selected.date} day={selected} limit={limitByDate.get(selected.date) ?? null} {...detailProps} />
           ) : (
             <p className="text-sm text-muted-foreground">Выберите день слева.</p>
           )}
         </aside>
       ) : (
-        <DaySheet day={selected} onClose={() => setOpenDate(null)} {...detailProps} />
+        <DaySheet day={selected} limit={selected ? limitByDate.get(selected.date) ?? null : null}
+                  onClose={() => setOpenDate(null)} {...detailProps} />
       )}
     </div>
   );
@@ -305,7 +324,9 @@ const FLAG_TONE = {
   cancel: { text: "text-cancel", dot: "bg-cancel" },
 };
 
-function DayRow({ day, index, selected, onOpen }: { day: Day; index: number; selected: boolean; onOpen: () => void }) {
+function DayRow({ day, index, selected, limit, onOpen }: {
+  day: Day; index: number; selected: boolean; limit?: LimitDay | null; onOpen: () => void;
+}) {
   const state = dayState(day.my_shift);
   const meta = STATUS_META[state];
   const mine = day.my_shift;
@@ -364,6 +385,7 @@ function DayRow({ day, index, selected, onOpen }: { day: Day; index: number; sel
           others={day.colleagues}
           index={index}
         />
+        {limit && <LimitLine limit={limit} going={day.colleagues.length} />}
         <span className="mt-2 flex justify-between gap-3 text-xs text-muted-foreground">
           <span className="truncate">
             {needsReport ? (

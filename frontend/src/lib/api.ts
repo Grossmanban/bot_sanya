@@ -783,6 +783,7 @@ export type ReportCounts = {
   internship_review?: number;
   training_requests?: number;
   urgent?: number;
+  limit_requests?: number;
   profile_changes?: number;
   payment_changes?: number;
   unmarked?: number;
@@ -1041,6 +1042,54 @@ export interface Week {
   end: string;
   today: string;
   days: Day[];
+  /** 01.12: team daily limits — present when the system is enabled */
+  limits?: LimitsInfo;
+}
+
+/** 01.12: an individual «выйти сверх лимита» request */
+export interface LimitRequest {
+  id: number;
+  date: string;
+  volume: number;
+  comment: string | null;
+  status: "pending" | "approved" | "rejected" | "cancelled" | "expired";
+  created_at: string;
+  decided_at: string | null;
+  decision_reason: string | null;
+  expires_at: string | null;
+  used: boolean;
+}
+
+export interface LimitDay {
+  date: string;
+  weekday: number;
+  /** null when the visibility toggle hides the numbers from employees */
+  limit: number | null;
+  reserved: number | null;
+  available: number | null;
+  done: number | null;
+  /** staff only: reserved over the limit after it was lowered */
+  over: number | null;
+  state: "open" | "low" | "full" | "done" | "requested" | "allowed" | "rejected";
+  my_request: LimitRequest | null;
+}
+
+export interface LimitsInfo {
+  enabled: boolean;
+  show_numbers?: boolean;
+  is_staff?: boolean;
+  week?: { done: number | null; requested: number | null; limit: number | null };
+  days?: LimitDay[];
+}
+
+export interface AdminLimitRequest extends LimitRequest {
+  name: string;
+  username: string | null;
+  telegram_id: number;
+  limit: number;
+  reserved: number;
+  available: number;
+  decided_by_name: string | null;
 }
 
 export interface ShiftPayload {
@@ -1125,6 +1174,11 @@ export interface ScheduleSettings {
   show_colleague_names: boolean;
   /** 19.11: «Запретить самостоятельно выбирать точку» — plain employees book the day without a point */
   shift_point_locked: boolean;
+  /** 01.12: team daily volume limits in «График» */
+  team_limits_enabled: boolean;
+  team_daily_limit: number;
+  team_limit_days: (number | null)[] | null;
+  team_limits_show_remaining: boolean;
   /** ТЗ №22: finished goals and events move to «Архив» after this many days */
   feed_hide_after_days: number;
   /** recruiting: units of the internship and of the second stage (the referrer's bonuses) */
@@ -1603,6 +1657,14 @@ export const api = {
   contactAdmin: (id: number, text: string, key: string) =>
     post<{ ok: boolean }>(`/api/shifts/${id}/contact-admin`, { text, idempotency_key: key }),
 
+  /** 01.12: individual over-limit exception requests (team daily limits) */
+  limitRequest: (date: string, volume: number, comment: string | null, key: string) =>
+    post<{ request: LimitRequest; changed: boolean }>("/api/limit-requests",
+      { date, volume, ...(comment ? { comment } : {}), idempotency_key: key }),
+  limitCancel: (id: number, key: string) =>
+    post<{ request: LimitRequest; changed: boolean }>(`/api/limit-requests/${id}/cancel`, { idempotency_key: key }),
+  myLimitRequests: () => request<{ items: LimitRequest[] }>("/api/limit-requests/mine"),
+
   admin: {
     alice: (p: Product = "alice") => request<{ forum: { chat_id: number; title: string | null } | null;
       counts: Partial<Record<AliceStatus, number>>; people: { id: number; name: string }[]; rate: number; title: string;
@@ -1924,6 +1986,12 @@ export const api = {
     markDay: (day: string, body: { user_id: number; kind: "off" | "shift"; start_time?: string; end_time?: string;
       volume?: number; location?: string }, key: string) =>
       post<{ shift: Shift; changed: boolean }>(`/api/admin/day/${day}/mark`, { ...body, idempotency_key: key }),
+    /** 01.12: team-limit exception requests — admin list and decision */
+    limitRequests: (status?: string) =>
+      request<{ items: AdminLimitRequest[] }>(`/api/admin/limit-requests${status ? `?status=${status}` : ""}`),
+    limitDecide: (id: number, approve: boolean, reason: string | null, key: string) =>
+      post<{ request: LimitRequest; changed: boolean }>(`/api/admin/limit-requests/${id}/decide`,
+        { approve, ...(reason ? { reason } : {}), idempotency_key: key }),
     violations: (status: "pending" | "resolved") =>
       request<{ items: Violation[]; pending: number; quota: number; personal: boolean }>(`/api/admin/violations?status=${status}`),
     scanViolations: () => post<{ created: number }>("/api/admin/violations/scan", {}),

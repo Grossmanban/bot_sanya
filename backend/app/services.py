@@ -975,7 +975,10 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
                 "points_load": load.get(iso, {}),
             }
         )
-    return {"offset": offset, "start": first, "end": last, "today": today.isoformat(), "days": result}
+    from . import limits as limits_mod
+
+    return {"offset": offset, "start": first, "end": last, "today": today.isoformat(), "days": result,
+            "limits": limits_mod.week_limits(conn, user, days)}
 
 
 def history(conn, user: dict, weeks_back: int, today: date | None = None) -> list[dict]:
@@ -1087,6 +1090,9 @@ def create_shift(conn, user: dict, day: date, payload: dict, key: str, today: da
             raise ServiceError(f"После {SCHEDULE['deadline']} записаться на завтра нельзя. С 00:00 можно попроситься "
                                "на сегодня — срочной записью", 409, "after_deadline")
         data["location"] = check_point(conn, day, data["location"])
+        from . import limits as limits_mod  # local: limits builds on services
+
+        exception = limits_mod.check_team_limit(conn, user, day, data["volume"])
         urgent = day == today
         status = "awaiting_approval" if urgent else "active"
         now = now_iso()
@@ -1102,6 +1108,8 @@ def create_shift(conn, user: dict, day: date, payload: dict, key: str, today: da
             (user["id"], day.isoformat(), data["start_time"], data["end_time"], data["volume"], data["location"],
              status, int(urgent), now, now, int(training)),
         )
+        if exception is not None:  # the approved over-limit exception is one-time — consumed by this booking
+            limits_mod.consume_exception(conn, exception, cur.lastrowid, user["telegram_id"], key)
         event = "SHIFT_URGENT_REQUESTED" if urgent else "SHIFT_CREATED"
         log_event(conn, user_id=user["id"], actor_id=user["telegram_id"], event_type=event, key=key,
                   shift_id=cur.lastrowid, new={**data, "status": status, "date": day.isoformat()})
@@ -1142,6 +1150,11 @@ def edit_shift(conn, user: dict, shift_id: int, payload: dict, key: str, today: 
         if when == "late" and data["volume"] != shift["volume"]:
             raise ServiceError(f"После {SCHEDULE['deadline']} объём не меняется — только время и точка", 409, "volume_locked")
         data["location"] = check_point(conn, date.fromisoformat(shift["shift_date"]), data["location"], exclude=shift_id)
+        if data["volume"] != shift["volume"]:
+            from . import limits as limits_mod
+
+            limits_mod.check_team_limit(conn, user, date.fromisoformat(shift["shift_date"]), data["volume"],
+                                        exclude_shift_id=shift_id)
         conn.execute(
             """UPDATE shifts SET start_time = ?, end_time = ?, volume = ?, location = ?,
                                  edit_count = edit_count + 1, updated_at = ? WHERE id = ?""",
@@ -1192,6 +1205,9 @@ def restore_shift(conn, user: dict, shift_id: int, payload: dict, key: str, toda
         if phase(date.fromisoformat(shift["shift_date"]), now) != "open":
             raise _after_deadline("вернуться в график")
         data["location"] = check_point(conn, date.fromisoformat(shift["shift_date"]), data["location"], exclude=shift_id)
+        from . import limits as limits_mod
+
+        limits_mod.check_team_limit(conn, user, date.fromisoformat(shift["shift_date"]), data["volume"])
         stamp = now_iso()
         conn.execute(
             """UPDATE shifts SET status = 'active', start_time = ?, end_time = ?, volume = ?, location = ?,

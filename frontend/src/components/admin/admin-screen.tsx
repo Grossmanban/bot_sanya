@@ -38,6 +38,7 @@ import { GoalsSection } from "../goals/goals";
 import { EventsAdmin } from "../events/events-admin";
 import { ExportCard, PointsSection, SettingsSection } from "./admin-extra";
 import { AssignSection } from "./assign-section";
+import { LimitsSection } from "./limits-section";
 import { BroadcastSection } from "./broadcast-section";
 import { UnmarkedFineDrawer, ViolationsSection } from "./violations-section";
 import { OnboardingSection } from "./onboarding-section";
@@ -46,13 +47,15 @@ import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
 
-type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "reports" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "reports" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
   { id: "raspred", label: "Распред", need: "raspred" },
   // 19.11: «Распределение по точкам» — managers for their people, the grant holder for everyone
   { id: "assign", label: "Распределение", need: "assign_points" },
+  // 01.12: team daily limits — the exception requests, decided by owners/admins
+  { id: "limits", label: "Лимиты", need: "settings" },
   { id: "onboarding", label: "Онбординг", need: "registrations" },
   { id: "reports", label: "Отчёты", need: "review" },
   { id: "discipline", label: "Дисциплина", need: "review" },
@@ -80,14 +83,14 @@ type Group = "decisions" | "people" | "shifts" | "money" | "products" | "comms";
 const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
   { id: "people", label: "Люди", sections: ["team", "onboarding", "groups", "access"] },
-  { id: "shifts", label: "Смены", sections: ["raspred", "assign", "day", "reports", "discipline", "actual", "stats"] },
+  { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts"] },
   { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
 ];
 // «Решения» is shown to whoever decides anything at all (the same capabilities pending.counts looks at)
 const DECIDES: Capability[] = ["review", "schedule", "registrations", "global_actual", "approve_fines", "fine_direct",
-  "profiles", "money", "alice"];
+  "profiles", "money", "alice", "settings"];
 const RED: Section[] = ["reports", "discipline"];
 const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s))!.id;
 
@@ -193,6 +196,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
         {section === "decisions" && <DecisionsSection counts={counts} visible={visible} onOpen={setSection} />}
         {section === "raspred" && <RaspredSection version={version} onEdit={setEditing} />}
         {section === "assign" && <AssignSection version={version} me={me} onEdit={setEditing} />}
+        {section === "limits" && <LimitsSection onChanged={() => setVersion((v) => v + 1)} />}
         {section === "onboarding" && <OnboardingSection me={me} />}
         {section === "reports" && <ReportsSection onChanged={() => setVersion((v) => v + 1)} />}
         {section === "discipline" && <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />}

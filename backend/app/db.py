@@ -1738,3 +1738,31 @@ def _assign_roster_default(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_assign_roster_default)
+
+
+def _team_limits(conn: sqlite3.Connection) -> None:
+    """Migration 57 — 01.12: team daily volume limits. limit_requests — individual «выйти сверх лимита»
+    requests: one pending per (user, date) (the partial unique index), an approval is one-time
+    (used_at/used_shift_id) and expires at the end of its date (expires_at)."""
+    _run_script(conn, """
+CREATE TABLE limit_requests (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    shift_date TEXT NOT NULL,
+    volume INTEGER NOT NULL,
+    comment TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled','expired')),
+    created_at TEXT NOT NULL,
+    decided_by INTEGER,
+    decided_at TEXT,
+    decision_reason TEXT,
+    expires_at TEXT,
+    used_at TEXT,
+    used_shift_id INTEGER REFERENCES shifts(id)
+);
+CREATE UNIQUE INDEX ux_limit_requests_pending ON limit_requests(user_id, shift_date) WHERE status = 'pending';
+CREATE INDEX ix_limit_requests_date ON limit_requests(shift_date, status);
+""")
+
+
+MIGRATIONS.append(_team_limits)

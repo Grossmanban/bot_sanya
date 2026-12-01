@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import assign, recruiting
+from . import assign, limits, recruiting
 from . import alice, manuals, notify, ocr, pending, products, profiles, reports, templates, training, violations
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -48,6 +48,19 @@ class CreateShift(ShiftPayload):
 
 
 class KeyOnly(BaseModel):
+    idempotency_key: str
+
+
+class LimitRequestBody(BaseModel):
+    date: str
+    volume: int
+    comment: str | None = None
+    idempotency_key: str
+
+
+class LimitDecideBody(BaseModel):
+    approve: bool
+    reason: str | None = None
     idempotency_key: str
 
 
@@ -1517,6 +1530,46 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/shifts/{shift_id}/restore")
     async def restore(shift_id: int, body: ShiftPayload, user: dict = Depends(current_user)):
         return respond(svc.restore_shift(conn, user, shift_id, _payload(body), body.idempotency_key))
+
+    # ---------------------------------------------------------------- 01.12: team-limit exception requests
+
+    @api.post("/limit-requests")
+    async def limit_request(body: LimitRequestBody, user: dict = Depends(current_user)):
+        row, changed = limits.create_request(conn, user, svc.parse_date(body.date), body.volume, body.comment,
+                                             body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.limit_request_new(row))
+        return {"request": limits.public_request(row), "changed": changed}
+
+    @api.post("/limit-requests/{request_id}/cancel")
+    async def limit_cancel(request_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        row, changed = limits.cancel_request(conn, user, request_id, body.idempotency_key)
+        return {"request": limits.public_request(row), "changed": changed}
+
+    @api.get("/limit-requests/mine")
+    async def limit_mine(user: dict = Depends(current_user)):
+        return {"items": [limits.public_request(r) for r in limits.list_requests(conn, user_id=user["id"])]}
+
+    @api.get("/admin/limit-requests")
+    async def limit_list(status: str | None = None, admin: dict = Depends(staff("settings"))):
+        items = []
+        for r in limits.list_requests(conn, status=status):
+            d = date.fromisoformat(r["shift_date"])
+            limit = limits.limit_for(conn, d) or 0
+            reserved = limits.reserved_on(conn, d)
+            decider = svc.get_user_by_tg(conn, r["decided_by"]) if r["decided_by"] else None
+            items.append({**limits.public_request(r), "name": svc.full_name(r), "username": r["username"],
+                          "telegram_id": r["telegram_id"], "limit": limit, "reserved": reserved,
+                          "available": max(0, limit - reserved),
+                          "decided_by_name": svc.full_name(decider) if decider else None})
+        return {"items": items}
+
+    @api.post("/admin/limit-requests/{request_id}/decide")
+    async def limit_decide(request_id: int, body: LimitDecideBody, admin: dict = Depends(staff("settings"))):
+        row, changed = limits.decide(conn, admin, request_id, body.approve, body.reason, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.limit_request_decided(row, admin))
+        return {"request": limits.public_request(row), "changed": changed}
 
     @api.post("/shifts/{shift_id}/report")
     async def submit_report(shift_id: int, request: Request, fact_volume: int = Query(...),

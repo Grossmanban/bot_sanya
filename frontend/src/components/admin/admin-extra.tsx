@@ -485,6 +485,68 @@ export function SettingsSection() {
           })}
         </ul>
       </section>
+      {/* 01.12: team daily volume limits — the whole team's ceiling per day, exceptions via «Смены → Лимиты» */}
+      <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <div>
+          <span className="block font-medium">Командные лимиты объёма</span>
+          <span className="block text-sm text-muted-foreground">
+            Максимум штук на день для всей команды в «Графике». Недельный лимит — сумма дневных, считается сам.
+            При нуле свободного объёма обычная запись закрывается, сотрудник может запросить индивидуальное
+            разрешение («Смены → Лимиты»). Если снизить лимит ниже уже набранного — записи не трогаются,
+            превышение видно в «Графике».
+          </span>
+        </div>
+        <label className="flex cursor-pointer items-center gap-3">
+          <span className="min-w-0 flex-1 text-sm">Включить лимиты</span>
+          <Switch checked={cfg.team_limits_enabled} onCheckedChange={(v) => set({ team_limits_enabled: v })} />
+        </label>
+        {cfg.team_limits_enabled && (
+          <>
+            <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              Лимит на день (общий)
+              <input inputMode="numeric" className="h-10 w-24 rounded-xl border-0 bg-muted text-center text-foreground tabular outline-none"
+                     value={String(cfg.team_daily_limit)}
+                     onChange={(e) => set({ team_daily_limit: Math.max(1, Math.min(100000, Number(e.target.value.replace(/\D/g, "") || 0))) })} />
+              шт.
+            </label>
+            <div className="space-y-1.5">
+              <span className="text-sm text-muted-foreground">Свои лимиты по дням недели (пусто — общий)</span>
+              <div className="grid grid-cols-7 gap-1.5">
+                {["пн", "вт", "ср", "чт", "пт", "сб", "вс"].map((w, i) => {
+                  const days = cfg.team_limit_days ?? [null, null, null, null, null, null, null];
+                  return (
+                    <label key={w} className="space-y-1 text-center text-xs text-muted-foreground">
+                      {w}
+                      <input inputMode="numeric" placeholder="—"
+                             className="h-10 w-full rounded-xl border-0 bg-muted text-center text-foreground tabular outline-none"
+                             value={days[i] == null ? "" : String(days[i])}
+                             onChange={(e) => {
+                               const raw = e.target.value.replace(/\D/g, "").slice(0, 6);
+                               const next = [...days];
+                               next[i] = raw ? Math.max(1, Number(raw)) : null;
+                               set({ team_limit_days: next.every((v) => v == null) ? null : next });
+                             }} />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Лимит на неделю: <b className="tabular text-foreground">
+                {(cfg.team_limit_days ?? Array.from({ length: 7 }, () => cfg.team_daily_limit))
+                  .reduce((s: number, v) => s + (v ?? cfg.team_daily_limit), 0)} шт.
+              </b>
+            </p>
+            <label className="flex cursor-pointer items-center gap-3">
+              <span className="min-w-0 flex-1 text-sm">
+                Показывать доступный объём сотрудникам
+                <span className="block text-sm text-muted-foreground">Выкл — цифры остатка видят только владелец и админы; ограничения продолжают работать.</span>
+              </span>
+              <Switch checked={cfg.team_limits_show_remaining} onCheckedChange={(v) => set({ team_limits_show_remaining: v })} />
+            </label>
+          </>
+        )}
+      </section>
       {/* 19.11: service notices may be grouped into one digest instead of pinging every time */}
       <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
         <div>

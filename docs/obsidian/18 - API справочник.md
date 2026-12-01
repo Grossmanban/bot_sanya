@@ -34,6 +34,11 @@
 «Запретить самостоятельно выбирать точку» для сотрудников; иначе пустая точка — 422 `bad_location`). Сотруднику с запретом
 назвать точку — 403 `point_locked`; при `edit`/`restore` пустая точка сохраняет назначенную, другая — 403. В карточке смены
 (`serialize_shift`) точки с надбавкой несут блок `location_bonus {point, tiers, days, weekday_ok, paid_now, next, reached}`.
+01.12: при включённых командных лимитах `create`/`edit` (смена объёма)/`restore` могут вернуть 409 `limit_full`
+(день заполнен, нет одобренного исключения); `GET /api/schedule/week` несёт блок `limits`
+(`enabled, show_numbers, is_staff, week{done, requested, limit}, days[{date, limit, reserved, available, done, over, state, my_request}]`).
+Запросы исключения: `POST /api/limit-requests` `{date, volume, comment?, idempotency_key}` (409 `already_pending`,
+409 `limits_off`), `POST /api/limit-requests/{id}/cancel` (своя, только pending), `GET /api/limit-requests/mine`.
 
 ## Цели и события (сотрудник)
 
@@ -85,6 +90,12 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `cancelled`/`point_full`, 422 `unknown_point`; `POST /api/admin/assign/notice {date, html, mode: all|point, signed, user_ids?}` —
 (01.12: `user_ids` — «тестовая рассылка», отправить только выбранным; тексты те же, что в боевой отправке) —
 «Отправить график», ответ `{broadcast, repeated}` ([[16 - Рассылки]]).
+
+01.12: командные лимиты — `GET /api/admin/limit-requests?status=` (владелец/админ, право `settings`; карточки
+с `name, limit, reserved, available, decided_by_name`), `POST /api/admin/limit-requests/{id}/decide`
+`{approve, reason?, idempotency_key}` (атомарно, только pending; повтор — `changed: false`). Настройки лимитов —
+обычный `PATCH /api/admin/settings` (`team_limits_enabled`, `team_daily_limit`, `team_limit_days`,
+`team_limits_show_remaining`). Счётчик `limit_requests` в `GET /api/admin/pending`.
 
 ## Админ: деньги
 

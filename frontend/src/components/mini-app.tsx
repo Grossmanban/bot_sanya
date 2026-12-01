@@ -66,11 +66,16 @@ export function MiniApp() {
   // the open tab survives a reload of the app (Telegram «Обновить страницу»)
   // a button in the bot may open a place: «🏁 Проверить в приложении» → Админ → События (a non-staff falls back below)
   const [shown, setTabState] = useState<Tab>(() => {
-    if (takeLink()?.open === "events") {
+    const link = takeLink();
+    if (link?.open === "events") {
       writeSession("admin-section", "events");
       writeSession("admin-group:products", "events");
       writeSession("tab", "admin");
       return "admin";
+    }
+    if (link?.open === "schedule") {
+      writeSession("tab", "schedule");
+      return "schedule";
     }
     return (readSession("tab") as Tab | null) ?? "schedule";
   });

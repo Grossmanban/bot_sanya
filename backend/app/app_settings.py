@@ -91,14 +91,24 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "weekly_report_time": ("10:00", "time"),
     "backup_enabled": ("1", "bool"),
     "backup_time": ("04:00", "time"),
+    # 01.12: team daily volume limits in «График» — the whole team's day ceiling, per-weekday overrides
+    # (null = the common limit), and whether employees see the remaining numbers (staff always do)
+    "team_limits_enabled": ("0", "bool"),
+    "team_daily_limit": ("500", "team_limit"),
+    "team_limit_days": ("null", "json"),
+    "team_limits_show_remaining": ("1", "bool"),
 }
 
 
 def _parse(kind: str, raw: str):
     if kind == "bool":
         return raw == "1"
-    if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every"):
+    if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit"):
         return int(raw)
+    if kind == "json":
+        import json
+
+        return json.loads(raw)
     return raw
 
 
@@ -142,6 +152,20 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
             if isinstance(value, bool) or not isinstance(value, int) or value not in DIGEST_EVERY:
                 raise ServiceError("Выберите период из списка", 422, "bad_setting")
             raw = str(value)
+        elif kind == "team_limit":
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100_000:
+                raise ServiceError("Лимит — число от 1 до 100000", 422, "bad_setting")
+            raw = str(value)
+        elif kind == "json":
+            import json
+
+            if value is not None and (
+                not isinstance(value, list) or len(value) != 7
+                or any(v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 100_000)
+                       for v in value)
+            ):
+                raise ServiceError("Лимиты по дням: 7 значений (пн–вс), каждое — число или пусто", 422, "bad_setting")
+            raw = json.dumps(value)
         elif kind.startswith("choice:"):
             if value not in kind[7:].split("|"):
                 raise ServiceError("Недопустимое значение", 422, "bad_setting")

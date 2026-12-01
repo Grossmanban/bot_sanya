@@ -15,12 +15,14 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
-import { api, type Day, type Point, type Pricing, type Shift, type User } from "@/lib/api";
+import { api, type Day, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
 import { STATUS_META, WEEKDAYS, bonusText, dayMonth, dayState, parseDay, rub, timeRange, weekdaysText } from "@/lib/format";
 import { readLocal, useAction, writeLocal } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { DayLanes, type Lane } from "../day-line";
 import { initialForm, prefillFrom, ShiftForm, validateForm, type FormState } from "./shift-form";
+import { LimitLine } from "./limits-hero";
+import { RequestSheet } from "./request-sheet";
 import { ReportBlock } from "../report/report-block";
 
 type Mode = "view" | "create" | "edit" | "restore" | "contact";
@@ -32,6 +34,8 @@ export interface DetailProps {
   points: Point[];
   onChanged: () => Promise<void> | void;
   onOpenProfile: () => void;
+  /** 01.12: the team-limit picture of this day (null when the system is off) */
+  limit?: LimitDay | null;
 }
 
 /** «22:00» out of the deadline's ISO. */
@@ -104,13 +108,17 @@ export function DaySheet({ day, onClose, ...props }: DetailProps & { day: Day | 
 }
 
 /** Everything about one day: who works when, my shift and its actions. */
-export function DayDetail({ day, user, pricing, locations, points, onChanged, onOpenProfile }: DetailProps & { day: Day }) {
+export function DayDetail({ day, user, pricing, locations, points, onChanged, onOpenProfile, limit }: DetailProps & { day: Day }) {
   const shift = day.my_shift;
   const [mode, setMode] = useState<Mode>(shift ? "view" : "create");
   const [form, setForm] = useState<FormState>(() => initialForm(null, readLocal("last-location") ?? undefined));
   const [confirm, setConfirm] = useState<null | "cancel">(null);
   const [message, setMessage] = useState("");
+  const [requesting, setRequesting] = useState(false);
   const { busy, run } = useAction();
+  // 01.12: the day is full and the person has no booking — the exception flow replaces the form
+  const req = limit?.my_request ?? null;
+  const gate = !!limit && !shift && (limit.state === "full" || limit.state === "requested" || limit.state === "rejected");
 
   // reset when the shift changes state underneath (after an action or a poll)
   const stateKey = `${day.date}:${shift?.id ?? "none"}:${shift?.status ?? "none"}`;
@@ -212,7 +220,62 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
         </div>
       )}
 
-      {formMode ? (
+      {limit && !shift && !gate && <LimitLine limit={limit} going={day.colleagues.length} />}
+      {limit?.state === "allowed" && !shift && (
+        <Notice tone="go">
+          <b>Разрешено выйти.</b> Администратор одобрил ваш запрос — запишитесь на этот день сверх лимита.
+          Разрешение одноразовое и действует до конца даты.
+        </Notice>
+      )}
+
+      {gate && limit && (
+        <div className="row-in space-y-3">
+          {limit.state === "full" && (
+            <>
+              <Notice tone="muted">
+                Лимит на этот день заполнен. Вся доступная нагрузка команды на этот день уже распределена.
+                Если вы всё равно хотите выйти, можете запросить индивидуальное разрешение у администратора.
+              </Notice>
+              <Button size="lg" className="press h-14 w-full rounded-2xl text-base font-semibold"
+                      onClick={() => setRequesting(true)}>
+                Запросить разрешение
+              </Button>
+            </>
+          )}
+          {limit.state === "requested" && req && (
+            <>
+              <Notice tone="wait">
+                <span className="flex items-center gap-1.5 font-semibold"><Clock3 className="size-4" /> Запрос отправлен</span>
+                <span className="mt-1 block">Объём: {req.volume} шт. Ожидайте решения администратора.</span>
+                {req.comment && <span className="mt-1 block text-muted-foreground">Комментарий: {req.comment}</span>}
+              </Notice>
+              <Button size="lg" variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold"
+                      disabled={!!busy}
+                      onClick={() => act("limit-cancel", (k) => api.limitCancel(req.id, k), "Запрос отменён")}>
+                {busy === "limit-cancel" && <LoaderCircle className="animate-spin" />} Отменить запрос
+              </Button>
+            </>
+          )}
+          {limit.state === "rejected" && (
+            <>
+              <Notice tone="cancel">
+                Запрос отклонён{req?.decision_reason ? `: ${req.decision_reason}` : "."} Можно отправить новый запрос.
+              </Notice>
+              <Button size="lg" className="press h-14 w-full rounded-2xl text-base font-semibold"
+                      onClick={() => setRequesting(true)}>
+                Запросить снова
+              </Button>
+            </>
+          )}
+          <Button size="lg" variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold"
+                  disabled={!!busy || !working}
+                  onClick={() => act("off", (k) => api.preDeclareOff(day.date, k), "Отмечен выходной")}>
+            {busy === "off" && <LoaderCircle className="animate-spin" />} Отметить выходной
+          </Button>
+        </div>
+      )}
+
+      {formMode && !gate ? (
         <div className="space-y-4">
           {mode === "edit" && shift && !shift.volume_open && (
             <Notice tone="muted">После {deadlineTime(shift.deadline)} накануне меняются только время и точка — до 00:00, сколько угодно раз.</Notice>
@@ -284,7 +347,7 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
       {!formMode && shift && <ReportBlock shift={shift} pricing={pricing} onChanged={onChanged} />}
 
       <div className="space-y-2.5">
-        {formMode && (
+        {formMode && !gate && (
           <>
             <Button size="lg" className="press h-14 w-full rounded-2xl text-base font-semibold" onClick={submit} disabled={!!busy || blocked}>
               {busy && busy !== "off" && <LoaderCircle className="animate-spin" />}
@@ -373,6 +436,11 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
           </>
         )}
       </div>
+
+      {limit && (
+        <RequestSheet day={day} limit={limit} open={requesting}
+                      onClose={() => setRequesting(false)} onDone={onChanged} />
+      )}
 
       <AlertDialog open={confirm === "cancel"} onOpenChange={(o) => !o && setConfirm(null)}>
         <AlertDialogContent className="rounded-3xl">

@@ -97,6 +97,11 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     for shift in svc.expire_urgent(conn, today):
         ran.append("urgent_expired")
         await notifier.urgent_expired(shift)
+    # 01.12: an approved over-limit exception nobody used by the end of its date expires (once)
+    from . import limits
+
+    for _ in limits.expire_approved(conn, now):
+        ran.append("limit_expired")
     for event in events.finish_due(conn, now):
         ran.append("event_finished")
         if event["visibility"] != "hidden":  # a hidden event finishes quietly

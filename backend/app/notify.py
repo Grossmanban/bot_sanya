@@ -220,6 +220,14 @@ def urgent_keyboard(shift_id: int) -> InlineKeyboardMarkup:
     ]])
 
 
+def limit_keyboard(request_id: int) -> InlineKeyboardMarkup:
+    """01.12: the team-limit exception card — owners/admins decide right in the bot."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Разрешить выход", callback_data=f"lim:ok:{request_id}"),
+        InlineKeyboardButton(text="⛔ Отклонить", callback_data=f"lim:no:{request_id}"),
+    ]])
+
+
 def cancelled_text(conn, user: dict, shift: dict) -> str:
     return (
         "❌ <b>Отмена смены — взял(а) выходной</b>\n"
@@ -1556,6 +1564,47 @@ class Notifier:
         else:
             text = f"❌ Ваша срочная заявка на сегодня ({ddmm(_day(shift))}) отклонена."
         await self.send(user["telegram_id"], text)
+
+    # ---------------------------------------------------------------- 01.12: team-limit exceptions
+
+    async def limit_request_new(self, request: dict) -> None:
+        from . import limits
+
+        user = svc.get_user(self.conn, request["user_id"])
+        day = date.fromisoformat(request["shift_date"])
+        limit = limits.limit_for(self.conn, day) or 0
+        reserved = limits.reserved_on(self.conn, day)
+        text = (
+            "🔓 <b>Новый запрос на дополнительный выход</b>\n"
+            f"{who(user)}\n"
+            f"Дата: {ddmm_wd(day)}\n"
+            f"Желаемый объём: {request['volume']} шт.\n"
+            f"Лимит команды на день: {limit} шт.\n"
+            f"Уже запрошено: {reserved} шт.\n"
+            f"Доступно: {max(0, limit - reserved)} шт.\n"
+            + (f"💬 {escape(request['comment'])}\n" if request.get("comment") else "")
+            + "Статус: ожидает рассмотрения."
+        )
+        await self.to_admins(text, limit_keyboard(request["id"]))
+
+    async def limit_request_decided(self, request: dict, actor: dict) -> None:
+        user = svc.get_user(self.conn, request["user_id"])
+        day = date.fromisoformat(request["shift_date"])
+        if request["status"] == "approved":
+            text = (f"✅ <b>Ваш запрос одобрен!</b>\nАдминистратор разрешил вам дополнительный выход на {ddmm_wd(day)}.\n"
+                    "Теперь вы можете записаться на этот день. Разрешение одноразовое и действует до конца даты.")
+            markup = None
+            if settings.webapp_url.startswith("https://"):
+                markup = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="📅 Перейти в график",
+                                         web_app=WebAppInfo(url=app_link(open="schedule", date=request["shift_date"])))
+                ]])
+        else:
+            text = f"❌ <b>Запрос отклонён.</b>\nАдминистратор не одобрил дополнительный выход на {ddmm_wd(day)}."
+            if request.get("decision_reason"):
+                text += f"\nПричина: {escape(request['decision_reason'])}"
+            markup = None
+        await self.send(user["telegram_id"], text, markup)
 
     async def penalty_assigned(self, shift: dict, actor_name: str | None = None) -> None:
         user = svc.get_user(self.conn, shift["user_id"])

@@ -17,7 +17,7 @@ from .timeutil import today_local
 
 KEYS = ("review", "no_show", "actual_missing", "actual_overdue", "fines_pending", "fines_draft", "violations",
         "registrations", "onboarding_new", "internship_review", "training_requests", "profile_changes", "payment_changes",
-        "urgent", "unmarked", "events_pending", "no_network",
+        "urgent", "unmarked", "events_pending", "no_network", "limit_requests",
         "alice_moderation", "alice_failed", "plus_moderation", "plus_failed")
 ALICE_GIVE_UP = 20  # alice.deliver stops retrying after this many attempts
 
@@ -97,6 +97,9 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
     if perms.can(viewer, "money"):
         out["payment_changes"] = conn.execute(
             "SELECT COUNT(*) FROM profile_requests WHERE kind = 'payment' AND status = 'pending'").fetchone()[0]
+    if perms.can(viewer, "settings"):  # 01.12: team-limit exceptions are decided by owners/admins
+        out["limit_requests"] = conn.execute(
+            "SELECT COUNT(*) FROM limit_requests WHERE status = 'pending'").fetchone()[0]
     if perms.can(viewer, "schedule"):
         sched = scope(conn, viewer, "schedule")
         out["urgent"] = sum(1 for r in conn.execute(
@@ -140,7 +143,7 @@ LABELS = {
     "fines_draft": "💸 Штрафы без суммы", "registrations": "👤 Заявки на доступ", "onboarding_new": "🧑‍🎓 Новые анкеты",
     "internship_review": "🎯 Стажировки на проверку", "training_requests": "⏳ Обучение: ожидает согласования",
     "profile_changes": "🪪 Изменения профилей", "payment_changes": "💳 Изменения реквизитов", "actual_missing": "📊 Дни без общего факта",
-    "no_network": "🌐 Не распределены по сети",
+    "no_network": "🌐 Не распределены по сети", "limit_requests": "🔓 Лимиты: запросы на дополнительный выход",
     "actual_overdue": "📊 Просрочено без общего факта", "alice_moderation": "📸 «Алиса»: на модерации",
     "alice_failed": "📸 «Алиса»: не отправлено", "plus_moderation": "📸 «Яндекс Плюс»: на модерации",
     "plus_failed": "📸 «Яндекс Плюс»: не отправлено",

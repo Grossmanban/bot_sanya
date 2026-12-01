@@ -6,13 +6,13 @@ import { readSession, writeSession } from "./scroll";
  * A button in the bot opens a place in the app: `…/?open=events&entry=4` (30.10 — event entries are reviewed in
  * «Админ → События»). The place is opened once per link: a reload («Обновить страницу») keeps where the person went.
  */
-export type LinkTarget = { open: string; entry: number | null };
+export type LinkTarget = { open: string; entry: number | null; date: string | null };
 
 function parse(): LinkTarget | null {
   if (typeof window === "undefined") return null;
   const q = new URLSearchParams(window.location.search);
   const open = q.get("open");
-  return open ? { open, entry: Number(q.get("entry")) || null } : null;
+  return open ? { open, entry: Number(q.get("entry")) || null, date: q.get("date") } : null;
 }
 
 /** The link's target the first time this launch sees it, then null. */
@@ -29,4 +29,10 @@ export function takeLink(): LinkTarget | null {
 export function linkedEntry(open: string): number | null {
   const target = parse();
   return target?.open === open ? target.entry : null;
+}
+
+/** 01.12: the day a «Перейти в график» link opens (an approved limit exception). */
+export function linkedDate(open: string): string | null {
+  const target = parse();
+  return target?.open === open ? target.date : null;
 }
