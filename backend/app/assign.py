@@ -31,7 +31,7 @@ SOURCE = "location_bonus"  # financial_transactions.source of the allowance
 CORRECTED = "Факт исправлен — надбавка пересчитана"
 # broadcasts.audience of a sent schedule notice: «assign:<date>:<all|point>»
 ASSIGN_AUDIENCE = "assign"
-ASSIGN_VARIABLES = ("имя", "дата", "точка", "коллеги", "надбавка", "отправитель")
+ASSIGN_VARIABLES = ("имя", "дата", "точка", "коллеги", "надбавка", "отправитель", "распределение")
 MAX_MESSAGE = 4000  # Telegram's limit, as everywhere in the app
 
 
@@ -225,8 +225,32 @@ def _allowance_text(bonus: dict | None, weekday: int) -> str:
     return f"💰 Надбавка на точке: {steps} ({days})."
 
 
+def _short_name(u: dict) -> str:
+    """«Имя Ф.» for the roster: the given name and the surname's first letter."""
+    last = (u.get("last_name") or "").strip()
+    return f"{svc.given_name(u)} {last[0]}." if last else svc.given_name(u)
+
+
+def _roster(shifts: list[dict], points: list[dict]) -> str:
+    """{распределение} (01.12): the day's points in catalog order, each with its people as «• Имя Ф.» —
+    no times, volumes or handles. Empty points are skipped; shifts without a point go last under
+    «Точка не назначена» so nobody is lost."""
+    names = lambda group: "\n".join(f"• {escape(_short_name(s))}" for s in sorted(group, key=svc.full_name))  # noqa: E731
+    blocks, left = [], list(shifts)
+    for p in points:
+        key = p["name"].casefold()
+        group = [s for s in left if (s["location"] or "").casefold() == key]
+        if group:
+            blocks.append(f"📌 {escape(p['name'])}\n{names(group)}")
+            left = [s for s in left if (s["location"] or "").casefold() != key]
+    if left:
+        blocks.append(f"📌 Точка не назначена\n{names(left)}")
+    return "\n\n".join(blocks)
+
+
 def render(conn, actor: dict, day: date, html: str, mode: str, user_ids: list[int] | None = None) -> list[dict]:
-    """The per-person texts of the notice: {имя}, {дата}, {точка}, {коллеги}, {надбавка}, {отправитель}.
+    """The per-person texts of the notice: {имя}, {дата}, {точка}, {коллеги}, {надбавка}, {отправитель},
+    {распределение} (01.12 — the point roster with short names).
     mode «all» — everyone's distribution; «point» — the person's point and the colleagues on the same point.
     Only people the sender may distribute who have a shift that day. The template is already sanitized;
     every value is escaped before it goes in. user_ids (01.12, «тестовая рассылка») — send only to the picked
@@ -240,23 +264,29 @@ def render(conn, actor: dict, day: date, html: str, mode: str, user_ids: list[in
     picked = shifts if user_ids is None else [s for s in shifts if s["user_id"] in set(user_ids)]
     if not picked:
         raise ServiceError("Среди выбранных никто не выходит на эту дату", 422, "nobody")
-    bonuses = {p["name"].casefold(): svc.parse_point_bonus(p["bonus"]) for p in svc.list_points(conn)}
+    points = svc.list_points(conn)
+    bonuses = {p["name"].casefold(): svc.parse_point_bonus(p["bonus"]) for p in points}
+    roster_all = _roster(shifts, points) if mode == "all" else None
     day_text = f"{day.strftime('%d.%m')} ({WEEKDAYS[day.weekday()]})"
     sender = escape(svc.full_name(actor))
     out = []
     for s in picked:
         if mode == "all":
             colleagues = [x for x in shifts if x["id"] != s["id"]]
+            roster = roster_all
         else:
+            same = (s["location"] or "").casefold()
             colleagues = [x for x in shifts if x["id"] != s["id"]
-                          and (x["location"] or "").casefold() == (s["location"] or "").casefold()]
+                          and (x["location"] or "").casefold() == same]
+            roster = _roster([x for x in shifts if (x["location"] or "").casefold() == same], points)
         text = (html.replace("{имя}", escape(svc.given_name(s)))
                     .replace("{дата}", day_text)
                     .replace("{точка}", escape(s["location"] or "точка не назначена"))
                     .replace("{коллеги}", escape("\n".join(_line(x) for x in colleagues) or "—"))
                     .replace("{надбавка}", escape(_allowance_text(bonuses.get((s["location"] or "").casefold()),
                                                                 day.weekday())))
-                    .replace("{отправитель}", sender))
+                    .replace("{отправитель}", sender)
+                    .replace("{распределение}", roster))
         # the substitutes may make the text longer than the template: a message over Telegram's limit would
         # silently not be delivered — refuse the whole sending with the person to look at instead
         if len(re.sub(r"<[^>]+>", "", text)) > MAX_MESSAGE:

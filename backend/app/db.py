@@ -1721,3 +1721,20 @@ def _schedule_exempt(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_schedule_exempt)
+
+
+def _assign_roster_default(conn: sqlite3.Connection) -> None:
+    """Migration 56 — 01.12: the default «Отправить график» text becomes the point roster
+    («📍 Распределение по точкам на {дата}» + {распределение}). Only the system default (created_by 0)
+    is rewritten; personal templates stay. The title is kept so the default stays first in the
+    title-sorted list the composer auto-picks."""
+    from .timeutil import now_iso  # local: db.py is below timeutil's users
+
+    conn.execute(
+        "UPDATE broadcast_templates SET html = ?, updated_at = ? WHERE created_by = 0 AND kind = 'assign'",
+        ('<p>📍 Распределение по точкам на {дата}</p><p>{распределение}</p>'
+         '<p>❗️ВАЖНО: Каждый сотрудник работает строго на назначенной ему точке. '
+         'Самостоятельная смена локации повлечет за собой штраф.</p>', now_iso()))
+
+
+MIGRATIONS.append(_assign_roster_default)

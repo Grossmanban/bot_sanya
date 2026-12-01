@@ -677,13 +677,51 @@ def test_the_boss_distributes_themselves_and_gets_the_test_notice(conn, make_use
     assert len(receipts) == 1 and receipts[0]["delivered"] == 1
 
 
+def test_the_roster_variable_groups_points_with_short_names(conn, make_user):
+    """01.12: {распределение} — раскладка по точкам: «📌 Точка» + «• Имя Ф.», без времени, штук и юзернеймов;
+    дефолтный шаблон — заголовок с датой, раскладка и блок ❗️ВАЖНО."""
+    w = world(conn, make_user)
+    owner, ivan, petya, olga, masha = w["owner"], w["ivan"], w["petya"], w["olga"], w["masha"]
+    day = tomorrow()
+    europa(conn, owner, days=(day.weekday(),))
+    svc.create_point(conn, owner, "Азия", None)
+    shift(conn, ivan, day)                                       # 16:00–19:00, 25 шт. — Европа
+    assign.assign(conn, owner, petya["id"], day, "Европа", key())  # точка без времени
+    shift(conn, olga, day, location="Азия")
+    shift(conn, masha, day)
+    conn.execute("UPDATE shifts SET location = NULL WHERE user_id = ? AND shift_date = ?",
+                 (masha["id"], day.isoformat()))                 # смена без точки
+    tpl = "<p>{распределение}</p>"
+    texts = {m["user_id"]: m["html"] for m in assign.render(conn, owner, day, tpl, "all")}
+    roster = texts[ivan["id"]]
+    assert "📌 Европа\n• Иван П.\n• Петя П." in roster
+    assert "📌 Азия\n• Оля П." in roster
+    assert "📌 Точка не назначена\n• Маша П." in roster
+    assert all(t == roster for t in texts.values())              # раскладка одинакова у всех
+    for gone in ("16:00", "шт.", "@", "Петров"):
+        assert gone not in roster
+    # «только своя точка» — своя точка и её люди, сам получатель в списке
+    close = {m["user_id"]: m["html"] for m in assign.render(conn, owner, day, tpl, "point")}
+    assert "📌 Европа" in close[ivan["id"]] and "Азия" not in close[ivan["id"]]
+    assert "• Иван П." in close[ivan["id"]] and "• Петя П." in close[ivan["id"]]
+    assert "Точка не назначена" in close[masha["id"]]
+    # дефолтный шаблон: заголовок с датой, раскладка, блок ВАЖНО
+    default = broadcasts.templates(conn, "assign")[0]["html"]
+    row, _, bodies, _ = assign.send(conn, owner, day, default, "all", None, key())
+    assert row["recipients"] == 4
+    text = bodies[ivan["id"]]
+    assert text.startswith("📍 Распределение по точкам на ")
+    assert "📌 Европа" in text and "❗️ВАЖНО" in text
+
+
 def test_templates_are_split_by_kind(conn, make_user):
     w = world(conn, make_user)
     seeded = broadcasts.templates(conn, "assign")
     assert [t["title"] for t in seeded] == ["График на день"]
-    assert sorted(assign.ASSIGN_VARIABLES) == ["дата", "имя", "коллеги", "надбавка", "отправитель", "точка"]
-    # the default text shows the variables of the day (the sender's name goes by the signature rules)
-    assert all("{" + v + "}" in seeded[0]["html"] for v in ("имя", "дата", "точка", "коллеги", "надбавка"))
+    assert sorted(assign.ASSIGN_VARIABLES) == ["дата", "имя", "коллеги", "надбавка", "отправитель",
+                                               "распределение", "точка"]
+    # the default text is the point roster (01.12): the date and the roster variable
+    assert all("{" + v + "}" in seeded[0]["html"] for v in ("дата", "распределение"))
     assert broadcasts.templates(conn) == []  # the broadcast list doesn't show the schedule texts
     saved = broadcasts.save_template(conn, w["vera"], "Мой график", "<p>{точка}</p>", kind="assign")
     assert broadcasts.kind_of(conn, saved["id"]) == "assign"
