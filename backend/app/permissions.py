@@ -84,8 +84,8 @@ CAN = {
     "export": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
     "raspred": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # the list for the work chat; a trainer gets their network's
     "assign_points": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 19.11: «Распределение по точкам»; a trainer — their
-    # network's employees, an instructor — their people (assign.may_assign checks the target); the personal
-    # grant of the same name lets any employee distribute anyone
+    # network's people, an instructor — their people (assign.may_assign checks the target; the target's role
+    # doesn't matter, 01.12); the personal grant of the same name lets any employee distribute anyone
     "all_people": {OWNER, ADMIN},   # works with the whole team, not one network (company-wide goals, events)
     "invites": {OWNER},             # ТЗ 27.10 §6, §8: owner invitations, «Обновить все ссылки»
     "access_log": {OWNER, ADMIN},   # ТЗ 27.10 §5: «Попытки доступа»

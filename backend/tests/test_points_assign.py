@@ -298,26 +298,28 @@ def test_who_may_distribute_whom(conn, make_user):
     fresh = lambda name: svc.get_user(conn, w[name]["id"])  # noqa: E731  (roles are re-read from the base)
     may = assign.may_assign
     staff = ("ivan", "petya", "olga", "gosha", "masha")
-    # owners and admins — every employee
+    # owners and admins — everyone on the team: managers and themselves included (01.12)
     for boss in ("owner", "admin"):
-        assert all(may(conn, fresh(boss), fresh(t)) for t in staff), boss
+        assert all(may(conn, fresh(boss), fresh(t)) for t in (*staff, "vera", "igor", "admin", "owner")), boss
     vera = fresh("vera")
-    # the trainer — the employees of their own network: not another network, not an instructor, not themselves
+    # the trainer — the people of their own network: employees, the network's instructor, themselves
     assert may(conn, vera, fresh("ivan")) and may(conn, vera, fresh("olga"))
-    assert not any(may(conn, vera, fresh(t)) for t in ("gosha", "masha", "igor", "vera"))
-    # the instructor — only the people assigned to them
+    assert may(conn, vera, fresh("igor")) and may(conn, vera, vera)
+    assert not any(may(conn, vera, fresh(t)) for t in ("gosha", "masha", "admin"))
+    # the instructor — only the people assigned to them, plus themselves
     igor = fresh("igor")
-    assert may(conn, igor, fresh("olga")) and not may(conn, igor, fresh("ivan")) and not may(conn, igor, fresh("gosha"))
-    # a plain employee without the grant — nobody
+    assert may(conn, igor, fresh("olga")) and may(conn, igor, igor)
+    assert not any(may(conn, igor, fresh(t)) for t in ("ivan", "gosha", "vera"))
+    # a plain employee without the grant — nobody, not even themselves
     ivan = fresh("ivan")
-    assert not any(may(conn, ivan, fresh(t)) for t in ("petya", "olga", "gosha", "masha", "vera")) and not perms.is_staff(ivan)
-    # the grant «Распределение по всем точкам»: any employee from anywhere, and the panel opens
+    assert not any(may(conn, ivan, fresh(t)) for t in ("petya", "olga", "gosha", "masha", "vera", "ivan"))
+    assert not perms.is_staff(ivan)
+    # the grant «Распределение по всем точкам»: anyone from anywhere, managers and themselves included
     svc.set_grants(conn, owner, ivan["id"], {"assign_points": True}, key())
     ivan = fresh("ivan")
     assert perms.is_staff(ivan) and "assign_points" in perms.capabilities(ivan)
     assert svc.grants_of(ivan) == ["assign_points"]
-    assert all(may(conn, ivan, fresh(t)) for t in ("petya", "olga", "gosha", "masha"))
-    assert not may(conn, ivan, fresh("vera")) and not may(conn, ivan, fresh("igor"))  # managers stay undistributed
+    assert all(may(conn, ivan, fresh(t)) for t in ("petya", "olga", "gosha", "masha", "vera", "igor", "ivan"))
     # blocked people are nobody's targets
     svc.set_account_state(conn, owner, w["gosha"]["id"], "blocked", "пропал", key())
     assert not may(conn, owner, fresh("gosha")) and not may(conn, ivan, fresh("gosha"))
@@ -326,9 +328,9 @@ def test_who_may_distribute_whom(conn, make_user):
     url, params = "/api/admin/assign", {"day": tomorrow().isoformat()}
     ids = lambda tg: {i["user_id"] for i in client.get(url, params=params, headers=headers(tg)).json()["items"]}  # noqa: E731
     mine = lambda *names: {w[n]["id"] for n in names}  # noqa: E731
-    assert ids(999) == mine("ivan", "petya", "olga", "masha")  # Гоша is blocked; managers aren't listed
-    assert ids(w["vera"]["telegram_id"]) == mine("ivan", "petya", "olga")
-    assert ids(w["igor"]["telegram_id"]) == mine("olga")
+    assert ids(999) == mine("ivan", "petya", "olga", "masha", "vera", "igor", "admin", "owner")  # Гоша is blocked
+    assert ids(w["vera"]["telegram_id"]) == mine("ivan", "petya", "olga", "igor", "vera")
+    assert ids(w["igor"]["telegram_id"]) == mine("olga", "igor")
     denied = client.get(url, params=params, headers=headers(w["masha"]["telegram_id"]))
     assert denied.status_code == 403  # a plain employee without the grant: no section
     # the server checks the right for every person, whatever the client sends
@@ -337,9 +339,13 @@ def test_who_may_distribute_whom(conn, make_user):
     assert client.post("/api/admin/assign", json=body(w["gosha"]["id"]),
                        headers=headers(w["vera"]["telegram_id"])).status_code == 403  # another network
     assert client.post("/api/admin/assign", json=body(w["vera"]["id"]),
-                       headers=headers(w["igor"]["telegram_id"])).status_code == 403  # a manager is no target
+                       headers=headers(w["igor"]["telegram_id"])).status_code == 403  # not the instructor's person
     assert client.post("/api/admin/assign", json=body(w["petya"]["id"]),
                        headers=headers(w["masha"]["telegram_id"])).status_code == 403  # no grant
+    # the owner distributes themselves — the urgent same-day case (01.12)
+    own = client.post("/api/admin/assign", json=body(w["owner"]["id"]), headers=headers(999))
+    assert own.status_code == 200 and own.json()["changed"] is True
+    assert svc.get_user_shift_on(conn, w["owner"]["id"], tomorrow())["location"] == "Европа"
     # the grant holder reaches another network's person
     done = client.post("/api/admin/assign", json=body(w["masha"]["id"]), headers=headers(w["ivan"]["telegram_id"]))
     assert done.status_code == 200 and done.json()["changed"] is True
@@ -642,6 +648,33 @@ def test_test_notice_goes_only_to_the_picked(conn, make_user):
     assert r.status_code == 200, r.text
     assert r.json()["broadcast"]["recipients"] == 1
     assert json.loads(r.json()["broadcast"]["people"]) == [petya["id"]]
+
+
+def test_the_boss_distributes_themselves_and_gets_the_test_notice(conn, make_user):
+    """01.12: руководитель встал в срочную запись день-в-день — он виден в «Распределении», ставит точку
+    себе и отправляет график только себе («тестовая рассылка»). Раньше роли-цели не было: владелец себя не видел."""
+    w = world(conn, make_user)
+    owner, ivan = w["owner"], w["ivan"]
+    today = svc.now_local().date()
+    europa(conn, owner, days=(today.weekday(),))
+    svc.create_point(conn, owner, "Азия", None)
+    conn.execute("UPDATE users SET work_status = 'working' WHERE id = ?", (owner["id"],))
+    shift(conn, owner, today)                      # срочная запись владельца на сегодня
+    shift(conn, ivan, today)
+    view = assign.day(conn, owner, today)
+    assert owner["id"] in {i["user_id"] for i in view["items"]}
+    done = assign.assign(conn, owner, owner["id"], today, "Азия", key())
+    assert done["changed"] is True
+    assert svc.get_user_shift_on(conn, owner["id"], today)["location"] == "Азия"
+    # тестовая рассылка только себе: коллеги в тексте — из всего реального распределения
+    row, recipients, bodies, repeated = assign.send(conn, owner, today, TPL, "all", None, key(), [owner["id"]])
+    assert not repeated and row["recipients"] == 1 and set(bodies) == {owner["id"]}
+    assert [u["id"] for u in recipients] == [owner["id"]]
+    assert "Привет, Саня!" in bodies[owner["id"]] and "Петров Иван" in bodies[owner["id"]]
+    notifier = FakeNotifier(conn)
+    assert asyncio.run(notifier.assign_broadcast(row["id"], recipients, bodies, row["signature"])) == 1
+    receipts = svc.broadcast_deliveries(conn, row["id"])
+    assert len(receipts) == 1 and receipts[0]["delivered"] == 1
 
 
 def test_templates_are_split_by_kind(conn, make_user):

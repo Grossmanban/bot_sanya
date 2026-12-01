@@ -7,10 +7,11 @@ approved the day's step turns into a bonus transaction: one live bonus per shift
 shift_id + source), annulled like any bonus. It is a bonus, NOT a rate — rates, ladders and the payout math
 are untouched. When a manager corrects an approved fact by hand, the bonus follows the corrected figure.
 
-Распределение: a manager puts an employee on a point for a day; no shift — one is created with the point alone
-(«время уточняется»). Who may put whom (may_assign): owners and admins — every employee; the personal grant
-«Распределение по всем точкам» — every employee, whatever the holder's own role and network; a trainer — the
-employees of their network; an instructor — the people assigned to them. Managers are nobody's targets.
+Распределение: a manager puts a person on a point for a day; no shift — one is created with the point alone
+(«время уточняется»). Who may put whom (may_assign): owners and admins — everyone on the team; the personal grant
+«Распределение по всем точкам» — everyone, whatever the holder's own role and network; a trainer — the people
+of their network; an instructor — the people assigned to them. The target's role doesn't matter (01.12): managers
+are targets too, and anyone with the right may distribute themselves. Hidden and blocked people are nobody's targets.
 The schedule notice goes through the bot per person, from a template of the «Распределение» kind — by button only,
 nothing is sent when a point is assigned.
 """
@@ -88,15 +89,16 @@ def award(conn, shift: dict, actor_tg: int, key: str, corrected: bool = False) -
 
 
 def may_assign(conn, actor: dict | None, target: dict | None) -> bool:
-    """Право распределения, на каждого человека: owners and admins — every employee; the personal grant — every
-    employee from anywhere; a trainer — the employees of their network, an instructor — their own people.
-    Blocked people and other managers are nobody's targets."""
+    """Право распределения, на каждого человека: owners and admins — everyone on the team; the personal grant —
+    everyone from anywhere; a trainer — the people of their network, an instructor — their own people.
+    The target's role doesn't matter (01.12): managers are targets too, and anyone with the right may distribute
+    themselves. Blocked and hidden people are nobody's targets."""
     if not actor or not target or not perms.is_staff(actor):
         return False
     if target["status"] != "approved" or target["account_state"] == "blocked" or target.get("hidden_at"):
         return False
-    if perms.role_of(target) != perms.EMPLOYEE:
-        return False
+    if target["id"] == actor["id"]:
+        return True
     if perms.has_grant(actor, "assign_points"):
         return True
     role = perms.role_of(actor)
