@@ -223,22 +223,26 @@ def _allowance_text(bonus: dict | None, weekday: int) -> str:
     return f"💰 Надбавка на точке: {steps} ({days})."
 
 
-def render(conn, actor: dict, day: date, html: str, mode: str) -> list[dict]:
+def render(conn, actor: dict, day: date, html: str, mode: str, user_ids: list[int] | None = None) -> list[dict]:
     """The per-person texts of the notice: {имя}, {дата}, {точка}, {коллеги}, {надбавка}, {отправитель}.
     mode «all» — everyone's distribution; «point» — the person's point and the colleagues on the same point.
     Only people the sender may distribute who have a shift that day. The template is already sanitized;
-    every value is escaped before it goes in."""
+    every value is escaped before it goes in. user_ids (01.12, «тестовая рассылка») — send only to the picked
+    people; the texts still show the whole real distribution."""
     if mode not in ("all", "point"):
         raise ServiceError("Режим: весь список или только своя точка", 422, "bad_mode")
     people = {u["id"] for u in _pool(conn, actor)}
     shifts = [s for s in svc.active_shifts_on(conn, day) if s["user_id"] in people]
     if not shifts:
         raise ServiceError("На эту дату из ваших людей никто не выходит", 422, "nobody")
+    picked = shifts if user_ids is None else [s for s in shifts if s["user_id"] in set(user_ids)]
+    if not picked:
+        raise ServiceError("Среди выбранных никто не выходит на эту дату", 422, "nobody")
     bonuses = {p["name"].casefold(): svc.parse_point_bonus(p["bonus"]) for p in svc.list_points(conn)}
     day_text = f"{day.strftime('%d.%m')} ({WEEKDAYS[day.weekday()]})"
     sender = escape(svc.full_name(actor))
     out = []
-    for s in shifts:
+    for s in picked:
         if mode == "all":
             colleagues = [x for x in shifts if x["id"] != s["id"]]
         else:
@@ -260,8 +264,8 @@ def render(conn, actor: dict, day: date, html: str, mode: str) -> list[dict]:
     return out
 
 
-def send(conn, actor: dict, day: date, html: str, mode: str, signature: str | None, key: str
-         ) -> tuple[dict, list[dict], dict[int, str], bool]:
+def send(conn, actor: dict, day: date, html: str, mode: str, signature: str | None, key: str,
+         user_ids: list[int] | None = None) -> tuple[dict, list[dict], dict[int, str], bool]:
     """«Отправить график»: one row in the broadcast registry (receipts, «доставлено N из M», «Отправленные»)
     and a personal text per person — the route hands them to the bot. A repeated request returns the row
     already made and sends nothing (`repeated`)."""
@@ -280,7 +284,7 @@ def send(conn, actor: dict, day: date, html: str, mode: str, signature: str | No
         clean, plain = svc.prepare_message(html)
         if not plain.strip():
             raise ServiceError("Напишите текст сообщения", 422, "empty")
-        messages = render(conn, actor, day, clean, mode)
+        messages = render(conn, actor, day, clean, mode, user_ids)
         recipients = [svc.get_user(conn, m["user_id"]) for m in messages]
         cur = conn.execute(
             """INSERT INTO broadcasts (author_id, audience, text, html, signed, recipients, created_at, people,
@@ -290,6 +294,7 @@ def send(conn, actor: dict, day: date, html: str, mode: str, signature: str | No
              int(signature is not None), len(messages), now_iso(),
              json.dumps([m["user_id"] for m in messages]), signature))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ASSIGN_NOTICE_SENT", key=key,
-                  new={"broadcast": cur.lastrowid, "date": day.isoformat(), "mode": mode, "people": len(messages)})
+                  new={"broadcast": cur.lastrowid, "date": day.isoformat(), "mode": mode, "people": len(messages),
+                       **({"picked": sorted(set(user_ids))} if user_ids is not None else {})})
     row = dict(conn.execute("SELECT * FROM broadcasts WHERE id = ?", (cur.lastrowid,)).fetchone())
     return row, recipients, {m["user_id"]: m["html"] for m in messages}, False

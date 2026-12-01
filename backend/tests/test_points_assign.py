@@ -4,6 +4,7 @@
 шаблоны двух видов; регресс: надбавка — бонус и расчёт выплат не меняет; смена «время уточняется» нигде не ломает."""
 
 import asyncio
+import json
 from datetime import timedelta
 
 import pytest
@@ -611,6 +612,36 @@ def test_the_notice_goes_over_http_by_button_only(conn, make_user):
     assert len(svc.list_broadcasts(conn)) == 1
     assert client.post("/api/admin/assign/notice", headers=headers(ivan["telegram_id"], "Иван", "Петров", "ivan"),
                        json={**body, "idempotency_key": key()}).status_code == 403  # a plain employee doesn't send
+
+
+def test_test_notice_goes_only_to_the_picked(conn, make_user):
+    """01.12: «Тестовая рассылка» — user_ids ограничивает получателей, текст остаётся настоящим (коллеги все)."""
+    w = world(conn, make_user)
+    owner, vera, ivan, petya, gosha = w["owner"], w["vera"], w["ivan"], w["petya"], w["gosha"]
+    day = tomorrow()
+    europa(conn, owner, days=(day.weekday(),))
+    shift(conn, ivan, day)
+    shift(conn, petya, day)
+    row, recipients, bodies, repeated = assign.send(conn, vera, day, TPL, "all", None, key(), [ivan["id"]])
+    assert not repeated and row["recipients"] == 1 and set(bodies) == {ivan["id"]}
+    assert json.loads(row["people"]) == [ivan["id"]]
+    assert "Петя" in bodies[ivan["id"]]  # коллеги в тексте — из всего реального распределения
+    # выбранный из чужой сети (не в пуле Веры) — никого
+    with pytest.raises(svc.ServiceError) as e:
+        assign.send(conn, vera, day, TPL, "all", None, key(), [gosha["id"]])
+    assert e.value.code == "nobody"
+    # владелец может выбрать кого угодно из своих
+    row2, _, bodies2, _ = assign.send(conn, owner, day, TPL, "all", None, key(), [gosha["id"], petya["id"]])
+    assert row2["recipients"] == 1 and set(bodies2) == {petya["id"]}  # у Гоши нет смены на дату
+    # HTTP: user_ids в теле
+    client = client_of(conn)
+    hers = headers(vera["telegram_id"], "Вера", "Петров", "vera")
+    r = client.post("/api/admin/assign/notice", headers=hers,
+                    json={"date": day.isoformat(), "html": TPL, "mode": "all", "signed": False,
+                          "idempotency_key": key(), "user_ids": [petya["id"]]})
+    assert r.status_code == 200, r.text
+    assert r.json()["broadcast"]["recipients"] == 1
+    assert json.loads(r.json()["broadcast"]["people"]) == [petya["id"]]
 
 
 def test_templates_are_split_by_kind(conn, make_user):

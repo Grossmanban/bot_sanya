@@ -217,7 +217,7 @@ async def week_reminders(conn, notifier: Notifier, today: date) -> int:
         for r in conn.execute(
             """SELECT u.* FROM users u
                WHERE u.status = 'approved' AND u.work_status = 'working' AND u.notify_reminders = 1
-                 AND u.hidden_at IS NULL
+                 AND u.hidden_at IS NULL AND u.schedule_exempt = 0
                  AND NOT EXISTS (SELECT 1 FROM shifts s WHERE s.user_id = u.id AND s.shift_date BETWEEN ? AND ?
                                  AND s.status NOT IN ('withdrawn','removed'))""",
             (nxt[0].isoformat(), nxt[-1].isoformat()),

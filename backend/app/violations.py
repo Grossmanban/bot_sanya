@@ -196,6 +196,7 @@ def scan(conn: sqlite3.Connection, common: int, today: date | None = None) -> li
     with transaction(conn):
         for u in conn.execute(
             """SELECT * FROM users WHERE status = 'approved' AND account_state = 'active' AND hidden_at IS NULL
+               AND schedule_exempt = 0
                AND (decided_at IS NULL OR substr(decided_at, 1, 10) < ?)""", (start.isoformat(),)).fetchall():
             u = dict(u)
             # 19.11: «без штрафов» — the norm check doesn't create violations for this person at all
@@ -229,7 +230,7 @@ def unmarked(conn: sqlite3.Connection, day: date) -> list[dict]:
     marked = svc.marked_on(conn, day)
     return [dict(u) for u in conn.execute(
         """SELECT * FROM users WHERE status = 'approved' AND account_state = 'active' AND work_status = 'working'
-           AND hidden_at IS NULL ORDER BY first_name, last_name""")
+           AND hidden_at IS NULL AND schedule_exempt = 0 ORDER BY first_name, last_name""")
         if u["id"] not in marked and perms.role_of(dict(u)) in (perms.EMPLOYEE, perms.TRAINER, perms.INSTRUCTOR)]
 
 
@@ -411,6 +412,8 @@ def fine_unmarked(conn: sqlite3.Connection, actor: dict, user_id: int, day: date
             raise ServiceError("Сотрудник не найден", 404, "not_found")
         if not perms.can(actor, "review", target):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
+        if target["schedule_exempt"]:
+            raise ServiceError("Сотрудник освобождён от графика — за неотмеченный день не штрафуют", 409, "exempt")
         v = unmarked_violation(conn, user_id, day)
         if v is None:
             # the same rule as the 22:00 check: only those who must mark the day and haven't

@@ -288,6 +288,21 @@ function MemberSheet({
     }
   }
 
+  /** 01.12: «Не требовать график» — the marking system leaves the person alone; the card stays open. */
+  async function setExempt(on: boolean) {
+    if (!user) return;
+    try {
+      const res = await run("exempt", (k) => api.admin.setScheduleExempt(user.id, on, k),
+        on ? "Освобождён от графика" : "График снова требуется");
+      if (res) {
+        if (on && res.cleared > 0) toast.success(`Прощено неотмеченных дней: ${res.cleared}`);
+        onUpdated(res.user);
+      }
+    } catch {
+      /* toast shown */
+    }
+  }
+
   /** 18.11: the superiors switch «Работаю» here; the card stays open and updates the person's row. */
   async function setWork(working: boolean) {
     if (!user) return;
@@ -399,6 +414,19 @@ function MemberSheet({
                   {busy === "work-status" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
                   <Switch checked={user.work_status === "working"} disabled={!!busy || user.account_state === "paused"}
                           onCheckedChange={(v) => setWork(v)} />
+                </label>
+              )}
+
+              {approved && !isSelf && state !== "blocked" && caps.includes("work_status") && (
+                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold">Не требовать график</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Не подсвечивается в «Дне», без напоминаний и штрафов за неотмеченные дни и норму выходов
+                    </span>
+                  </span>
+                  {busy === "exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                  <Switch checked={!!user.schedule_exempt} disabled={!!busy} onCheckedChange={(v) => setExempt(v)} />
                 </label>
               )}
 

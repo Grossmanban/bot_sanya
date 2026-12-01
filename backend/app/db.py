@@ -1711,3 +1711,13 @@ def _granular_grants(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_granular_grants)
+
+
+def _schedule_exempt(conn: sqlite3.Connection) -> None:
+    """Migration 55 — 01.12: the per-person «не требовать график» toggle in «Команда». The schedule-marking
+    system leaves this person alone: no unmarked highlighting in «День», no mark reminders, no unmarked or
+    weekly-norm violations. Shifts they actually book keep their usual reminders and no-show rules."""
+    _run_script(conn, "ALTER TABLE users ADD COLUMN schedule_exempt INTEGER NOT NULL DEFAULT 0;")
+
+
+MIGRATIONS.append(_schedule_exempt)

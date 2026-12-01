@@ -352,6 +352,45 @@ def set_work_status(conn, actor: dict, work_status: str, key: str, user_id: int 
     return get_user(conn, target["id"])
 
 
+def set_schedule_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> tuple[dict, int]:
+    """01.12: «Не требовать график» — the schedule-marking system leaves the person alone (no «День»
+    highlighting, no mark reminders, no unmarked/norm violations). Only a superior switches it (work_status
+    right), never the person themself. Turning it on waives their pending unmarked days; booked shifts keep
+    their usual rules. Returns (user, cleared)."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        target = get_user(conn, user_id)
+        if target is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        if _seen(conn, key):
+            return target, 0
+        if target["id"] == actor["id"]:
+            raise ServiceError("Освобождение от графика включает руководитель", 409, "self")
+        if target["status"] != "approved":
+            raise ServiceError("Сначала примите заявку", 409, "not_approved")
+        if not perms.can(actor, "work_status", target):
+            raise ServiceError("Освобождает от графика только тот, кто стоит над сотрудником", 403, "forbidden")
+        cleared = 0
+        if bool(target["schedule_exempt"]) != on:
+            conn.execute("UPDATE users SET schedule_exempt = ? WHERE id = ?", (int(on), user_id))
+            log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="SCHEDULE_EXEMPT_SET",
+                      key=key, old={"schedule_exempt": bool(target["schedule_exempt"])}, new={"schedule_exempt": on})
+            if on:
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT id FROM attendance_violations WHERE user_id = ? AND kind = 'unmarked' AND status = 'pending'",
+                    (user_id,))]
+                for v in rows:
+                    conn.execute(
+                        """UPDATE attendance_violations SET status = 'waived', resolution_admin_id = ?,
+                               resolution_comment = ?, resolved_at = ? WHERE id = ? AND status = 'pending'""",
+                        (actor["id"], "Не требует графика", now_iso(), v["id"]))
+                    log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="VIOLATION_WAIVED",
+                              key=new_key(), new={"violation": v["id"], "auto": True}, description="Не требует графика")
+                cleared = len(rows)
+    return get_user(conn, user_id), cleared
+
+
 def status_days(user: dict, today: date | None = None) -> int | None:
     """How many days the person has had their current work status (since work_status_at)."""
     since = user.get("work_status_at") or user.get("decided_at") or user.get("created_at")

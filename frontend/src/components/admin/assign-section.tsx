@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Coins, MapPin, Pencil, RefreshCw, Send } from "lucide-react";
+import { Check, Coins, MapPin, Pencil, RefreshCw, Send } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -272,7 +272,7 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
             )}
           </section>
 
-          <NoticeComposer day={day} going={going.length} signedByRole={me.role === "owner" || me.role === "admin"} />
+          <NoticeComposer key={day} day={day} people={going} signedByRole={me.role === "owner" || me.role === "admin"} />
         </>
       )}
 
@@ -306,15 +306,29 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
 }
 
 /** 19.11: «Отправить график» — a personal message per person through the usual broadcast machinery: the texts
- * of the «Распределение» kind, the visual editor, the variables; by the button only. */
-function NoticeComposer({ day, going, signedByRole }: { day: string; going: number; signedByRole: boolean }) {
+ * of the «Распределение» kind, the visual editor, the variables; by the button only.
+ * 01.12: «Тестовая рассылка» — pick people and send the same texts only to them. */
+function NoticeComposer({ day, people, signedByRole }: { day: string; people: Item[]; signedByRole: boolean }) {
+  const going = people.length;
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("all");
   const [signed, setSigned] = useState(true);
+  const [test, setTest] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
   const [confirm, setConfirm] = useState(false);
   const [length, setLength] = useState(0);
   const editor = useRef<RichEditorHandle>(null);
   const { busy, run } = useAction();
+  const count = test ? picked.size : going;
+
+  function toggle(id: number, on: boolean) {
+    setPicked((cur) => {
+      const next = new Set(cur);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
 
   async function send() {
     const out = editor.current?.getHtml() ?? { html: "", length: 0 };
@@ -323,11 +337,14 @@ function NoticeComposer({ day, going, signedByRole }: { day: string; going: numb
       return;
     }
     try {
-      const res = await run("notice", (k) => api.admin.assignNotice(day, out.html, mode, signed, k));
+      const res = await run("notice", (k) => api.admin.assignNotice(day, out.html, mode, signed, k,
+        test ? [...picked] : undefined));
       if (res) {
         toast.success(res.repeated
           ? "Этот график уже отправлен"
-          : `График отправлен: ${going} ${plural(going, "человек", "человека", "человек")}`);
+          : test
+            ? `Тест: отправлено ${count} ${plural(count, "человеку", "людям", "людям")}`
+            : `График отправлен: ${going} ${plural(going, "человек", "человека", "человек")}`);
       }
       setConfirm(false);
     } catch {
@@ -370,6 +387,44 @@ function NoticeComposer({ day, going, signedByRole }: { day: string; going: numb
           {mode === "all" ? "Каждому — кто на какую точку назначен в этот день." : "Каждому — его точка и коллеги на этой же точке."}
         </p>
       </div>
+      <label className="flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+        <span className="min-w-0 flex-1 text-sm">
+          Тестовая рассылка
+          <span className="block text-xs text-muted-foreground">Сообщение уйдёт только выбранным людям — для проверки.</span>
+        </span>
+        <Switch checked={test} onCheckedChange={(v) => { setTest(v); setPicked(new Set()); }} />
+      </label>
+      {test && (
+        <div className="row-in space-y-2">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Кому отправить ({picked.size} из {going})</span>
+            <span className="flex gap-3">
+              <button className="font-semibold text-primary" onClick={() => setPicked(new Set(people.map((p) => p.user_id)))}>
+                Выбрать всех
+              </button>
+              <button className="font-semibold" onClick={() => setPicked(new Set())}>Снять выбор</button>
+            </span>
+          </div>
+          <ul className="max-h-56 space-y-1 overflow-y-auto rounded-2xl bg-muted/40 p-2">
+            {people.map((p) => (
+              <li key={p.user_id}>
+                <label className="flex cursor-pointer items-center gap-3 rounded-xl px-2 py-2 hover:bg-muted/60">
+                  <input type="checkbox" className="peer sr-only" checked={picked.has(p.user_id)}
+                         onChange={(e) => toggle(p.user_id, e.target.checked)} />
+                  <span className={cn("grid size-5 shrink-0 place-items-center rounded-md border transition-colors",
+                    picked.has(p.user_id) ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40")}>
+                    {picked.has(p.user_id) && <Check className="size-3.5" />}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm">
+                    {p.name}
+                    <span className="text-muted-foreground"> — {p.location ?? "точка не назначена"}</span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <Templates editor={editor} kind="assign" variables={VARIABLES} autoPick />
       <RichEditor ref={editor} placeholder="Например: Привет, {имя}! Завтра работаем на точке {точка}." onChange={setLength} />
       <p className={cn("-mt-2 text-right text-xs tabular", length > LIMIT ? "text-cancel" : "text-muted-foreground")}>
@@ -386,18 +441,19 @@ function NoticeComposer({ day, going, signedByRole }: { day: string; going: numb
       )}
       <div className="flex gap-2">
         <Button variant="ghost" className="h-12 flex-1 rounded-2xl" onClick={() => setOpen(false)}>Назад</Button>
-        <Button className="press h-12 flex-[2] rounded-2xl text-[15px] font-semibold" disabled={!!busy || !going}
+        <Button className="press h-12 flex-[2] rounded-2xl text-[15px] font-semibold" disabled={!!busy || !count}
                 onClick={() => setConfirm(true)}>
-          <Send /> Отправить {going} {plural(going, "человеку", "людям", "людям")}
+          <Send /> Отправить {count} {plural(count, "человеку", "людям", "людям")}
         </Button>
       </div>
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
         <AlertDialogContent className="rounded-3xl">
           <AlertDialogHeader>
-            <AlertDialogTitle className="font-display">Отправить график?</AlertDialogTitle>
+            <AlertDialogTitle className="font-display">{test ? "Тестовая рассылка" : "Отправить график?"}</AlertDialogTitle>
             <AlertDialogDescription>
-              Сообщение уйдёт в бот: {going} {plural(going, "человек", "человека", "человек")} — каждому с его точкой
-              на {dayMonth(day)}.
+              {test
+                ? `Тест: сообщение уйдёт только ${count} выбранным ${plural(count, "человеку", "людям", "людям")} — каждому с его точкой на ${dayMonth(day)}.`
+                : `Сообщение уйдёт в бот: ${going} ${plural(going, "человек", "человека", "человек")} — каждому с его точкой на ${dayMonth(day)}.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -47,6 +47,8 @@ export interface User {
   lazy_exempt?: boolean;
   /** 19.11: «без штрафов» — the automatic fines don't apply to this person (manual ones still do) */
   fines_exempt?: boolean;
+  /** 01.12: «не требовать график» — the marking system leaves this person alone (no «День», reminders, fines) */
+  schedule_exempt?: boolean;
   /** owners only («Команда», 18.11): the accumulated «налог на лень» pool, pieces */
   lazy_pool?: number;
   /** owners only: a trainer's or an instructor's own rate per piece of their people (null — the ladder / common) */
@@ -1717,6 +1719,8 @@ export const api = {
     // 18.11: «Работаю» switches only whoever stands above the person (the employee themself can't)
     setUserWorkStatus: (userId: number, work_status: User["work_status"], key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/work-status`, { work_status, idempotency_key: key }),
+    setScheduleExempt: (userId: number, on: boolean, key: string) =>
+      post<{ user: User; cleared: number }>(`/api/admin/team/${userId}/schedule-exempt`, { on, idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
       post<GroupsBoard>("/api/admin/groups/mode", { user_id, mode, idempotency_key: key }),
     notNewbie: (user_id: number, value: boolean, key: string) =>
@@ -1946,9 +1950,9 @@ export const api = {
     assignPoint: (userId: number, day: string, location: string | null, key: string) =>
       post<{ shift_id: number | null; location: string | null; changed: boolean }>("/api/admin/assign",
         { user_id: userId, date: day, location, idempotency_key: key }),
-    assignNotice: (day: string, html: string, mode: "all" | "point", signed: boolean, key: string) =>
+    assignNotice: (day: string, html: string, mode: "all" | "point", signed: boolean, key: string, userIds?: number[]) =>
       post<{ broadcast: Broadcast; repeated: boolean }>("/api/admin/assign/notice",
-        { date: day, html, mode, signed, idempotency_key: key }),
+        { date: day, html, mode, signed, idempotency_key: key, ...(userIds ? { user_ids: userIds } : {}) }),
     team: () => request<{ items: User[]; bot_username: string | null }>("/api/admin/team"),
     setRole: (userId: number, role: Exclude<Role, "owner">, key: string) =>
       post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/role`, { role, idempotency_key: key }),

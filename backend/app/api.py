@@ -593,6 +593,8 @@ class AssignNoticeBody(BaseModel):
     mode: str = "all"
     signed: bool = True
     idempotency_key: str
+    # 01.12: «тестовая рассылка» — send the notice only to these people
+    user_ids: list[int] | None = None
 
 
 class PointPatch(BaseModel):
@@ -784,6 +786,7 @@ def public_user(user: dict) -> dict:
         "state_reason": user["state_reason"],
         # 01.12: a hidden member (blocked or not) — «Команда» tucks the card under «Скрытые»
         "hidden": bool(user.get("hidden_at")),
+        "schedule_exempt": bool(user.get("schedule_exempt")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
         "is_owner": svc.is_owner(user),
@@ -1609,6 +1612,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         """18.11: «Работаю» switches only whoever stands above the person — the instructor, the trainer, the admin."""
         user = svc.set_work_status(conn, admin, body.work_status, body.idempotency_key, user_id)
         return {"user": public_user(user)}
+
+    @api.post("/admin/team/{user_id}/schedule-exempt")
+    async def admin_set_schedule_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
+        """01.12: «Не требовать график» — the marking system leaves the person alone; pending unmarked days waived."""
+        user, cleared = svc.set_schedule_exempt(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user), "cleared": cleared}
 
     @api.post("/admin/team/{user_id}/hide")
     async def admin_user_hide(user_id: int, body: PriorityBody, admin: dict = Depends(staff("block"))):
@@ -2933,7 +2942,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Бот не запущен: отправка недоступна", 503, "no_bot")
         row, recipients, bodies, repeated = assign.send(conn, admin, svc.parse_date(body.date), body.html, body.mode,
                                                          notify.broadcast_signature(admin, body.signed),
-                                                         body.idempotency_key)
+                                                         body.idempotency_key, body.user_ids)
         if not repeated:
             notifier.spawn(notifier.assign_broadcast(row["id"], recipients, bodies, row["signature"]))
         return {"broadcast": row, "repeated": repeated}

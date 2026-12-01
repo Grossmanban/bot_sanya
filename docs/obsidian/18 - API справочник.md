@@ -57,6 +57,7 @@
 (`work-status`, 18.11: `{work_status}` — переключают только начальники: инструктор своим, тренер своей сети, админ/владелец любому; 403 у чужих;
 `rates` (19.11): тело с `fines_exempt` — при `true` висящие нарушения и неявки человека прощаются, ответ несёт `cleared {violations, no_shows}`) ·
 `POST /api/admin/team/{uid}/hide` `{on}` (право `block`): «Скрыт из команды» для любого принятого (01.12; иначе 409 `not_approved`), не себе (409 `self`), владельца скрывает только владелец (403 `owner_only`); `users.hidden_at`, событие `MEMBER_HIDDEN`; разблокировка скрытие не снимает; скрытые исключены из рассылок, напоминаний, мастера выплат (в т.ч. `show_blocked`), пикеров и счётчиков ·
+`POST /api/admin/team/{uid}/schedule-exempt` `{on, idempotency_key}` (01.12, право `work_status`, сфера `manages`): «Не требовать график» — `users.schedule_exempt` (миграция 55), событие `SCHEDULE_EXEMPT_SET`; не себе (409 `self`), цель approved (409 `not_approved`); при включении прощаются висящие нарушения `unmarked`; ответ `{user, cleared}`; человек исчезает из «Дня»/счётчиков/напоминаний, автопроверки и ручной штраф за день его не касаются (409 `exempt`) ·
 `POST /api/admin/team/{uid}/delete` `{idempotency_key}` (01.12, право `delete_accounts` — owner, выдаваемое, опасное): полное удаление аккаунта со всеми данными (смены, отчёты, деньги, анкеты, ссылки, гранты, журнал человека), чужие ссылки на него обнуляются; нельзя владельца (409 `owner`) и себя (409 `self`); перед удалением — исключение из групп Telegram; в журнале `ACCOUNT_DELETED` под актором; ответ `{deleted, changed}`; после удаления живая ссылка регистрирует человека с нуля ·
 `POST /api/admin/team/{uid}/grants` — личные разрешения (30.11): тело `{grants: {capability: bool}, idempotency_key}` —
 частичная карта, выдаётся любая capability кроме `roles`/`grants` (422 `bad_capability`), цель — approved, не владелец
@@ -81,7 +82,8 @@ active?, bonus?}`, `bonus: {tiers: [{from, amount}], days}` — до 5 ступ�
 end_time, volume, location, trainee, assignable}]`), и точки (`points` с `bonus_today` — надбавка, действующая в этот день
 недели, — и загрузкой `taken`); `POST /api/admin/assign {user_id, date, location}` — «Назначить» (`location: null` — снять
 точку), ответ `{shift_id, location, changed}`; отказы 403 `forbidden` (не своего человека), 409 `past_date`/`day_off`/
-`cancelled`/`point_full`, 422 `unknown_point`; `POST /api/admin/assign/notice {date, html, mode: all|point, signed}` —
+`cancelled`/`point_full`, 422 `unknown_point`; `POST /api/admin/assign/notice {date, html, mode: all|point, signed, user_ids?}` —
+(01.12: `user_ids` — «тестовая рассылка», отправить только выбранным; тексты те же, что в боевой отправке) —
 «Отправить график», ответ `{broadcast, repeated}` ([[16 - Рассылки]]).
 
 ## Админ: деньги
@@ -183,3 +185,5 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 - 2026-12-01 — `POST /api/admin/team/{uid}/delete` (право `delete_accounts`): полное удаление аккаунта;
   `hide` работает для любого принятого (включая владельца владельцем), разблокировка скрытие не снимает;
   скрытые исключены из рассылок, напоминаний, мастера выплат и пикеров.
+- 2026-12-01 — `POST /api/admin/team/{uid}/schedule-exempt` («Не требовать график», миграция 55, `schedule_exempt`
+  в карточках); `user_ids` в `POST /api/admin/assign/notice` — тестовая рассылка выбранным людям.
