@@ -94,11 +94,21 @@ CAN = {
     "alice": {OWNER, ADMIN},        # ТЗ 27.10 §32, §38: QR codes, search queries, moderation, statistics
     "grants": {OWNER, ADMIN},       # 18.11: the personal toggles in «Команда» (broadcasts to everyone, onboarding)
     "delete_accounts": {OWNER},     # 01.12: full account deletion with all data — irreversible
+    # 01.12 LADDER (docs/tz-ladder.md): career statuses, LP, achievements
+    "ladder": {OWNER, ADMIN},       # overview, recommendations, status decisions, exceptions, full history
+    "lp": {OWNER, ADMIN, TRAINER},  # LP operations and history within manages (a trainer — their network)
+    "achievements": {OWNER},        # the achievements catalog and reward templates — owner only
+    "achievement_confirm": {OWNER, ADMIN, TRAINER},  # confirm an achievement claim (a trainer — manages)
 }
 
 # 30.11: personal grants live in user_grants (a list of capabilities in user["grants"]). Everything except
 # roles/grants can be granted from «Команда» — those two would let the holder promote themselves.
-GRANTABLE = frozenset(CAN) - {"roles", "grants"}
+# lp_manage (LADDER) is grantable but lives outside CAN: it opens LP operations on anyone, never history/profiles.
+# The LADDER management rights (ladder/lp/achievements/achievement_confirm) stay role-bound — not grantable.
+GRANTABLE = (frozenset(CAN) | {"lp_manage"}) - {"roles", "grants", "ladder", "lp", "achievements", "achievement_confirm"}
+
+# these grants only the owner may give or take (LADDER «Управление LP», docs/tz-ladder.md §8.4)
+OWNER_ONLY_GRANTS = {"lp_manage"}
 
 # a granted capability may open related ones: «Рассылка всем» also opens the «Рассылка» section itself
 GRANT_IMPLIES = {"broadcast_all": ("broadcast_network",)}
@@ -112,6 +122,7 @@ GRANT_CATALOG = {
     "approve_fines": ("Согласование штрафов", "Утверждать или отклонять предложенные штрафы", "Финансы"),
     "forgive_fines": ("Прощение штрафов", "Прощать штрафы любому сотруднику", "Финансы"),
     "bonus": ("Бонусы", "Начислять бонусы любому сотруднику", "Финансы"),
+    "lp_manage": ("Управление LP", "Начислять и списывать LP любому сотруднику; чужие профили и история LP не открываются, аннулирование — только своих операций", "Финансы"),
     "schedule": ("График смен", "Править и удалять смены любого сотрудника", "Смены и график"),
     "raspred": ("Распред", "Списки смен для рабочего чата по всей команде", "Смены и график"),
     "assign_points": ("Распределение по точкам", "Ставить любого сотрудника на любую точку, вне сети", "Смены и график"),

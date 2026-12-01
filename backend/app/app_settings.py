@@ -97,6 +97,11 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "team_daily_limit": ("500", "team_limit"),
     "team_limit_days": ("null", "json"),
     "team_limits_show_remaining": ("1", "bool"),
+    # 01.12 LADDER (docs/tz-ladder.md): the career system, two independent leaderboard protections, group tags
+    "ladder_enabled": ("0", "bool"),
+    "ladder_hide_names": ("0", "bool"),
+    "ladder_block_profiles": ("0", "bool"),
+    "ladder_group_tags": ("0", "bool"),
 }
 
 

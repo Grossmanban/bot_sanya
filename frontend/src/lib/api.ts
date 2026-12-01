@@ -784,6 +784,8 @@ export type ReportCounts = {
   training_requests?: number;
   urgent?: number;
   limit_requests?: number;
+  ladder_promotions?: number;
+  ladder_demotions?: number;
   profile_changes?: number;
   payment_changes?: number;
   unmarked?: number;

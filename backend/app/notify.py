@@ -1,6 +1,7 @@
 """Telegram notifications. Messages are built from the DB at send time, so totals are current."""
 
 import asyncio
+import json
 import logging
 import re
 import sqlite3
@@ -225,6 +226,14 @@ def limit_keyboard(request_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="✅ Разрешить выход", callback_data=f"lim:ok:{request_id}"),
         InlineKeyboardButton(text="⛔ Отклонить", callback_data=f"lim:no:{request_id}"),
+    ]])
+
+
+def ladder_keyboard(rec_id: int) -> InlineKeyboardMarkup:
+    """01.12 LADDER: owners/admins confirm a status recommendation right in the bot."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"ladder:ok:{rec_id}"),
+        InlineKeyboardButton(text="⛔ Отклонить", callback_data=f"ladder:no:{rec_id}"),
     ]])
 
 
@@ -1605,6 +1614,84 @@ class Notifier:
                 text += f"\nПричина: {escape(request['decision_reason'])}"
             markup = None
         await self.send(user["telegram_id"], text, markup)
+
+    # ---------------------------------------------------------------- 01.12 LADDER
+
+    async def ladder_recommendation_new(self, rec: dict) -> None:
+        from . import ladder
+
+        user = svc.get_user(self.conn, rec["user_id"])
+        weeks = json.loads(rec["weeks"])
+        lines = []
+        for w in weeks:
+            ws = date.fromisoformat(w["week_start"])
+            pct = f"{w['pct']:.0f}%" if w.get("pct") is not None else "—"
+            lines.append(f"• {ddmm(ws)}–{ddmm(ws + timedelta(days=6))}: {w['done']} шт., отклонения {pct}")
+        verb = "Повышение" if rec["kind"] == "promote" else "Понижение"
+        text = (
+            f"🪜 <b>LADDER: {verb.lower()} на подтверждение</b>\n"
+            f"{who(user)}\n"
+            f"{user['ladder_status']} → <b>{rec['target_status']}</b>\n"
+            f"Баланс LP: {user['lp_total']}\n"
+            + "\n".join(lines)
+            + "\nПроверьте результаты, качество и LP и примите решение."
+        )
+        await self.to_admins(text, ladder_keyboard(rec["id"]))
+
+    async def ladder_status_changed(self, user: dict, history: dict) -> None:
+        from . import ladder
+
+        old, new = history["old_status"], history["new_status"]
+        if ladder.rank(new) > ladder.rank(old):
+            text = (f"🎉 <b>Повышение! Ваш новый статус — {new}.</b>\n"
+                    f"{old} → {new}. Защищённые LP: {ladder.PROTECTED[new]}, баланс сохранён.")
+            if history.get("reason"):
+                text += f"\nОснование: {escape(history['reason'])}"
+        else:
+            text = f"🔻 <b>Статус изменён: {old} → {new}.</b>"
+            if history.get("reason"):
+                text += f"\nПричина: {escape(history['reason'])}"
+            basis = json.loads(history["basis"]) if history.get("basis") else None
+            if basis and basis.get("weeks"):
+                text += "\nПроверяемый период:"
+                for w in basis["weeks"]:
+                    ws = date.fromisoformat(w["week_start"])
+                    pct = f"{w['pct']:.0f}%" if w.get("pct") is not None else "—"
+                    text += f"\n• {ddmm(ws)}–{ddmm(ws + timedelta(days=6))}: {w['done']} шт., отклонения {pct}"
+                unmet = []
+                if any((w.get("pct") or 0) > ladder.QUALITY_MAX for w in basis["weeks"]):
+                    unmet.append("качество выше 30%")
+                if any(w["done"] < ladder.MIN_ACTIVITY[old] for w in basis["weeks"]):
+                    unmet.append(f"объём ниже минимальной активности {old} ({ladder.MIN_ACTIVITY[old]})")
+                if basis.get("lp", 0) < ladder.MIN_TOTAL[old]:
+                    unmet.append(f"баланс LP ниже {ladder.MIN_TOTAL[old]}")
+                if unmet:
+                    text += "\nНе выполнено: " + "; ".join(unmet) + "."
+        await self.send(user["telegram_id"], text)
+
+    async def lp_operation(self, tx: dict, actor: dict) -> None:
+        user = svc.get_user(self.conn, tx["user_id"])
+        sign = "+" if tx["delta"] > 0 else "−"
+        verb = "начислено" if tx["delta"] > 0 else "списано"
+        text = (
+            f"🪙 <b>LP {verb}: {sign}{abs(tx['delta'])}</b>\n"
+            f"Категория: {escape(tx['category'])}\n"
+            f"Причина: {escape(tx['reason'] or '')}\n"
+            f"Автор: {escape(svc.full_name(actor))}\n"
+            f"Баланс: {tx['balance_after']} LP"
+        )
+        await self.send(user["telegram_id"], text)
+
+    async def lp_annulled(self, tx: dict, actor: dict) -> None:
+        user = svc.get_user(self.conn, tx["user_id"])
+        text = (
+            f"↩️ <b>LP-операция аннулирована</b>\n"
+            f"{escape(tx['category'])}: {'+' if tx['delta'] > 0 else '−'}{abs(tx['delta'])} LP отменена.\n"
+            f"Автор решения: {escape(svc.full_name(actor))}"
+        )
+        if tx.get("annul_reason"):
+            text += f"\nПричина: {escape(tx['annul_reason'])}"
+        await self.send(user["telegram_id"], text)
 
     async def penalty_assigned(self, shift: dict, actor_name: str | None = None) -> None:
         user = svc.get_user(self.conn, shift["user_id"])

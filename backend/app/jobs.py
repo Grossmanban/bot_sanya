@@ -74,6 +74,9 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     common = cfg["weekly_attendance_quota"] if cfg["attendance_check_enabled"] else 0
     await daily("attendance_check", common > 0 or violations.has_personal_norms(conn),
                 cfg["attendance_check_time"], lambda: attendance_check(conn, notifier, today, common), weekday=0)
+    # 01.12 LADDER: Monday — evaluate the past week, form promotion/demotion recommendations, snapshot ranks
+    await daily("ladder_weekly", cfg["ladder_enabled"], "09:00",
+                lambda: ladder_weekly(conn, notifier, today), weekday=0)
     await daily("daily_mark_reminder", cfg["daily_mark_enabled"], cfg["daily_mark_reminder_time"],
                 lambda: notifier.mark_reminders(violations.unmarked(conn, today + timedelta(days=1)), today + timedelta(days=1),
                                                 cfg["daily_mark_deadline"]))
@@ -382,6 +385,16 @@ async def attendance_check(conn, notifier: Notifier, today: date, common: int) -
     created = violations.scan(conn, common, today)
     if created:
         await notifier.violations_found(created)
+    return len(created)
+
+
+async def ladder_weekly(conn, notifier: Notifier, today: date) -> int:
+    from . import ladder
+
+    created = ladder.weekly_job(conn, today)
+    ladder.snapshot_ranks(conn, week_dates(0, today)[0])
+    for rec in created:
+        await notifier.ladder_recommendation_new(rec)
     return len(created)
 
 

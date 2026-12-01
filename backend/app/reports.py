@@ -348,6 +348,9 @@ def review(conn: sqlite3.Connection, actor: dict, shift_id: int, action: str, ke
                   shift_id=shift_id, old={"report_state": shift["report_state"]},
                   new={"report_state": state, "penalty": amount, "units": units if action == "fine" else None},
                   description=comment)
+        from . import ladder
+
+        ladder.touch_shift_week(conn, shift)  # LADDER: late moderation recomputes the week
     return ReportResult(svc.get_shift(conn, shift_id), get_report(conn, report["id"]), True, event)
 
 
@@ -383,6 +386,9 @@ def resolve_no_show(conn: sqlite3.Connection, actor: dict, shift_id: int, action
         log_event(conn, user_id=shift["user_id"], actor_id=actor["telegram_id"], event_type=event, key=key,
                   shift_id=shift_id, new={"penalty": amount, "units": units if action == "fine" else None},
                   description=comment)
+        from . import ladder
+
+        ladder.touch_shift_week(conn, shift)
     return ReportResult(svc.get_shift(conn, shift_id), None, True, event)
 
 
@@ -427,6 +433,9 @@ def manual_result(conn: sqlite3.Connection, actor: dict, shift_id: int, value: i
         log_event(conn, user_id=shift["user_id"], actor_id=actor["telegram_id"], event_type="REPORT_MANUAL", key=key,
                   shift_id=shift_id, old={"fact_volume": shift["fact_volume"], "report_state": shift["report_state"]},
                   new={"fact_volume": value, "report_id": cur.lastrowid}, description=comment)
+        from . import ladder
+
+        ladder.touch_shift_week(conn, shift)
     return ReportResult(svc.get_shift(conn, shift_id), get_report(conn, cur.lastrowid), True, "REPORT_MANUAL")
 
 

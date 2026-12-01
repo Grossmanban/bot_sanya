@@ -344,6 +344,36 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         await call.answer(verdict_text)
         await notifier.limit_request_decided(row, actor)
 
+    # ------------------------------------------------------------ LADDER status recommendations (01.12)
+
+    @router.callback_query(F.data.startswith("ladder:"))
+    async def ladder_decide(call: CallbackQuery):
+        from . import ladder
+
+        _, verdict, rec_id = call.data.split(":")
+        actor = allowed(call.from_user.id, "ladder")
+        if actor is None:
+            return await deny(call)
+        approve = verdict == "ok"
+        try:
+            rec, history, changed = ladder.decide_recommendation(conn, actor, int(rec_id), approve, None, None,
+                                                                 svc.new_key())
+        except svc.ServiceError as exc:
+            await call.answer(exc.message, show_alert=True)
+            return
+        if not changed:
+            await call.answer("Уже решено", show_alert=True)
+            return
+        verdict_text = "✅ Подтверждено" if approve else "⛔ Отклонено"
+        await call.message.edit_text(
+            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
+            parse_mode="HTML",
+        )
+        await call.answer(verdict_text)
+        if approve and history:
+            user = svc.get_user(conn, rec["user_id"])
+            await notifier.ladder_status_changed(user, history)
+
     # ------------------------------------------------------------ penalties
 
     async def apply_penalty(admin_tg: int, admin_name: str, shift_id: int, amount: int) -> tuple[bool, str]:

@@ -148,8 +148,29 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 > [!note] Новые эндпоинты — дописать в эту таблицу (регламент [[00 - Регламент документации]]).
 
+## LADDER (01.12, этап 1 — [[24 - LADDER (статусы, LP, достижения)]])
+
+Сотрудник: `GET /api/ladder/me` (статус, lp {total, protected, bonus}, требования следующего статуса, неделя,
+предупреждения, исключения месяца, pending-рекомендации) · `GET /api/ladder/me/history?period=week|month|all`
+(статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей).
+Админ: `GET /api/admin/ladder` (право `ladder`; обзор людей) · `GET /api/admin/ladder/recommendations?status=` ·
+`POST /api/admin/ladder/recommendations/{id}/decide` `{approve, target_status?, reason?, idempotency_key}`
+(повышение — на предложенный статус, 409 `lp_insufficient`; понижение — целевой ниже текущего) ·
+`POST /api/admin/ladder/{uid}/exception` `{week_start, kind: excused|no_tasks, reason, key}` (409 `quota_exceeded`) ·
+`POST /api/admin/ladder/{uid}/status` `{status, reason?, key}` и `POST /api/admin/ladder/{uid}/lp` `{total, reason?, key}`
+(**owner**, ручной режим; 422 `protected_floor`) · `POST /api/admin/ladder/{uid}/lp-op`
+`{kind: award|deduct, template_id?, category?, amount, reason, comment?, recommended?, key}` (право `lp`/грант `lp_manage`;
+422 `bad_amount`/`nothing_to_deduct`) · `POST /api/admin/lp/{tx}/annul` `{reason?, key}` ·
+`GET /api/admin/lp?user_id=&period=&kind=` (видимость по `lp`, `lp_manage` — только своя) ·
+`GET /api/admin/lp-recommendations?user_id=&week=` (подсказка) · `GET/POST/PATCH/DELETE /api/admin/lp-templates(/{id})`
+(**owner**) · `POST /api/admin/ladder/{uid}/hide-history/{hid}` `{on, key}`.
+`GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`. Счётчики `pending`: `ladder_promotions`,
+`ladder_demotions`. Лидерборд и достижения — этапы 3–4.
+
 ## История изменений
 
+- 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,
+  `ladder_status`/`lp_total` в user — [[24 - LADDER (статусы, LP, достижения)]].
 - 2026-11-17 — страница создана по всем маршрутам коммита `78c73da`.
 - 2026-11-18 — добавлен `POST /api/admin/team/{uid}/grants` (личные разрешения), поле `grants` в user.
 - 2026-11-30 — гранты гранулярные: тело `{grants: {capability: bool}}`, ответ-список, `GET /admin/grants-catalog`;

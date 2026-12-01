@@ -58,7 +58,7 @@ def test_catalog_lists_everything_except_roles_and_grants(conn, make_user):
     assert r.status_code == 200, r.text
     body = r.json()
     assert {i["capability"] for i in body["items"]} == set(perms.GRANTABLE)
-    assert len(body["items"]) == len(perms.CAN) - 2
+    assert len(body["items"]) == len(perms.GRANTABLE)
     assert body["groups"] == list(perms.GRANT_GROUPS)
     assert {i["capability"] for i in body["items"] if i["danger"]} == {"money", "block", "global_actual", "delete_accounts"}
     assert all(i["title"] and i["hint"] and i["group"] in body["groups"] for i in body["items"])
@@ -66,7 +66,9 @@ def test_catalog_lists_everything_except_roles_and_grants(conn, make_user):
     assert client.get("/api/admin/grants-catalog", headers=th).status_code == 403
 
 
-@pytest.mark.parametrize("capability", sorted(perms.GRANTABLE))
+# lp_manage — особый грант LADDER: операций любому, но не capability из CAN и не открывает историю/профили
+# (его семантика проверяется в test_ladder_permissions.py), поэтому здесь он исключён из общего смока.
+@pytest.mark.parametrize("capability", sorted(perms.GRANTABLE - {"lp_manage"}))
 def test_every_grantable_capability_opens_the_panel_and_the_picker(conn, make_user, capability):
     owner, trainer, mine, theirs, plain, north, south = setup_world(conn, make_user)
     client = client_of(conn)

@@ -522,6 +522,8 @@ def set_grants(conn, actor: dict, user_id: int, changes: dict[str, bool], key: s
         actor = _fresh_actor(conn, actor)
         if not perms.can(actor, "grants"):
             raise ServiceError("Разрешения меняет владелец и администраторы", 403, "forbidden")
+        if any(c in perms.OWNER_ONLY_GRANTS for c in changes) and not is_owner(actor):
+            raise ServiceError("Это право выдаёт только владелец", 403, "owner_only")
         user = get_user(conn, user_id)
         if user is None or user["status"] != "approved":
             raise ServiceError("Сотрудник не найден", 404, "not_found")

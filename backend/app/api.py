@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import assign, limits, recruiting
+from . import assign, ladder, limits, lp, recruiting
 from . import alice, manuals, notify, ocr, pending, products, profiles, reports, templates, training, violations
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -61,6 +61,64 @@ class LimitRequestBody(BaseModel):
 class LimitDecideBody(BaseModel):
     approve: bool
     reason: str | None = None
+    idempotency_key: str
+
+
+class LadderDecideBody(BaseModel):
+    approve: bool
+    target_status: str | None = None
+    reason: str | None = None
+    idempotency_key: str
+
+
+class LadderExceptionBody(BaseModel):
+    week_start: str
+    kind: str = "excused"
+    reason: str
+    idempotency_key: str
+
+
+class LadderManualStatusBody(BaseModel):
+    status: str
+    reason: str | None = None
+    idempotency_key: str
+
+
+class LadderManualLpBody(BaseModel):
+    total: int
+    reason: str | None = None
+    idempotency_key: str
+
+
+class LpOpBody(BaseModel):
+    kind: str
+    template_id: int | None = None
+    category: str | None = None
+    amount: int
+    reason: str
+    comment: str | None = None
+    recommended: int | None = None
+    idempotency_key: str
+
+
+class LpAnnulBody(BaseModel):
+    reason: str | None = None
+    idempotency_key: str
+
+
+class LpTemplateBody(BaseModel):
+    kind: str | None = None
+    title: str | None = None
+    min: int | None = None
+    max: int | None = None
+    free_form: bool | None = None
+    recommended: bool | None = None
+    enabled: bool | None = None
+    idempotency_key: str
+
+
+class LadderHideBody(BaseModel):
+    on: bool
     idempotency_key: str
 
 
@@ -813,6 +871,9 @@ def public_user(user: dict) -> dict:
         "grants": svc.grants_of(user),
         # 19.11: «без штрафов» — the automatic fines don't apply to this person
         "fines_exempt": bool(user.get("fines_exempt")),
+        # 01.12 LADDER: the career status and the LP balance (the protected/bonus split is computed client-side)
+        "ladder_status": user.get("ladder_status", "BROKE"),
+        "lp_total": user.get("lp_total", 0),
     }
 
 
@@ -958,6 +1019,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             "products": products.of_user(conn, user["id"]),
             # 18.11: «Алиса»/«Яндекс Плюс» are switched off — the app hides every product section when this is false
             "products_enabled": products.PRODUCTS_ENABLED,
+            "ladder_enabled": ladder.enabled(conn),
             # ТЗ «Яндекс Плюс» §11: the products this person may tie goals and events to (the server checks it again)
             "manageable_products": products.manageable(conn, user),
             # ТЗ 28.10 §3, §8: «Обучение» — the trainer of a candidate or a grant by an admin
@@ -1570,6 +1632,99 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if changed:
             notifier.spawn(notifier.limit_request_decided(row, admin))
         return {"request": limits.public_request(row), "changed": changed}
+
+    # ---------------------------------------------------------------- 01.12 LADDER (docs/tz-ladder.md)
+
+    @api.get("/ladder/me")
+    async def ladder_me(user: dict = Depends(current_user)):
+        return ladder.me_view(conn, user)
+
+    @api.get("/ladder/me/history")
+    async def ladder_my_history(period: str = "all", user: dict = Depends(current_user)):
+        return lp.journal(conn, user, user["id"], period)
+
+    @api.get("/ladder/me/status-history")
+    async def ladder_my_status_history(user: dict = Depends(current_user)):
+        return {"items": ladder.status_history(conn, user["id"], staff_view=False)}
+
+    @api.get("/admin/ladder")
+    async def admin_ladder(admin: dict = Depends(staff("ladder"))):
+        return {"items": [{**it, "user": public_user(it["user"])} for it in ladder.overview(conn, admin)]}
+
+    @api.get("/admin/ladder/recommendations")
+    async def admin_ladder_recs(status: str | None = None, admin: dict = Depends(staff("ladder"))):
+        return {"items": ladder.list_recommendations(conn, status)}
+
+    @api.post("/admin/ladder/recommendations/{rec_id}/decide")
+    async def admin_ladder_decide(rec_id: int, body: LadderDecideBody, admin: dict = Depends(staff("ladder"))):
+        rec, history, changed = ladder.decide_recommendation(conn, admin, rec_id, body.approve, body.target_status,
+                                                             body.reason, body.idempotency_key)
+        if changed and body.approve and history:
+            notifier.spawn(notifier.ladder_status_changed(svc.get_user(conn, rec["user_id"]), history))
+        return {"recommendation": ladder.public_rec(rec, conn) if rec else None, "changed": changed}
+
+    @api.post("/admin/ladder/{uid}/exception")
+    async def admin_ladder_exception(uid: int, body: LadderExceptionBody, admin: dict = Depends(staff("ladder"))):
+        row, changed = ladder.grant_exception(conn, admin, uid, svc.parse_date(body.week_start), body.kind,
+                                              body.reason, body.idempotency_key)
+        return {"exception": row, "changed": changed}
+
+    @api.post("/admin/ladder/{uid}/status")
+    async def admin_ladder_manual_status(uid: int, body: LadderManualStatusBody, admin: dict = Depends(staff("ladder"))):
+        user, changed = ladder.manual_status(conn, admin, uid, body.status, body.reason, body.idempotency_key)
+        return {"user": public_user(user), "changed": changed}
+
+    @api.post("/admin/ladder/{uid}/lp")
+    async def admin_ladder_manual_lp(uid: int, body: LadderManualLpBody, admin: dict = Depends(staff("ladder"))):
+        user, changed = ladder.manual_lp(conn, admin, uid, body.total, body.reason, body.idempotency_key)
+        return {"user": public_user(user), "lp": ladder.balance(user), "changed": changed}
+
+    @api.post("/admin/ladder/{uid}/lp-op")
+    async def admin_lp_op(uid: int, body: LpOpBody, admin: dict = Depends(current_user)):
+        tx, changed = lp.op(conn, admin, uid, body.kind, body.template_id, body.category, body.amount, body.reason,
+                            body.comment, body.idempotency_key, recommended=body.recommended)
+        if changed:
+            notifier.spawn(notifier.lp_operation(tx, admin))
+        return {"tx": lp.public_tx(tx) if tx else None, "changed": changed}
+
+    @api.post("/admin/lp/{tx_id}/annul")
+    async def admin_lp_annul(tx_id: int, body: LpAnnulBody, admin: dict = Depends(current_user)):
+        tx, changed = lp.annul(conn, admin, tx_id, body.reason, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.lp_annulled(tx, admin))
+        return {"tx": lp.public_tx(tx) if tx else None, "changed": changed}
+
+    @api.get("/admin/lp")
+    async def admin_lp_journal(user_id: int | None = None, period: str = "all", kind: str | None = None,
+                               admin: dict = Depends(current_user)):
+        return lp.journal(conn, admin, user_id, period, kind)
+
+    @api.get("/admin/lp-recommendations")
+    async def admin_lp_recs(user_id: int, week: str | None = None, admin: dict = Depends(staff("lp"))):
+        return lp.recommendations(conn, user_id, svc.parse_date(week) if week else None)
+
+    @api.get("/admin/lp-templates")
+    async def admin_lp_templates(kind: str | None = None, admin: dict = Depends(staff("lp"))):
+        return {"items": lp.list_templates(conn, kind, include_disabled=perms.is_owner(admin))}
+
+    @api.post("/admin/lp-templates")
+    async def admin_lp_template_create(body: LpTemplateBody, admin: dict = Depends(current_user)):
+        tpl, changed = lp.create_template(conn, admin, body.model_dump(), body.idempotency_key)
+        return {"template": tpl, "changed": changed}
+
+    @api.patch("/admin/lp-templates/{tid}")
+    async def admin_lp_template_update(tid: int, body: LpTemplateBody, admin: dict = Depends(current_user)):
+        tpl, changed = lp.update_template(conn, admin, tid, body.model_dump(), body.idempotency_key)
+        return {"template": tpl, "changed": changed}
+
+    @api.delete("/admin/lp-templates/{tid}")
+    async def admin_lp_template_delete(tid: int, idempotency_key: str = Query(...), admin: dict = Depends(current_user)):
+        return {"changed": lp.delete_template(conn, admin, tid, idempotency_key)}
+
+    @api.post("/admin/ladder/{uid}/hide-history/{hid}")
+    async def admin_ladder_hide(uid: int, hid: int, body: LadderHideBody, admin: dict = Depends(staff("ladder"))):
+        _, changed = ladder.hide_history(conn, admin, uid, hid, body.on, body.idempotency_key)
+        return {"changed": changed}
 
     @api.post("/shifts/{shift_id}/report")
     async def submit_report(shift_id: int, request: Request, fact_volume: int = Query(...),

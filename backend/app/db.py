@@ -1766,3 +1766,194 @@ CREATE INDEX ix_limit_requests_date ON limit_requests(shift_date, status);
 
 
 MIGRATIONS.append(_team_limits)
+
+
+def _ladder(conn: sqlite3.Connection) -> None:
+    """Migration 58 — 01.12: LADDER (docs/tz-ladder.md). Career statuses BROKE…PRIME on users, the LP ledger
+    (lp_transactions) with its owner-editable templates, the weekly evaluation cache (ladder_weeks), status
+    history, promotion/demotion recommendations, per-week exceptions, the achievements catalog with versions
+    and one-time confirmed claims, and the weekly leaderboard rank snapshots. Existing people start BROKE / 0 LP;
+    every account gets a stable random anonymous number for the protected leaderboard."""
+    import random
+
+    from .timeutil import now_iso  # local: db.py is below timeutil's users
+
+    _run_script(conn, """
+ALTER TABLE users ADD COLUMN ladder_status TEXT NOT NULL DEFAULT 'BROKE'
+    CHECK (ladder_status IN ('BROKE','GRINDER','CHAMP','HUSTLER','PRIME'));
+ALTER TABLE users ADD COLUMN lp_total INTEGER NOT NULL DEFAULT 0 CHECK (lp_total >= 0);
+ALTER TABLE users ADD COLUMN ladder_anon_no INTEGER;
+CREATE UNIQUE INDEX ux_users_ladder_anon ON users(ladder_anon_no);
+CREATE TABLE ladder_weeks (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    week_start TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    rejected INTEGER NOT NULL DEFAULT 0,
+    plan INTEGER NOT NULL DEFAULT 0,
+    pct REAL,
+    fulfillment REAL,
+    flags TEXT NOT NULL DEFAULT '',
+    neutral_kind TEXT,
+    neutral_reason TEXT,
+    neutral_by INTEGER,
+    neutral_at TEXT,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, week_start)
+);
+CREATE TABLE ladder_status_history (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    old_status TEXT,
+    new_status TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('promotion','demotion','manual','initial')),
+    reason TEXT,
+    basis TEXT,
+    changed_by INTEGER NOT NULL,
+    changed_at TEXT NOT NULL,
+    recommendation_id INTEGER,
+    hidden_from_employee INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX ix_ladder_history_user ON ladder_status_history(user_id, id);
+CREATE TABLE ladder_recommendations (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('promote','demote')),
+    target_status TEXT NOT NULL,
+    weeks TEXT NOT NULL,
+    lp_at_creation INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','rejected')),
+    created_at TEXT NOT NULL,
+    decided_by INTEGER,
+    decided_at TEXT,
+    decision_reason TEXT
+);
+CREATE INDEX ix_ladder_rec_user ON ladder_recommendations(user_id, status);
+CREATE TABLE ladder_exceptions (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    week_start TEXT NOT NULL,
+    month TEXT NOT NULL,
+    status TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('excused','no_tasks')),
+    reason TEXT NOT NULL,
+    granted_by INTEGER NOT NULL,
+    granted_at TEXT NOT NULL,
+    UNIQUE (user_id, week_start)
+);
+CREATE TABLE lp_transactions (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    delta INTEGER NOT NULL CHECK (delta != 0),
+    kind TEXT NOT NULL CHECK (kind IN ('award','deduct','annul','manual')),
+    category TEXT NOT NULL,
+    template_id INTEGER,
+    reason TEXT,
+    comment TEXT,
+    recommended INTEGER,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','annulled')),
+    linked_tx_id INTEGER REFERENCES lp_transactions(id),
+    annulled_by INTEGER,
+    annulled_at TEXT,
+    annul_reason TEXT,
+    balance_after INTEGER NOT NULL,
+    created_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX ix_lp_tx_user ON lp_transactions(user_id, created_at);
+CREATE TABLE lp_templates (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('award','deduct')),
+    title TEXT NOT NULL,
+    min INTEGER NOT NULL,
+    max INTEGER NOT NULL,
+    free_form INTEGER NOT NULL DEFAULT 0,
+    recommended INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT
+);
+CREATE TABLE ladder_achievements (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    rarity TEXT NOT NULL CHECK (rarity IN ('common','uncommon','rare','epic','legendary')),
+    icon TEXT NOT NULL,
+    secret INTEGER NOT NULL DEFAULT 0,
+    condition_type TEXT NOT NULL,
+    condition_params TEXT NOT NULL DEFAULT '{}',
+    reward TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    deleted_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT
+);
+CREATE TABLE ladder_achievement_versions (
+    id INTEGER PRIMARY KEY,
+    achievement_id INTEGER NOT NULL REFERENCES ladder_achievements(id),
+    version INTEGER NOT NULL,
+    snapshot TEXT NOT NULL,
+    changed_by INTEGER NOT NULL,
+    changed_at TEXT NOT NULL
+);
+CREATE TABLE ladder_achievement_claims (
+    id INTEGER PRIMARY KEY,
+    achievement_id INTEGER NOT NULL REFERENCES ladder_achievements(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','rejected')),
+    progress TEXT NOT NULL DEFAULT '{}',
+    detected_at TEXT NOT NULL,
+    decided_by INTEGER,
+    decided_at TEXT,
+    decision_reason TEXT,
+    reward_lp_tx_id INTEGER REFERENCES lp_transactions(id)
+);
+CREATE UNIQUE INDEX ux_achievement_confirmed ON ladder_achievement_claims(user_id, achievement_id)
+    WHERE status = 'confirmed';
+CREATE UNIQUE INDEX ux_achievement_pending ON ladder_achievement_claims(user_id, achievement_id)
+    WHERE status = 'pending';
+CREATE TABLE ladder_rank_snapshots (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    week_start TEXT NOT NULL,
+    place INTEGER NOT NULL,
+    lp_total INTEGER NOT NULL,
+    PRIMARY KEY (user_id, week_start)
+);
+""")
+    stamp = now_iso()
+    award = [
+        ("Обучение новичка", 10, 30, 0, 0),
+        ("Успешное сопровождение новичка", 20, 50, 0, 0),
+        ("Помощь коллеге", 10, 30, 0, 0),
+        ("Помощь команде в сложной ситуации", 10, 30, 0, 0),
+        ("Инициативность и полезные предложения", 10, 30, 0, 0),
+        ("Дисциплина и пунктуальность", 10, 20, 0, 0),
+        ("Высокое качество работы", 10, 30, 0, 1),
+        ("Перевыполнение объёма", 10, 50, 0, 1),
+        ("Прочее", 1, 1_000_000, 1, 0),
+    ]
+    deduct = [
+        ("Некачественная работа", 10, 30, 0, 0),
+        ("Нарушение дисциплины", 10, 20, 0, 0),
+        ("Невыполнение обязательств", 10, 30, 0, 0),
+        ("Обман или ложные данные", 30, 100, 0, 0),
+        ("Повторное нарушение", 1, 1_000_000, 1, 0),
+        ("Прочее", 1, 1_000_000, 1, 0),
+    ]
+    for kind, rows in (("award", award), ("deduct", deduct)):
+        for title, lo, hi, free, rec in rows:
+            conn.execute(
+                """INSERT INTO lp_templates (kind, title, min, max, free_form, recommended, enabled, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?)""", (kind, title, lo, hi, free, rec, stamp))
+    used = set()
+    for (uid,) in conn.execute("SELECT id FROM users").fetchall():
+        n = random.randint(100, 999_999)
+        while n in used:
+            n = random.randint(100, 999_999)
+        used.add(n)
+        conn.execute("UPDATE users SET ladder_anon_no = ? WHERE id = ?", (n, uid))
+
+
+MIGRATIONS.append(_ladder)
