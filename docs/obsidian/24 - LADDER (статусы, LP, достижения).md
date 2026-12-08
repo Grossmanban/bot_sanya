@@ -148,7 +148,7 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
 - **`components/ladder/emblem.tsx`**: `StatusEmblem` — **графика заказчика** (08.12): по PNG на статус
   в `frontend/public/ladder/{broke,grinder,champ,hustler,prime}.png` (исходники в `art/ladder/`, 1024×1024 RGBA),
   уличный стиль с названием статуса внутри картинки. Компонент рендерит `<img>` (API `{status, size, animated}`
-  прежний, поэтому графика стоит везде: экран статуса 64px, рейтинг 40px, чип шапки 22px); блик — CSS-полоса
+  прежний, поэтому графика стоит везде: экран статуса 96px, рейтинг 56px, чип шапки 22px); блик — CSS-полоса
   `.ladder-shine`, замаскированная альфой самой картинки (`mask-image`), PRIME быстрее; свечение
   PRIME/HUSTLER — drop-shadow в цветах `STATUS_META` (палитра не менялась).
 - **Лидерборд** (`ladder.leaderboard`, `GET /api/ladder/leaderboard`): сортировка `lp_total DESC, ранг статуса DESC, id`;

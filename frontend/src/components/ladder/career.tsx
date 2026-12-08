@@ -51,7 +51,7 @@ export function CareerView({ onBack }: { onBack?: () => void }) {
     <div className="mx-auto max-w-2xl space-y-4">
       <BackHeader title="Мой статус и LP" onBack={onBack} />
       <section className="flex items-center gap-4 rounded-3xl bg-card p-5 shadow-lift">
-        <StatusEmblem status={me.status} size={64} />
+        <StatusEmblem status={me.status} size={96} />
         <div className="min-w-0 flex-1">
           <StatusChip status={me.status} />
           <LpBalanceView lp={me.lp} className="mt-2" />
@@ -153,7 +153,7 @@ export function LeaderboardView({ onBack }: { onBack?: () => void }) {
                 r.place === 1 ? "bg-final text-white" : top ? "bg-white/20" : "bg-muted text-muted-foreground")}>
                 {r.place}
               </span>
-              <StatusEmblem status={r.status} size={40} animated={top} />
+              <StatusEmblem status={r.status} size={56} animated={top} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5">
                   <span className="truncate font-semibold">{r.name}</span>
