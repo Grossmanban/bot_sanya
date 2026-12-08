@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import assign, ladder, limits, lp, recruiting
+from . import achievements, assign, ladder, limits, lp, recruiting
 from . import alice, manuals, notify, ocr, pending, products, profiles, reports, templates, training, violations
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -119,6 +119,32 @@ class LpTemplateBody(BaseModel):
 
 class LadderHideBody(BaseModel):
     on: bool
+    idempotency_key: str
+
+
+class AchievementBody(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    rarity: str | None = None
+    icon: str | None = None
+    secret: bool | None = None
+    condition_type: str | None = None
+    condition_params: dict | None = None
+    reward: dict | None = None
+    enabled: bool | None = None
+    idempotency_key: str
+
+
+class AchievementDecideBody(BaseModel):
+    approve: bool
+    reason: str | None = None
+    idempotency_key: str
+
+
+class ManualClaimBody(BaseModel):
+    achievement_id: int
+    user_id: int
+    reason: str
     idempotency_key: str
 
 
@@ -1651,6 +1677,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def ladder_leaderboard(user: dict = Depends(current_user)):
         return ladder.leaderboard(conn, user)
 
+    @api.get("/ladder/me/achievements")
+    async def ladder_my_achievements(user: dict = Depends(current_user)):
+        return achievements.my_achievements(conn, user)
+
     @api.get("/admin/ladder")
     async def admin_ladder(admin: dict = Depends(staff("ladder"))):
         return {"items": [{**it, "user": public_user(it["user"])} for it in ladder.overview(conn, admin)]}
@@ -1733,6 +1763,44 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_ladder_hide(uid: int, hid: int, body: LadderHideBody, admin: dict = Depends(staff("ladder"))):
         _, changed = ladder.hide_history(conn, admin, uid, hid, body.on, body.idempotency_key)
         return {"changed": changed}
+
+    # ---------------------------------------------------------------- 01.12 LADDER achievements (этап 4)
+
+    @api.get("/admin/achievements")
+    async def admin_achievements(admin: dict = Depends(staff("achievements"))):
+        return {"items": achievements.list_achievements(conn, include_archived=True),
+                "conditions": achievements.CONDITIONS, "rarities": achievements.RARITY}
+
+    @api.post("/admin/achievements")
+    async def admin_achievement_create(body: AchievementBody, admin: dict = Depends(staff("achievements"))):
+        ach, changed = achievements.create_achievement(conn, admin, body.model_dump(), body.idempotency_key)
+        return {"achievement": ach, "changed": changed}
+
+    @api.patch("/admin/achievements/{ach_id}")
+    async def admin_achievement_update(ach_id: int, body: AchievementBody, admin: dict = Depends(staff("achievements"))):
+        ach, changed = achievements.update_achievement(conn, admin, ach_id, body.model_dump(), body.idempotency_key)
+        return {"achievement": ach, "changed": changed}
+
+    @api.delete("/admin/achievements/{ach_id}")
+    async def admin_achievement_delete(ach_id: int, idempotency_key: str = Query(...), admin: dict = Depends(staff("achievements"))):
+        return {"changed": achievements.delete_achievement(conn, admin, ach_id, idempotency_key)}
+
+    @api.get("/admin/achievement-claims")
+    async def admin_achievement_claims(status: str | None = None, admin: dict = Depends(staff("achievement_confirm"))):
+        return {"items": achievements.list_claims(conn, admin, status)}
+
+    @api.post("/admin/achievement-claims")
+    async def admin_achievement_manual(body: ManualClaimBody, admin: dict = Depends(staff("achievement_confirm"))):
+        claim, changed = achievements.create_manual_claim(conn, admin, body.achievement_id, body.user_id,
+                                                          body.reason, body.idempotency_key)
+        return {"claim": claim, "changed": changed}
+
+    @api.post("/admin/achievement-claims/{claim_id}/decide")
+    async def admin_achievement_decide(claim_id: int, body: AchievementDecideBody, admin: dict = Depends(staff("achievement_confirm"))):
+        claim, info, changed = achievements.decide_claim(conn, admin, claim_id, body.approve, body.reason, body.idempotency_key)
+        if changed and body.approve and info:
+            notifier.spawn(notifier.achievement_confirmed(svc.get_user(conn, claim["user_id"]), info["achievement"], body.reason))
+        return {"claim": claim, "changed": changed}
 
     @api.post("/shifts/{shift_id}/report")
     async def submit_report(shift_id: int, request: Request, fact_volume: int = Query(...),

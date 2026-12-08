@@ -374,6 +374,34 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
             user = svc.get_user(conn, rec["user_id"])
             await notifier.ladder_status_changed(user, history)
 
+    # ------------------------------------------------------------ LADDER achievement claims (01.12)
+
+    @router.callback_query(F.data.startswith("ach:"))
+    async def achievement_decide(call: CallbackQuery):
+        from . import achievements
+
+        _, verdict, claim_id = call.data.split(":")
+        actor = allowed(call.from_user.id, "achievement_confirm")
+        if actor is None:
+            return await deny(call)
+        approve = verdict == "ok"
+        try:
+            claim, info, changed = achievements.decide_claim(conn, actor, int(claim_id), approve, None, svc.new_key())
+        except svc.ServiceError as exc:
+            await call.answer(exc.message, show_alert=True)
+            return
+        if not changed:
+            await call.answer("Уже решено", show_alert=True)
+            return
+        verdict_text = "🏅 Выдано" if approve else "⛔ Отклонено"
+        await call.message.edit_text(
+            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
+            parse_mode="HTML",
+        )
+        await call.answer(verdict_text)
+        if approve and info:
+            await notifier.achievement_confirmed(svc.get_user(conn, claim["user_id"]), info["achievement"], None)
+
     # ------------------------------------------------------------ penalties
 
     async def apply_penalty(admin_tg: int, admin_name: str, shift_id: int, amount: int) -> tuple[bool, str]:

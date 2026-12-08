@@ -18,7 +18,7 @@ from .timeutil import today_local
 KEYS = ("review", "no_show", "actual_missing", "actual_overdue", "fines_pending", "fines_draft", "violations",
         "registrations", "onboarding_new", "internship_review", "training_requests", "profile_changes", "payment_changes",
         "urgent", "unmarked", "events_pending", "no_network", "limit_requests",
-        "ladder_promotions", "ladder_demotions",
+        "ladder_promotions", "ladder_demotions", "achievement_claims",
         "alice_moderation", "alice_failed", "plus_moderation", "plus_failed")
 ALICE_GIVE_UP = 20  # alice.deliver stops retrying after this many attempts
 
@@ -104,6 +104,11 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
     if perms.can(viewer, "ladder"):  # 01.12 LADDER: status recommendations are decided by owners/admins
         for r in conn.execute("SELECT kind FROM ladder_recommendations WHERE status = 'pending'"):
             out["ladder_promotions" if r["kind"] == "promote" else "ladder_demotions"] += 1
+    if perms.can(viewer, "achievement_confirm"):  # 01.12 LADDER: achievement claims (a trainer — their network)
+        ascope = scope(conn, viewer, "achievement_confirm")
+        out["achievement_claims"] = sum(
+            1 for r in conn.execute("SELECT user_id FROM ladder_achievement_claims WHERE status = 'pending'")
+            if ascope is None or r["user_id"] in ascope)
     if perms.can(viewer, "schedule"):
         sched = scope(conn, viewer, "schedule")
         out["urgent"] = sum(1 for r in conn.execute(
@@ -149,6 +154,7 @@ LABELS = {
     "profile_changes": "🪪 Изменения профилей", "payment_changes": "💳 Изменения реквизитов", "actual_missing": "📊 Дни без общего факта",
     "no_network": "🌐 Не распределены по сети", "limit_requests": "🔓 Лимиты: запросы на дополнительный выход",
     "ladder_promotions": "🪜 LADDER: повышения на подтверждение", "ladder_demotions": "🪜 LADDER: понижения на пересмотр",
+    "achievement_claims": "🏅 LADDER: достижения на выдачу",
     "actual_overdue": "📊 Просрочено без общего факта", "alice_moderation": "📸 «Алиса»: на модерации",
     "alice_failed": "📸 «Алиса»: не отправлено", "plus_moderation": "📸 «Яндекс Плюс»: на модерации",
     "plus_failed": "📸 «Яндекс Плюс»: не отправлено",

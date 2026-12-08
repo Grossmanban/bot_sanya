@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { Archive, Bell, Gift, ChevronLeft, Crown, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, ShieldCheck, Trophy, Wallet } from "lucide-react";
+import { Archive, Bell, Gift, ChevronLeft, Crown, IdCard, Medal, Palette, ChevronRight, CreditCard, History, LoaderCircle, ShieldCheck, Trophy, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -20,8 +20,9 @@ import { ArchiveList } from "../archive";
 import { Referrals } from "./referrals";
 import { PersonForm, STATUS_TEXT, StatusPill } from "./person-form";
 import { CareerCard, CareerView, LeaderboardView } from "../ladder/career";
+import { AchievementsView } from "../ladder/achievements";
 
-type View = "main" | "history" | "penalties" | "requisites" | "archive" | "referrals" | "person" | "career" | "leaderboard";
+type View = "main" | "history" | "penalties" | "requisites" | "archive" | "referrals" | "person" | "career" | "leaderboard" | "achievements";
 
 export function ProfileScreen({
   user,
@@ -46,6 +47,7 @@ export function ProfileScreen({
 
   if (view === "career") return <CareerView onBack={() => setView("main")} />;
   if (view === "leaderboard") return <LeaderboardView onBack={() => setView("main")} />;
+  if (view === "achievements") return <AchievementsView onBack={() => setView("main")} />;
   if (view === "history") return <HistoryView onBack={() => setView("main")} />;
   if (view === "penalties") return <PenaltiesView onBack={() => setView("main")} />;
   if (view === "requisites") return <RequisitesView onBack={() => setView("main")} />;
@@ -185,6 +187,7 @@ export function ProfileScreen({
           <MenuRow icon={Archive} label="Архив целей и событий" onClick={() => setView("archive")} />
           {ladderEnabled && <MenuRow icon={Trophy} label="Мой статус и LP" value={user.ladder_status} onClick={() => setView("career")} />}
           {ladderEnabled && <MenuRow icon={Crown} label="Рейтинг команды" onClick={() => setView("leaderboard")} />}
+          {ladderEnabled && <MenuRow icon={Medal} label="Мои достижения" onClick={() => setView("achievements")} />}
         </section>
         {/* заказчик 18.11: история выходов — отдельным блоком, последним */}
         <section className="overflow-hidden rounded-3xl bg-card shadow-lift">

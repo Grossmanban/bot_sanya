@@ -791,6 +791,7 @@ export type ReportCounts = {
   limit_requests?: number;
   ladder_promotions?: number;
   ladder_demotions?: number;
+  achievement_claims?: number;
   profile_changes?: number;
   payment_changes?: number;
   unmarked?: number;
@@ -1139,6 +1140,23 @@ export interface LpRecommendations {
   week: LadderWeek;
   quality: { amount: number; category: string; deduct?: boolean; min?: number; max?: number } | null;
   performance: { amount: number; category: string; fulfillment: number } | null;
+}
+export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
+export interface Achievement {
+  id: number; title?: string; description?: string; rarity: Rarity; icon?: string; secret: boolean;
+  condition_type?: string; condition_label?: string; condition_params?: Record<string, unknown>;
+  reward?: { lp?: number; title?: string; badge?: string; custom?: string };
+  progress?: { current: number; target: number; met: boolean }; confirmed?: boolean; confirmed_at?: string | null;
+  enabled?: number; version?: number; deleted_at?: string | null;
+}
+export interface MyAchievements {
+  catalog: Achievement[];
+  records: { highest_status: LadderStatus; week_volume: number; lp_earned: number };
+}
+export interface AchievementClaim {
+  id: number; achievement_id: number; user_id: number; name: string; title: string; rarity: Rarity; icon: string;
+  status: "pending" | "confirmed" | "rejected"; progress: { current?: number; target?: number; met?: boolean };
+  detected_at: string; decided_at: string | null; decision_reason: string | null;
 }
 export interface LeaderboardRow {
   place: number; status: LadderStatus; lp: LpBalance; name: string; inactive: boolean;
@@ -1735,6 +1753,7 @@ export const api = {
   ladderHistory: (period: "week" | "month" | "all") => request<LpJournal>(`/api/ladder/me/history?period=${period}`),
   ladderStatusHistory: () => request<{ items: LadderHistoryItem[] }>("/api/ladder/me/status-history"),
   ladderLeaderboard: () => request<Leaderboard>("/api/ladder/leaderboard"),
+  ladderMyAchievements: () => request<MyAchievements>("/api/ladder/me/achievements"),
 
   admin: {
     alice: (p: Product = "alice") => request<{ forum: { chat_id: number; title: string | null } | null;
@@ -2100,6 +2119,21 @@ export const api = {
     ladderStatusHistory: (uid: number) => request<{ items: LadderHistoryItem[] }>(`/api/admin/ladder/${uid}/status-history`),
     ladderHideHistory: (uid: number, hid: number, on: boolean, key: string) =>
       post<{ changed: boolean }>(`/api/admin/ladder/${uid}/hide-history/${hid}`, { on, idempotency_key: key }),
+    achievements: () => request<{ items: Achievement[]; conditions: Record<string, string>; rarities: Rarity[] }>("/api/admin/achievements"),
+    achievementCreate: (body: Partial<Achievement>, key: string) =>
+      post<{ achievement: Achievement; changed: boolean }>("/api/admin/achievements", { ...body, idempotency_key: key }),
+    achievementUpdate: (id: number, body: Partial<Achievement>, key: string) =>
+      patch<{ achievement: Achievement; changed: boolean }>(`/api/admin/achievements/${id}`, { ...body, idempotency_key: key }),
+    achievementDelete: (id: number, key: string) =>
+      request<{ changed: boolean }>(`/api/admin/achievements/${id}?idempotency_key=${key}`, { method: "DELETE" }),
+    achievementClaims: (status?: string) =>
+      request<{ items: AchievementClaim[] }>(`/api/admin/achievement-claims${status ? `?status=${status}` : ""}`),
+    achievementManual: (achievementId: number, userId: number, reason: string, key: string) =>
+      post<{ claim: { id: number } | null; changed: boolean }>("/api/admin/achievement-claims",
+        { achievement_id: achievementId, user_id: userId, reason, idempotency_key: key }),
+    achievementDecide: (id: number, approve: boolean, reason: string | null, key: string) =>
+      post<{ claim: AchievementClaim; changed: boolean }>(`/api/admin/achievement-claims/${id}/decide`,
+        { approve, ...(reason ? { reason } : {}), idempotency_key: key }),
     violations: (status: "pending" | "resolved") =>
       request<{ items: Violation[]; pending: number; quota: number; personal: boolean }>(`/api/admin/violations?status=${status}`),
     scanViolations: () => post<{ created: number }>("/api/admin/violations/scan", {}),

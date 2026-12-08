@@ -166,6 +166,11 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `GET /api/admin/lp?user_id=&period=&kind=` (видимость по `lp`, `lp_manage` — только своя) ·
 `GET /api/admin/lp-recommendations?user_id=&week=` (подсказка) · `GET/POST/PATCH/DELETE /api/admin/lp-templates(/{id})`
 (**owner**) · `GET /api/admin/ladder/{uid}/status-history` · `POST /api/admin/ladder/{uid}/hide-history/{hid}` `{on, key}`.
+Достижения (этап 4): `GET /api/ladder/me/achievements` (каталог с прогрессом, секретные скрыты, рекорды) ·
+`GET/POST/PATCH/DELETE /api/admin/achievements(/{id})` (**owner**, каталог; смена условия → версия) ·
+`GET /api/admin/achievement-claims?status=` · `POST /api/admin/achievement-claims` `{achievement_id, user_id, reason, key}`
+(ручная заявка, только manual-достижения) · `POST /api/admin/achievement-claims/{id}/decide` `{approve, reason?, key}`
+(409 `condition_not_met`; награда LP — ручная операция). Счётчик `pending`: `achievement_claims`.
 `GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`. Счётчики `pending`: `ladder_promotions`,
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.
 

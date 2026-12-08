@@ -6,6 +6,7 @@ import { api, type LeaderboardRow, type User } from "@/lib/api";
 import { useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { AchievementIcon, RARITY_META } from "./achievements";
 import { StatusEmblem } from "./emblem";
 import { balanceOf, LpBalanceView, StatusChip } from "./shared";
 
@@ -190,6 +191,16 @@ export function LeaderboardView({ onBack }: { onBack: () => void }) {
                   <span className="tabular">{r.lp.total} LP</span>
                   <span className="tabular"> защ. {r.lp.protected} · бон. {r.lp.bonus}</span>
                 </span>
+                {r.achievements.length > 0 && (
+                  <span className="mt-0.5 flex items-center gap-1">
+                    {r.achievements.slice(0, 5).map((a) => (
+                      <span key={a.id} title={`${a.title} · ${RARITY_META[a.rarity as keyof typeof RARITY_META]?.label ?? a.rarity}`}
+                            style={{ color: RARITY_META[a.rarity as keyof typeof RARITY_META]?.fg }}>
+                        <AchievementIcon icon={a.icon} className="size-3.5" />
+                      </span>
+                    ))}
+                  </span>
+                )}
               </span>
               <span className="flex shrink-0 flex-col items-end gap-1">
                 <Delta d={r.week_delta} />

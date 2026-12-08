@@ -485,6 +485,8 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
     Two independent protections: block_profiles strips identifiers (no profile jump), hide_names replaces the name
     with a stable anonymous number. Staff always see real data; a plain employee gets neither id/username/avatar
     when either protection is on — the server, not just the UI, closes the profile."""
+    from . import achievements  # local: achievements imports ladder
+
     s = app_settings.get_all(conn)
     staff = perms.is_staff(viewer)
     protected = not staff and (s["ladder_hide_names"] or s["ladder_block_profiles"])
@@ -509,7 +511,7 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
             "week_delta": (prev[user["id"]] - place) if user["id"] in prev else None,
             "week": {"awarded": week_tx["awarded"], "deducted": week_tx["deducted"],
                      "net": week_tx["awarded"] - week_tx["deducted"]},
-            "achievements": [],  # top-5 rarest — этап 4
+            "achievements": achievements.top5(conn, user["id"]),
         }
         if not protected:
             item.update({"user_id": user["id"], "telegram_id": user["telegram_id"], "username": user["username"]})

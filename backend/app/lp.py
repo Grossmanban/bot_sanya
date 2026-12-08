@@ -162,10 +162,10 @@ def recommendations(conn: sqlite3.Connection, user_id: int, ws: date | None = No
 
 # ---------------------------------------------------------------- operations
 
-def op(conn: sqlite3.Connection, actor: dict, user_id: int, kind: str, template_id: int | None, category: str | None,
-       amount: int, reason: str | None, comment: str | None, key: str,
-       recommended: int | None = None) -> tuple[dict | None, bool]:
-    _check_key(key)
+def _apply_op(conn: sqlite3.Connection, actor: dict, target: dict, kind: str, template_id: int | None,
+              category: str | None, amount: int, reason: str | None, comment: str | None, key: str,
+              recommended: int | None = None) -> dict:
+    """The operation itself, INSIDE the caller's transaction (permissions already checked)."""
     if kind not in ("award", "deduct"):
         raise ServiceError("Неизвестный вид операции", 422, "bad_kind")
     reason = " ".join((reason or "").split())[:REASON_MAX]
@@ -174,6 +174,42 @@ def op(conn: sqlite3.Connection, actor: dict, user_id: int, kind: str, template_
         raise ServiceError("Укажите причину", 422, "bad_reason")
     if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
         raise ServiceError("Сумма — целое число больше нуля", 422, "bad_amount")
+    if template_id is not None:
+        tpl = _template(conn, template_id)
+        if tpl["kind"] != kind or not tpl["enabled"]:
+            raise ServiceError("Категория недоступна", 422, "bad_template")
+        category = tpl["title"]
+        if not tpl["free_form"]:
+            if not tpl["min"] <= amount <= tpl["max"] or amount % 10:
+                raise ServiceError(f"Сумма — от {tpl['min']} до {tpl['max']}, кратна 10", 422, "bad_amount")
+    else:
+        category = " ".join((category or "").split())[:80]
+        if not category:
+            raise ServiceError("Укажите категорию", 422, "bad_category")
+    if amount > FREE_MAX:
+        raise ServiceError("Слишком большая сумма", 422, "bad_amount")
+    if kind == "deduct":
+        bonus = ladder.bonus_of(target)
+        if bonus <= 0:
+            raise ServiceError("Списывать нечего: бонусных LP нет, защищённые не списываются", 422, "nothing_to_deduct")
+        amount = min(amount, bonus)
+        delta = -amount
+    else:
+        delta = amount
+    new_total = target["lp_total"] + delta
+    tx = _record(conn, target, delta, kind, category, template_id, reason, comment, actor["telegram_id"],
+                 new_total, key, recommended=recommended)
+    conn.execute("UPDATE users SET lp_total = ? WHERE id = ?", (new_total, target["id"]))
+    log_event(conn, user_id=target["id"], actor_id=actor["telegram_id"],
+              event_type="LP_AWARD" if kind == "award" else "LP_DEDUCT", key=f"{key}:op",
+              old={"lp_total": target["lp_total"]}, new={"lp_total": new_total, "tx": tx["id"]}, description=reason)
+    return tx
+
+
+def op(conn: sqlite3.Connection, actor: dict, user_id: int, kind: str, template_id: int | None, category: str | None,
+       amount: int, reason: str | None, comment: str | None, key: str,
+       recommended: int | None = None) -> tuple[dict | None, bool]:
+    _check_key(key)
     with transaction(conn):
         if _seen(conn, key):
             return None, False
@@ -183,35 +219,7 @@ def op(conn: sqlite3.Connection, actor: dict, user_id: int, kind: str, template_
             raise ServiceError("Сотрудник не найден", 404, "not_found")
         if not _may_operate(actor, target):
             raise ServiceError("Недостаточно прав для LP-операции", 403, "forbidden")
-        if template_id is not None:
-            tpl = _template(conn, template_id)
-            if tpl["kind"] != kind or not tpl["enabled"]:
-                raise ServiceError("Категория недоступна", 422, "bad_template")
-            category = tpl["title"]
-            if not tpl["free_form"]:
-                if not tpl["min"] <= amount <= tpl["max"] or amount % 10:
-                    raise ServiceError(f"Сумма — от {tpl['min']} до {tpl['max']}, кратна 10", 422, "bad_amount")
-        else:
-            category = " ".join((category or "").split())[:80]
-            if not category:
-                raise ServiceError("Укажите категорию", 422, "bad_category")
-        if amount > FREE_MAX:
-            raise ServiceError("Слишком большая сумма", 422, "bad_amount")
-        if kind == "deduct":
-            bonus = ladder.bonus_of(target)
-            if bonus <= 0:
-                raise ServiceError("Списывать нечего: бонусных LP нет, защищённые не списываются", 422, "nothing_to_deduct")
-            amount = min(amount, bonus)
-            delta = -amount
-        else:
-            delta = amount
-        new_total = target["lp_total"] + delta
-        tx = _record(conn, target, delta, kind, category, template_id, reason, comment, actor["telegram_id"],
-                     new_total, key, recommended=recommended)
-        conn.execute("UPDATE users SET lp_total = ? WHERE id = ?", (new_total, target["id"]))
-        log_event(conn, user_id=target["id"], actor_id=actor["telegram_id"],
-                  event_type="LP_AWARD" if kind == "award" else "LP_DEDUCT", key=f"{key}:op",
-                  old={"lp_total": target["lp_total"]}, new={"lp_total": new_total, "tx": tx["id"]}, description=reason)
+        tx = _apply_op(conn, actor, target, kind, template_id, category, amount, reason, comment, key, recommended)
     return tx, True
 
 

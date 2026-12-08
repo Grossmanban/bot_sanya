@@ -77,6 +77,13 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     # 01.12 LADDER: Monday — evaluate the past week, form promotion/demotion recommendations, snapshot ranks
     await daily("ladder_weekly", cfg["ladder_enabled"], "09:00",
                 lambda: ladder_weekly(conn, notifier, today), weekday=0)
+    # 01.12 LADDER: a met achievement condition becomes a claim to confirm (every ~5 min)
+    if cfg["ladder_enabled"] and _every(conn, "achievement_detect", now, minutes=5):
+        from . import achievements
+
+        for c in achievements.detect(conn):
+            ran.append("achievement")
+            await notifier.achievement_claim_new(c)
     await daily("daily_mark_reminder", cfg["daily_mark_enabled"], cfg["daily_mark_reminder_time"],
                 lambda: notifier.mark_reminders(violations.unmarked(conn, today + timedelta(days=1)), today + timedelta(days=1),
                                                 cfg["daily_mark_deadline"]))

@@ -41,6 +41,7 @@ import { AssignSection } from "./assign-section";
 import { LimitsSection } from "./limits-section";
 import { LadderSection } from "./ladder-section";
 import { LpSection } from "./lp-section";
+import { AchievementsSection } from "./achievements-section";
 import { BroadcastSection } from "./broadcast-section";
 import { UnmarkedFineDrawer, ViolationsSection } from "./violations-section";
 import { OnboardingSection } from "./onboarding-section";
@@ -49,7 +50,7 @@ import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
 
-type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "reports" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -61,6 +62,7 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   // 01.12 LADDER: career statuses (owners/admins) and the LP ledger (owners/admins/trainers + the lp_manage grant)
   { id: "ladder", label: "LADDER", need: "ladder" },
   { id: "lp", label: "LP", need: "lp" },
+  { id: "achievements", label: "Достижения", need: "achievement_confirm" },
   { id: "onboarding", label: "Онбординг", need: "registrations" },
   { id: "reports", label: "Отчёты", need: "review" },
   { id: "discipline", label: "Дисциплина", need: "review" },
@@ -90,13 +92,13 @@ const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "people", label: "Люди", sections: ["team", "onboarding", "groups", "access"] },
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts"] },
-  { id: "career", label: "Карьера", sections: ["ladder", "lp"] },
+  { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
   { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
 ];
 // «Решения» is shown to whoever decides anything at all (the same capabilities pending.counts looks at)
 const DECIDES: Capability[] = ["review", "schedule", "registrations", "global_actual", "approve_fines", "fine_direct",
-  "profiles", "money", "alice", "settings", "ladder"];
+  "profiles", "money", "alice", "settings", "ladder", "achievement_confirm"];
 const RED: Section[] = ["reports", "discipline"];
 const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s))!.id;
 
@@ -207,6 +209,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
         {section === "limits" && <LimitsSection onChanged={() => setVersion((v) => v + 1)} />}
         {section === "ladder" && <LadderSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
         {section === "lp" && <LpSection me={me} isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
+        {section === "achievements" && <AchievementsSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
         {section === "onboarding" && <OnboardingSection me={me} />}
         {section === "reports" && <ReportsSection onChanged={() => setVersion((v) => v + 1)} />}
         {section === "discipline" && <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />}

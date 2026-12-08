@@ -69,6 +69,7 @@ export const SECTION_COUNTS: Record<string, (keyof ReportCounts)[]> = {
   day: ["urgent", "unmarked"],
   limits: ["limit_requests"],
   ladder: ["ladder_promotions", "ladder_demotions"],
+  achievements: ["achievement_claims"],
   events: ["events_pending"],
   networks: ["no_network"],
   alice: ["alice_moderation", "alice_failed"],
@@ -95,6 +96,7 @@ export const PENDING_LABELS: [keyof ReportCounts, string][] = [
   ["unmarked", "🗓 Не отметили день (сегодня, завтра)"], ["events_pending", "🏁 Заявки в событиях"],
   ["no_network", "🌐 Не распределены по сети"], ["limit_requests", "🔓 Лимиты: запросы на дополнительный выход"],
   ["ladder_promotions", "🪜 LADDER: повышения на подтверждение"], ["ladder_demotions", "🪜 LADDER: понижения на пересмотр"],
+  ["achievement_claims", "🏅 LADDER: достижения на выдачу"],
   ["alice_moderation", "📸 «Алиса»: на модерации"], ["alice_failed", "📸 «Алиса»: не отправлено"],
   ["plus_moderation", "📸 «Яндекс Плюс»: на модерации"], ["plus_failed", "📸 «Яндекс Плюс»: не отправлено"],
 ];

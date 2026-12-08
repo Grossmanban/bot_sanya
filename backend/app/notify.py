@@ -237,6 +237,14 @@ def ladder_keyboard(rec_id: int) -> InlineKeyboardMarkup:
     ]])
 
 
+def achievement_keyboard(claim_id: int) -> InlineKeyboardMarkup:
+    """01.12 LADDER: a trainer/admin confirms an achievement claim in the bot."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🏅 Выдать", callback_data=f"ach:ok:{claim_id}"),
+        InlineKeyboardButton(text="⛔ Отклонить", callback_data=f"ach:no:{claim_id}"),
+    ]])
+
+
 def cancelled_text(conn, user: dict, shift: dict) -> str:
     return (
         "❌ <b>Отмена смены — взял(а) выходной</b>\n"
@@ -1691,6 +1699,28 @@ class Notifier:
         )
         if tx.get("annul_reason"):
             text += f"\nПричина: {escape(tx['annul_reason'])}"
+        await self.send(user["telegram_id"], text)
+
+    async def achievement_claim_new(self, claim: dict) -> None:
+        user, ach = claim["user"], claim["achievement"]
+        text = (
+            f"🏅 <b>Достижение на выдачу</b>\n"
+            f"{who(user)}\n"
+            f"<b>{escape(ach['title'])}</b> ({ach['rarity']})\n"
+            f"{escape(ach['description'] or '')}\n"
+            "Условие выполнено — проверьте и подтвердите выдачу."
+        )
+        await self.to_managers(user, text, achievement_keyboard(claim["claim"]))
+
+    async def achievement_confirmed(self, user: dict, ach: dict, reason: str | None) -> None:
+        text = (
+            f"🏅 <b>Новое достижение!</b>\n"
+            f"<b>{escape(ach['title'])}</b>\n"
+            f"{escape(ach['description'] or '')}\n"
+            f"Редкость: {ach['rarity']}"
+        )
+        if reason:
+            text += f"\nОснование: {escape(reason)}"
         await self.send(user["telegram_id"], text)
 
     async def penalty_assigned(self, shift: dict, actor_name: str | None = None) -> None:
