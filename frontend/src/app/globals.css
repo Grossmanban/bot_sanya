@@ -253,6 +253,36 @@ html {
   animation: pop 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+/* 08.12: LADDER emblems — the owner's artwork; the shine sweep is masked by the PNG's alpha */
+@keyframes ladder-shine {
+  0% {
+    transform: translateX(-160%) skewX(-18deg);
+  }
+  55%,
+  100% {
+    transform: translateX(360%) skewX(-18deg);
+  }
+}
+.ladder-shine {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ladder-shine::after {
+  content: "";
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(105deg, transparent, rgb(255 255 255 / 0.4), transparent);
+  animation: ladder-shine 3.2s ease-in-out infinite;
+}
+.ladder-shine-fast::after {
+  animation-duration: 2.2s;
+}
+
 .press {
   transition: transform 0.15s ease, background-color 0.2s ease, opacity 0.2s ease;
 }

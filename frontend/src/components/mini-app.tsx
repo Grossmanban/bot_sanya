@@ -66,7 +66,7 @@ function CareerChip({ status, onClick, className }: { status?: User["ladder_stat
     <button type="button" onClick={() => { tapHaptic(); onClick(); }}
             className={cn("press flex items-center gap-1 rounded-full py-0.5 pr-2 pl-1 text-[10px] font-bold tracking-wide", className)}
             style={{ color: m.fg, background: m.bg, boxShadow: `inset 0 0 0 1px ${m.ring}55` }}>
-      <StatusEmblem status={s} size={18} animated={false} />
+      <StatusEmblem status={s} size={22} animated={false} />
       [{s}]
     </button>
   );
