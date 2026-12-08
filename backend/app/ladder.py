@@ -480,6 +480,43 @@ def overview(conn: sqlite3.Connection, actor: dict) -> list[dict]:
     return out
 
 
+def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
+    """The LP ranking (§12–13). Recomputed on every request (no cache) so it is fresh after each LP operation.
+    Two independent protections: block_profiles strips identifiers (no profile jump), hide_names replaces the name
+    with a stable anonymous number. Staff always see real data; a plain employee gets neither id/username/avatar
+    when either protection is on — the server, not just the UI, closes the profile."""
+    s = app_settings.get_all(conn)
+    staff = perms.is_staff(viewer)
+    protected = not staff and (s["ladder_hide_names"] or s["ladder_block_profiles"])
+    hide_names = not staff and s["ladder_hide_names"]
+    today = today_local()
+    ws = week_start(today)
+    prev_ws = (ws - timedelta(days=7)).isoformat()
+    prev = {r["user_id"]: r["place"] for r in conn.execute(
+        "SELECT user_id, place FROM ladder_rank_snapshots WHERE week_start = ?", (prev_ws,))}
+    first = ws.isoformat()
+    rows = []
+    for place, user in enumerate(_ranked(conn), start=1):
+        week_tx = conn.execute(
+            """SELECT COALESCE(SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END), 0) AS awarded,
+                      COALESCE(SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END), 0) AS deducted
+               FROM lp_transactions WHERE user_id = ? AND status = 'active' AND substr(created_at, 1, 10) >= ?""",
+            (user["id"], first)).fetchone()
+        item = {
+            "place": place, "status": user["ladder_status"], "lp": balance(user),
+            "name": (f"Сотрудник №{user['ladder_anon_no']}" if hide_names else svc.full_name(user)),
+            "inactive": user["account_state"] == "paused" or user["work_status"] == "not_working",
+            "week_delta": (prev[user["id"]] - place) if user["id"] in prev else None,
+            "week": {"awarded": week_tx["awarded"], "deducted": week_tx["deducted"],
+                     "net": week_tx["awarded"] - week_tx["deducted"]},
+            "achievements": [],  # top-5 rarest — этап 4
+        }
+        if not protected:
+            item.update({"user_id": user["id"], "telegram_id": user["telegram_id"], "username": user["username"]})
+        rows.append(item)
+    return {"enabled": s["ladder_enabled"], "protected": protected, "hide_names": hide_names, "items": rows}
+
+
 def list_recommendations(conn: sqlite3.Connection, status: str | None = None) -> list[dict]:
     sql = "SELECT * FROM ladder_recommendations"
     params = []

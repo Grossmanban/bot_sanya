@@ -152,7 +152,9 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 Сотрудник: `GET /api/ladder/me` (статус, lp {total, protected, bonus}, требования следующего статуса, неделя,
 предупреждения, исключения месяца, pending-рекомендации) · `GET /api/ladder/me/history?period=week|month|all`
-(статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей).
+(статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей) ·
+`GET /api/ladder/leaderboard` (место/статус/LP/недельная динамика; при защите не-стаффу без идентификаторов,
+при `ladder_hide_names` — анонимные имена).
 Админ: `GET /api/admin/ladder` (право `ladder`; обзор людей) · `GET /api/admin/ladder/recommendations?status=` ·
 `POST /api/admin/ladder/recommendations/{id}/decide` `{approve, target_status?, reason?, idempotency_key}`
 (повышение — на предложенный статус, 409 `lp_insufficient`; понижение — целевой ниже текущего) ·

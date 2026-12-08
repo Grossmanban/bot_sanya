@@ -1647,6 +1647,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def ladder_my_status_history(user: dict = Depends(current_user)):
         return {"items": ladder.status_history(conn, user["id"], staff_view=False)}
 
+    @api.get("/ladder/leaderboard")
+    async def ladder_leaderboard(user: dict = Depends(current_user)):
+        return ladder.leaderboard(conn, user)
+
     @api.get("/admin/ladder")
     async def admin_ladder(admin: dict = Depends(staff("ladder"))):
         return {"items": [{**it, "user": public_user(it["user"])} for it in ladder.overview(conn, admin)]}

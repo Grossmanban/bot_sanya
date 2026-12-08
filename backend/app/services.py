@@ -66,6 +66,16 @@ def new_key() -> str:
     return str(uuid.uuid4())
 
 
+def fresh_anon_no(conn: sqlite3.Connection) -> int:
+    """LADDER: a stable random anonymous number for the protected leaderboard (not the real id)."""
+    import random
+
+    while True:
+        n = random.randint(100, 999_999)
+        if not conn.execute("SELECT 1 FROM users WHERE ladder_anon_no = ?", (n,)).fetchone():
+            return n
+
+
 def _row(r: sqlite3.Row | None) -> dict | None:
     if r is None:
         return None
@@ -225,9 +235,9 @@ def ensure_admin(conn, telegram_id: int, first_name: str, last_name: str, userna
         if user is None:
             conn.execute(
                 """INSERT INTO users (telegram_id, username, first_name, last_name, status, role,
-                                      created_at, decided_at, welcome_sent)
-                   VALUES (?, ?, ?, ?, 'approved', 'admin', ?, ?, 1)""",
-                (telegram_id, username, first_name or "Админ", last_name or "", now_iso(), now_iso()),
+                                      created_at, decided_at, welcome_sent, ladder_anon_no)
+                   VALUES (?, ?, ?, ?, 'approved', 'admin', ?, ?, 1, ?)""",
+                (telegram_id, username, first_name or "Админ", last_name or "", now_iso(), now_iso(), fresh_anon_no(conn)),
             )
         elif user["role"] != "admin" or user["status"] != "approved":
             conn.execute(
@@ -265,9 +275,9 @@ def create_registration(conn, telegram_id: int, username: str | None, first_name
         if existing is not None:
             return existing, False
         cur = conn.execute(
-            """INSERT INTO users (telegram_id, username, first_name, last_name, created_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (telegram_id, username, first_name, last_name, now_iso()),
+            """INSERT INTO users (telegram_id, username, first_name, last_name, created_at, ladder_anon_no)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (telegram_id, username, first_name, last_name, now_iso(), fresh_anon_no(conn)),
         )
         log_event(conn, user_id=cur.lastrowid, actor_id=telegram_id, event_type="REGISTRATION_REQUESTED", key=new_key())
     return get_user(conn, cur.lastrowid), True

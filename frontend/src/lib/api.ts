@@ -1140,6 +1140,13 @@ export interface LpRecommendations {
   quality: { amount: number; category: string; deduct?: boolean; min?: number; max?: number } | null;
   performance: { amount: number; category: string; fulfillment: number } | null;
 }
+export interface LeaderboardRow {
+  place: number; status: LadderStatus; lp: LpBalance; name: string; inactive: boolean;
+  week_delta: number | null; week: { awarded: number; deducted: number; net: number };
+  achievements: { id: number; title: string; rarity: string; icon: string }[];
+  user_id?: number; telegram_id?: number; username?: string | null;
+}
+export interface Leaderboard { enabled: boolean; protected: boolean; hide_names: boolean; items: LeaderboardRow[] }
 export interface LadderHistoryItem {
   id: number; old_status: LadderStatus | null; new_status: LadderStatus; kind: "promotion" | "demotion" | "manual" | "initial";
   reason: string | null; changed_at: string; basis?: { weeks?: LadderWeek[]; lp?: number; exceptions?: number } | null;
@@ -1727,6 +1734,7 @@ export const api = {
   ladderMe: () => request<LadderMe>("/api/ladder/me"),
   ladderHistory: (period: "week" | "month" | "all") => request<LpJournal>(`/api/ladder/me/history?period=${period}`),
   ladderStatusHistory: () => request<{ items: LadderHistoryItem[] }>("/api/ladder/me/status-history"),
+  ladderLeaderboard: () => request<Leaderboard>("/api/ladder/leaderboard"),
 
   admin: {
     alice: (p: Product = "alice") => request<{ forum: { chat_id: number; title: string | null } | null;
