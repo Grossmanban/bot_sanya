@@ -373,6 +373,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         if approve and history:
             user = svc.get_user(conn, rec["user_id"])
             await notifier.ladder_status_changed(user, history)
+            await notifier.ladder_sync_tags(user)
 
     # ------------------------------------------------------------ LADDER achievement claims (01.12)
 

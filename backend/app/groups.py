@@ -248,6 +248,43 @@ async def bot_rights(bot, chat_id: int) -> dict:
             "error": None}
 
 
+async def set_member_tag(bot, chat_id: int, telegram_id: int, tag: str):
+    """01.12 LADDER: a status tag for a regular member. aiogram 3.17 predates setChatMemberTag (Bot API 10.x),
+    so the call goes raw through the existing session. The bot needs the can_manage_tags admin right (§14.5)."""
+    return await bot.session(bot.token, "setChatMemberTag",
+                             {"chat_id": chat_id, "user_id": telegram_id, "tag": tag})
+
+
+async def sync_tags(conn: sqlite3.Connection, bot, notifier, user: dict | None = None) -> int:
+    """Push every member's current LADDER status as their group tag (empty for blocked). Once per status change
+    and on a daily job; a missing can_manage_tags right warns the admins once, nothing else breaks."""
+    if bot is None or not app_settings.get_all(conn)["ladder_group_tags"]:
+        return 0
+    marks = ",".join("?" * len(MEMBER))
+    sql = (f"SELECT gm.user_id, gm.kind, u.telegram_id, u.ladder_status, u.account_state "
+           f"FROM group_members gm JOIN users u ON u.id = gm.user_id WHERE gm.state IN ({marks})")
+    params: list = list(MEMBER)
+    if user is not None:
+        sql += " AND gm.user_id = ?"
+        params.append(user["id"])
+    sent = 0
+    for r in conn.execute(sql, params).fetchall():
+        g = chat(conn, r["kind"])
+        if not g:
+            continue
+        tag = "" if r["account_state"] == "blocked" else r["ladder_status"]
+        try:
+            await set_member_tag(bot, g["chat_id"], r["telegram_id"], tag)
+            sent += 1
+        except TelegramAPIError:
+            if not app_settings.get_raw(conn, "ladder_tags_warned"):
+                app_settings.set_raw(conn, "ladder_tags_warned", "1")
+                await notifier.to_admins(
+                    "🪜 LADDER: не удалось поставить статусные теги в группе. Выдайте боту право "
+                    "«Управление тегами» (can_manage_tags): настройки группы → администраторы → бот.")
+    return sent
+
+
 async def check(conn: sqlite3.Connection, bot, user_ids: set[int] | None = None) -> int:
     """Ask Telegram about everyone (or these people) in both groups; returns how many answers were stored."""
     n = 0

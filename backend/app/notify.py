@@ -1701,6 +1701,11 @@ class Notifier:
             text += f"\nПричина: {escape(tx['annul_reason'])}"
         await self.send(user["telegram_id"], text)
 
+    async def ladder_sync_tags(self, user: dict) -> None:
+        from . import groups
+
+        await groups.sync_tags(self.conn, self.bot, self, user)
+
     async def achievement_claim_new(self, claim: dict) -> None:
         user, ach = claim["user"], claim["achievement"]
         text = (

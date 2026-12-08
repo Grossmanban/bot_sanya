@@ -77,6 +77,9 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     # 01.12 LADDER: Monday — evaluate the past week, form promotion/demotion recommendations, snapshot ranks
     await daily("ladder_weekly", cfg["ladder_enabled"], "09:00",
                 lambda: ladder_weekly(conn, notifier, today), weekday=0)
+    # 01.12 LADDER: push status tags to the Telegram groups (needs the bot's can_manage_tags right)
+    await daily("ladder_tags", cfg["ladder_enabled"] and cfg["ladder_group_tags"], "09:30",
+                lambda: groups.sync_tags(conn, notifier.bot, notifier))
     # 01.12 LADDER: a met achievement condition becomes a claim to confirm (every ~5 min)
     if cfg["ladder_enabled"] and _every(conn, "achievement_detect", now, minutes=5):
         from . import achievements

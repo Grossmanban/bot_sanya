@@ -1694,7 +1694,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         rec, history, changed = ladder.decide_recommendation(conn, admin, rec_id, body.approve, body.target_status,
                                                              body.reason, body.idempotency_key)
         if changed and body.approve and history:
-            notifier.spawn(notifier.ladder_status_changed(svc.get_user(conn, rec["user_id"]), history))
+            user = svc.get_user(conn, rec["user_id"])
+            notifier.spawn(notifier.ladder_status_changed(user, history))
+            notifier.spawn(notifier.ladder_sync_tags(user))
         return {"recommendation": ladder.public_rec(rec, conn) if rec else None, "changed": changed}
 
     @api.post("/admin/ladder/{uid}/exception")
@@ -1706,6 +1708,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/ladder/{uid}/status")
     async def admin_ladder_manual_status(uid: int, body: LadderManualStatusBody, admin: dict = Depends(staff("ladder"))):
         user, changed = ladder.manual_status(conn, admin, uid, body.status, body.reason, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.ladder_sync_tags(user))
         return {"user": public_user(user), "changed": changed}
 
     @api.post("/admin/ladder/{uid}/lp")
