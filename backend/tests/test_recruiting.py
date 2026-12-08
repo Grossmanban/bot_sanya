@@ -386,6 +386,7 @@ def test_referral_bonuses_follow_the_money_and_hide(conn, make_user):
     link = invites.current_ref(conn, friend)
     user, app = recruiting.submit(conn, {"id": 5201}, FORM, f"ref_{link['token']}")
     view = recruiting.referrals(conn, friend)[0]
+    assert view["name"] == "Пётр С."  # 08.12: «Имя Ф.» from the questionnaire's raw ФИО
     assert view["bonuses"] == [] and view["hidden"] is False
     conn.execute("UPDATE applications SET status = 'internship' WHERE id = ?", (app["id"],))
     app, tx, changed = recruiting.confirm_stage(conn, owner, app["id"], 1, 20, 500, svc.new_key())

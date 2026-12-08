@@ -1034,6 +1034,7 @@ def test_goals_progress_and_completion(conn, make_user):
     assert any("Цель выполнена" in t and "Лично Ане" in t for chat, t in n.sent if chat == a["telegram_id"])
     team_view = goals.view(conn, goals.get(conn, team["id"]), a)
     assert team_view["done"] and team_view["participants"][0]["done"]
+    assert team_view["participants"][0]["short_name"] == svc.short_name(svc.get_user(conn, team_view["participants"][0]["user_id"]))
 
     reports.review(conn, owner, sb["id"], "approve", svc.new_key())  # 30 + 10 = 40 < 50
     assert goals.check_completions(conn, THU) == []
@@ -1112,6 +1113,8 @@ def test_accumulative_scoreboard_and_finish(conn, make_user):
     e3, _ = events.submit(conn, a, ev["id"], 5, "p", svc.new_key(), now=at(THU, "12:30"))
     board = events.view(conn, ev, None, at(THU, "13:00"))["leaderboard"]
     assert [(r["name"].split()[1], r["score"], r["confirmed"]) for r in board] == [("Аня", 15, 10), ("Боря", 12, 0)]
+    # 08.12: the admin keeps the full name, the employee screen gets «Имя Ф.» alongside
+    assert [r["short_name"] for r in board] == ["Аня П.", "Боря П."]
     events.review(conn, owner, e2["id"], True, None, svc.new_key())
     events.review(conn, owner, e3["id"], False, "Не видно итога", svc.new_key())
     with pytest.raises(svc.ServiceError) as e:  # after the timer: closed for new entries

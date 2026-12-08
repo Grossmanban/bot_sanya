@@ -138,6 +138,7 @@ def test_profile_card_for_people_without_username(conn, make_user):
     assert r.json() == {"sent": True, "opens": True, "bot_username": "test_bot"}
     chat, text, markup = sent[-1]
     assert chat == 999 and str(plain["telegram_id"]) in text and "Нажмите на имя" not in text
+    assert "Без П." in text  # 08.12: the profile card shows «Имя Ф.»
     assert markup.inline_keyboard[0][0].url == f"tg://user?id={plain['telegram_id']}"
     # an employee may not ask about anyone; a stranger from the access log — only for those who see the log
     assert client.post("/api/profile-link", json={"telegram_id": plain["telegram_id"]},

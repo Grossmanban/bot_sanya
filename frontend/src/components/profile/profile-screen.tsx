@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { Archive, Bell, Gift, ChevronLeft, Crown, IdCard, Medal, Palette, ChevronRight, CreditCard, History, LoaderCircle, ShieldCheck, Trophy, Wallet } from "lucide-react";
+import { Archive, Bell, Gift, ChevronLeft, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, ShieldCheck, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -19,23 +19,18 @@ import { QuickAccess } from "./quick-access";
 import { ArchiveList } from "../archive";
 import { Referrals } from "./referrals";
 import { PersonForm, STATUS_TEXT, StatusPill } from "./person-form";
-import { CareerCard, CareerView, LeaderboardView } from "../ladder/career";
-import { AchievementsView } from "../ladder/achievements";
-
-type View = "main" | "history" | "penalties" | "requisites" | "archive" | "referrals" | "person" | "career" | "leaderboard" | "achievements";
+type View = "main" | "history" | "penalties" | "requisites" | "archive" | "referrals" | "person";
 
 export function ProfileScreen({
   user,
   pricing,
   onUserChange,
   botUsername,
-  ladderEnabled,
 }: {
   user: User;
   pricing: Pricing;
   onUserChange: (u: User) => void;
   botUsername?: string | null;
-  ladderEnabled?: boolean;
 }) {
   const [view, setView] = useState<View>("main");
   const { busy, run } = useAction();
@@ -45,9 +40,6 @@ export function ProfileScreen({
 
   useEffect(() => bindBackButton(view !== "main", () => setView("main")), [view]);
 
-  if (view === "career") return <CareerView onBack={() => setView("main")} />;
-  if (view === "leaderboard") return <LeaderboardView onBack={() => setView("main")} />;
-  if (view === "achievements") return <AchievementsView onBack={() => setView("main")} />;
   if (view === "history") return <HistoryView onBack={() => setView("main")} />;
   if (view === "penalties") return <PenaltiesView onBack={() => setView("main")} />;
   if (view === "requisites") return <RequisitesView onBack={() => setView("main")} />;
@@ -89,7 +81,7 @@ export function ProfileScreen({
           <Avatar user={user} className="size-16 rounded-2xl text-xl" />
           <div className="min-w-0">
             <h1 className="truncate font-display text-xl font-semibold">
-              {user.name}
+              {user.short_name ?? user.name}
             </h1>
             <p className="text-sm text-muted-foreground">
               {user.username ? `@${user.username}` : "без username"}
@@ -135,8 +127,6 @@ export function ProfileScreen({
               : `Запись в график закрыта, пока не включишь «Работаю».${offFor(user.status_days) ? ` Не работаешь: ${offFor(user.status_days)}.` : ""}`}
           </p>
         </section>
-
-        {ladderEnabled && <CareerCard user={user} onOpen={() => setView("career")} onLeaderboard={() => setView("leaderboard")} />}
       </div>
 
       <div className="min-w-0 space-y-4">
@@ -185,9 +175,6 @@ export function ProfileScreen({
             onClick={() => setView("penalties")}
           />
           <MenuRow icon={Archive} label="Архив целей и событий" onClick={() => setView("archive")} />
-          {ladderEnabled && <MenuRow icon={Trophy} label="Мой статус и LP" value={user.ladder_status} onClick={() => setView("career")} />}
-          {ladderEnabled && <MenuRow icon={Crown} label="Рейтинг команды" onClick={() => setView("leaderboard")} />}
-          {ladderEnabled && <MenuRow icon={Medal} label="Мои достижения" onClick={() => setView("achievements")} />}
         </section>
         {/* заказчик 18.11: история выходов — отдельным блоком, последним */}
         <section className="overflow-hidden rounded-3xl bg-card shadow-lift">

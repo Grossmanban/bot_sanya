@@ -52,7 +52,7 @@ function ArchivedEvent({ event: e }: { event: LiveEvent }) {
           <span className="block text-xs text-muted-foreground">{when} · {RULE(e)}</span>
           <span className="mt-1.5 block text-sm">
             {winners.length
-              ? <><Crown className="mr-1 inline size-4 text-wait" />{winners.map((w) => w.name).join(", ")}</>
+              ? <><Crown className="mr-1 inline size-4 text-wait" />{winners.map((w) => w.short_name ?? w.name).join(", ")}</>
               : <span className="text-muted-foreground">Победителей нет</span>}
           </span>
           {e.my.score > 0 && <span className="block text-xs text-muted-foreground">Мой результат: {e.my.confirmed} шт.{e.my.winner ? " · 👑 победа" : ""}</span>}

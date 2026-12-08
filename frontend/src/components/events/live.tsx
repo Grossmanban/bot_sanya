@@ -277,7 +277,7 @@ export function Leaderboard({ event }: { event: LiveEvent }) {
           <div className="flex items-center gap-3">
             <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg font-display text-sm font-semibold",
               r.place === 1 ? "bg-primary text-primary-foreground" : "bg-card")}>{r.place}</span>
-            <span className="min-w-0 flex-1 truncate font-medium">{r.winner && <Crown className="mr-1 inline size-4 text-wait" />}{r.name}</span>
+            <span className="min-w-0 flex-1 truncate font-medium">{r.winner && <Crown className="mr-1 inline size-4 text-wait" />}{r.short_name ?? r.name}</span>
             <span className="font-display font-semibold tabular">{r.score}</span>
           </div>
           <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-card">

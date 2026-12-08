@@ -111,6 +111,21 @@ def given_name(user: dict) -> str:
     return parts[0] if parts else (user.get("last_name") or "").strip()
 
 
+def short_name(user: dict) -> str:
+    """08.12: «Имя Ф.» — the employee-facing display (leaderboard, colleagues, profiles); the admin screens
+    keep full_name. The given name and the surname's first letter; without a surname — just the given name."""
+    last = (user.get("last_name") or "").strip()
+    return f"{given_name(user)} {last[0].upper()}." if last else given_name(user)
+
+
+def short_fio(text: str) -> str:
+    """A questionnaire's raw «Фамилия Имя Отчество» → «Имя Ф.» (the referrals list)."""
+    parts = (text or "").split()
+    if len(parts) < 2:
+        return (text or "").strip()
+    return f"{parts[1]} {parts[0][0].upper()}."
+
+
 def fio_text(text: str) -> str:
     """A questionnaire's raw «Фамилия Имя Отчество» → «Фамилия Имя О.» — display only, the stored text stays."""
     parts = (text or "").split()
@@ -956,7 +971,7 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
         iso = d.isoformat()
         colleagues, off = [], []
         for c in others.get(iso, []):
-            name = "Коллега" if hide_names else full_name(c)
+            name = "Коллега" if hide_names else short_name(c)
             if hide_names:
                 c = {**c, "first_name": ""}
             if c["status"] in DAY_OFF:

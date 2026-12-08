@@ -14,8 +14,10 @@ export interface User {
   telegram_id: number;
   first_name: string;
   last_name: string;
-  /** 19.11: «Фамилия Имя О.» — the one display style, composed on the server */
+  /** 19.11: «Фамилия Имя О.» — the admin display style, composed on the server */
   name: string;
+  /** 08.12: «Имя Ф.» — the employee-facing display, composed on the server */
+  short_name: string;
   username: string | null;
   status: "pending" | "approved" | "rejected";
   /** effective role: owners come from the server config (ADMIN_IDS) */
@@ -510,7 +512,7 @@ export interface LiveEvent extends Lifecycle {
   status: "active" | "finished" | "cancelled";
   phase: "upcoming" | "live" | "review" | "finished" | "cancelled";
   network: string | null;
-  leaderboard: { user_id: number; name: string; score: number; confirmed: number; pending: number; place: number; winner: boolean; out: boolean }[];
+  leaderboard: { user_id: number; name: string; short_name: string; score: number; confirmed: number; pending: number; place: number; winner: boolean; out: boolean }[];
   winners_count: number;
   finished_at: string | null;
   created_at: string;
@@ -587,7 +589,7 @@ export interface Goal extends Lifecycle {
   person?: string;
   progress: number;
   total: number;
-  participants: { user_id: number; name: string; volume: number; done: boolean; annulled: boolean; annul_reason: string | null;
+  participants: { user_id: number; name: string; short_name: string; volume: number; done: boolean; annulled: boolean; annul_reason: string | null;
     /** a point goal: this fact is still under review */
     on_review?: boolean }[];
   /** a point's daily norm: the point, when its day starts, the day counted now, «каждый день», the day's plan */

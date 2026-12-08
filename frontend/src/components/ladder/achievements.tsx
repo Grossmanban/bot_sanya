@@ -58,15 +58,17 @@ function Card({ a }: { a: Achievement }) {
   );
 }
 
-export function AchievementsView({ onBack }: { onBack: () => void }) {
+export function AchievementsView({ onBack }: { onBack?: () => void }) {
   const { data } = useLoad(() => api.ladderMyAchievements(), []);
   const got = (data?.catalog ?? []).filter((a) => a.confirmed).length;
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <div className="mb-5 flex items-center gap-2">
-        <button onClick={onBack} className="press -ml-2 grid size-10 place-items-center rounded-full hover:bg-muted" aria-label="Назад">
-          <ChevronLeft className="size-5" />
-        </button>
+        {onBack && (
+          <button onClick={onBack} className="press -ml-2 grid size-10 place-items-center rounded-full hover:bg-muted" aria-label="Назад">
+            <ChevronLeft className="size-5" />
+          </button>
+        )}
         <h1 className="font-display text-xl font-semibold">Мои достижения</h1>
       </div>
       {data && (

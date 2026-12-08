@@ -506,7 +506,8 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
             (user["id"], first)).fetchone()
         item = {
             "place": place, "status": user["ladder_status"], "lp": balance(user),
-            "name": (f"Сотрудник №{user['ladder_anon_no']}" if hide_names else svc.full_name(user)),
+            # 08.12: the ranking is an employee screen — «Имя Ф.» for everyone, anonymity unchanged
+            "name": (f"Сотрудник №{user['ladder_anon_no']}" if hide_names else svc.short_name(user)),
             "inactive": user["account_state"] == "paused" or user["work_status"] == "not_working",
             "week_delta": (prev[user["id"]] - place) if user["id"] in prev else None,
             "week": {"awarded": week_tx["awarded"], "deducted": week_tx["deducted"],

@@ -145,7 +145,8 @@ def leaderboard(conn: sqlite3.Connection, event: dict) -> list[dict]:
     for r in rows.values():
         user = svc.get_user(conn, r["user_id"])
         score = r["confirmed"] + r["pending"] if event["mode"] == "accumulative" else max(r["confirmed"], r["pending"])
-        out.append({**r, "name": svc.full_name(user), "score": score, "out": r["rejected"] >= event["max_attempts"]})
+        out.append({**r, "name": svc.full_name(user), "short_name": svc.short_name(user),
+                    "score": score, "out": r["rejected"] >= event["max_attempts"]})
     if event["mode"] == "first_to_reach":
         out.sort(key=lambda r: (r["winner_at"] is None, r["winner_at"] or "", -r["score"], r["name"]))
     else:
@@ -203,7 +204,7 @@ def view(conn: sqlite3.Connection, event: dict, viewer: dict | None = None, now:
         "buffer_min": event["buffer_min"], "status": event["status"], "phase": phase,
         "network": (networks.get(conn, event["network_id"]) or {}).get("name") if event["network_id"] else None,
         "product": event.get("product"),
-        "leaderboard": [{k: r[k] for k in ("user_id", "name", "score", "confirmed", "pending", "place", "winner", "out")}
+        "leaderboard": [{k: r[k] for k in ("user_id", "name", "short_name", "score", "confirmed", "pending", "place", "winner", "out")}
                         for r in board],
         "winners_count": sum(r["winner"] for r in board),
         "my": {"score": me["score"] if me else 0, "confirmed": me["confirmed"] if me else 0, "winner": won,

@@ -1404,7 +1404,7 @@ class Notifier:
         says so honestly and gives the ID. Returns {"sent": bool, "opens": bool | None}."""
         from aiogram.exceptions import TelegramBadRequest
 
-        name = " ".join(x for x in (person.get("first_name"), person.get("last_name")) if x) or "Без имени"
+        name = svc.short_name(person) or "Без имени"
         tg_id = int(person["telegram_id"])
         head = (f"👤 <b>{escape(name)}</b>\n"
                 + (f"@{escape(person['username'])}\n" if person.get("username") else "Username нет\n")

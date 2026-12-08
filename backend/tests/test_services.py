@@ -218,7 +218,7 @@ def test_week_view_shows_colleagues_and_flags(conn, make_user):
     assert week["start"] == "2026-10-12" and week["end"] == "2026-10-18"
     sat = week["days"][5]
     assert sat["date"] == SAT.isoformat() and sat["my_shift"] is None
-    assert sat["colleagues"][0]["name"] == "Бургер Ваня" and sat["colleagues"][0]["start_time"] == "14:00"
+    assert sat["colleagues"][0]["name"] == "Ваня Б." and sat["colleagues"][0]["start_time"] == "14:00"
     assert sat["colleagues_off"][0]["first_name"] == "Вера"
     assert week["days"][0]["is_past"] and week["days"][2]["is_today"]
 
@@ -391,3 +391,8 @@ def test_name_format_one_style(conn, make_user):
     assert svc.full_name(plain) == "Кузнецова Мария"
     assert svc.fio_text("Сидоров Пётр Ильич") == "Сидоров Пётр И."
     assert svc.fio_text("Кузнецова Мария") == "Кузнецова Мария"
+    # 08.12: «Имя Ф.» — the employee-facing display (the admin screens keep full_name)
+    assert svc.short_name(petr) == "Пётр С." and svc.short_name(plain) == "Мария К."
+    assert svc.short_name({"first_name": "Мадонна", "last_name": ""}) == "Мадонна"
+    assert svc.short_fio("Сидоров Пётр Ильич") == "Пётр С."
+    assert svc.short_fio("Кузнецова Мария") == "Мария К." and svc.short_fio("Мадонна") == "Мадонна"

@@ -1,6 +1,7 @@
 """01.12 LADDER (docs/tz-ladder.md §12–13): лидерборд LP — сортировка по общему балансу, мгновенный пересчёт
 после операций, недельная динамика мест, неактивные помечены, уволенные/скрытые исключены, BROKE/0 видны;
-два независимых тумблера защиты и серверное сокрытие идентификаторов от не-стаффа."""
+два независимых тумблера защиты и серверное сокрытие идентификаторов от не-стаффа.
+08.12: имя в рейтинге — «Имя Ф.» для всех смотрящих (это экран сотрудника, не админка)."""
 
 from datetime import timedelta
 
@@ -27,12 +28,13 @@ def test_sorting_and_immediate_recompute(conn, make_user):
     set_lp(conn, b["id"], 100)
     set_lp(conn, c["id"], 200)
     view = ladder.leaderboard(conn, owner)
-    names = [i["name"].split()[1] for i in view["items"]]
-    assert names.index("Анна") < names.index("Вера") < names.index("Борис")
+    ids = [i["user_id"] for i in view["items"]]
+    assert ids.index(a["id"]) < ids.index(c["id"]) < ids.index(b["id"])
+    assert next(i for i in view["items"] if i["user_id"] == a["id"])["name"] == "Анна П."
     tid = conn.execute("SELECT id FROM lp_templates WHERE title = 'Прочее' AND kind = 'award'").fetchone()["id"]
     lp.op(conn, owner, b["id"], "award", tid, None, 250, "x", None, key())  # Борис 350 — сразу первый
-    names = [i["name"].split()[1] for i in ladder.leaderboard(conn, owner)["items"]]
-    assert names.index("Борис") < names.index("Анна") < names.index("Вера")
+    ids = [i["user_id"] for i in ladder.leaderboard(conn, owner)["items"]]
+    assert ids.index(b["id"]) < ids.index(a["id"]) < ids.index(c["id"])
 
 
 def test_inactive_excluded_and_newcomers(conn, make_user):
@@ -49,11 +51,11 @@ def test_inactive_excluded_and_newcomers(conn, make_user):
     conn.execute("UPDATE users SET account_state = 'blocked' WHERE id = ?", (blocked["id"],))
     conn.execute("UPDATE users SET hidden_at = 't' WHERE id = ?", (hidden["id"],))
     view = ladder.leaderboard(conn, owner)
-    names = {i["name"].split()[1]: i for i in view["items"]}
-    assert "Уволен" not in names and "Скрытый" not in names
-    assert names["Пауза"]["inactive"] and names["НеРаботает"]["inactive"]
-    assert not names["Активный"]["inactive"]
-    assert names["Новичок"]["lp"]["total"] == 0 and names["Новичок"]["status"] == "BROKE"
+    by = {i["user_id"]: i for i in view["items"]}
+    assert blocked["id"] not in by and hidden["id"] not in by
+    assert by[paused["id"]]["inactive"] and by[notworking["id"]]["inactive"]
+    assert not by[active["id"]]["inactive"]
+    assert by[newbie["id"]]["lp"]["total"] == 0 and by[newbie["id"]]["status"] == "BROKE"
 
 
 def test_week_delta(conn, make_user):
@@ -65,9 +67,9 @@ def test_week_delta(conn, make_user):
     ladder.snapshot_ranks(conn, prev)                 # Анна 1, Борис 2
     set_lp(conn, b["id"], 500)                        # Борис обгоняет
     view = ladder.leaderboard(conn, owner)
-    by = {i["name"].split()[1]: i for i in view["items"]}
-    assert by["Борис"]["week_delta"] == 1             # поднялся на 1
-    assert by["Анна"]["week_delta"] == -1             # опустилась на 1
+    by = {i["user_id"]: i for i in view["items"]}
+    assert by[b["id"]]["week_delta"] == 1             # поднялся на 1
+    assert by[a["id"]]["week_delta"] == -1            # опустилась на 1
 
 
 def test_protection_combinations_and_server_strip(conn, make_user):
@@ -87,10 +89,10 @@ def test_protection_combinations_and_server_strip(conn, make_user):
         if hide:
             assert row["name"] == f"Сотрудник №{anon}"
         else:
-            assert row["name"].split()[1] == "Цель"
-        # стафф всегда видит реальные данные и идентификаторы
+            assert row["name"] == "Цель П."
+        # стафф всегда видит идентификаторы; имя — «Имя Ф.» как у всех (08.12)
         staff_row = next(i for i in ladder.leaderboard(conn, owner)["items"] if i["lp"]["total"] == 500)
-        assert staff_row["user_id"] == u["id"] and staff_row["name"].split()[1] == "Цель"
+        assert staff_row["user_id"] == u["id"] and staff_row["name"] == "Цель П."
     assert anon != u["id"]                            # условный номер не раскрывает id
 
 

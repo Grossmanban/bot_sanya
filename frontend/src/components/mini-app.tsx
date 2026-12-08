@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Briefcase, CalendarDays, ExternalLink, GraduationCap, ShieldCheck, Trophy, UserRound } from "lucide-react";
+import { Briefcase, CalendarDays, Crown, ExternalLink, GraduationCap, ShieldCheck, Trophy, UserRound } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
 import { api, isStaff, ROLE_TITLES, type Me, type User } from "@/lib/api";
 import { getThemePref, initData, openTelegramLinkSafe, setBotUsername, setThemePref, setupWebApp, tapHaptic, type ThemePref } from "@/lib/telegram";
@@ -23,8 +23,11 @@ import { TrainingScreen } from "./training/training-screen";
 import { Avatar } from "./avatar";
 import { ThemeButton, ThemeChoice } from "./theme-toggle";
 import { ProfileFallback } from "./profile-fallback";
+import { CareerScreen } from "./ladder/career-screen";
+import { StatusEmblem } from "./ladder/emblem";
+import { STATUS_META } from "./ladder/shared";
 
-type Tab = "schedule" | "work" | "training" | "events" | "profile" | "admin";
+type Tab = "schedule" | "work" | "training" | "events" | "career" | "profile" | "admin";
 
 // ТЗ 28.10 §8 (В24): Работа, График, (Обучение), События, Профиль, Админ — unavailable ones are hidden
 const TABS: { id: Tab; label: string; icon: typeof CalendarDays }[] = [
@@ -32,6 +35,7 @@ const TABS: { id: Tab; label: string; icon: typeof CalendarDays }[] = [
   { id: "schedule", label: "График", icon: CalendarDays },
   { id: "training", label: "Обучение", icon: GraduationCap },
   { id: "events", label: "События", icon: Trophy },
+  { id: "career", label: "Карьера", icon: Crown },
   { id: "profile", label: "Профиль", icon: UserRound },
   { id: "admin", label: "Админ", icon: ShieldCheck },
 ];
@@ -50,6 +54,20 @@ function GlobalLink({ link, className }: { link: { title: string; url: string };
     <button type="button" onClick={(e) => { e.stopPropagation(); tapHaptic(); openTelegramLinkSafe(link.url); }}
             className={cn("press inline-flex max-w-[42vw] shrink-0 items-center gap-1 rounded-full bg-primary px-2.5 py-0.5 text-[11px] font-semibold text-primary-foreground", className)}>
       <span className="truncate">{link.title}</span><ExternalLink className="size-3 shrink-0" />
+    </button>
+  );
+}
+
+/** 08.12: the career status in the top bar — a compact emblem chip that opens the «Карьера» tab. */
+function CareerChip({ status, onClick, className }: { status?: User["ladder_status"]; onClick: () => void; className?: string }) {
+  const s = status ?? "BROKE";
+  const m = STATUS_META[s];
+  return (
+    <button type="button" onClick={() => { tapHaptic(); onClick(); }}
+            className={cn("press flex items-center gap-1 rounded-full py-0.5 pr-2 pl-1 text-[10px] font-bold tracking-wide", className)}
+            style={{ color: m.fg, background: m.bg, boxShadow: `inset 0 0 0 1px ${m.ring}55` }}>
+      <StatusEmblem status={s} size={18} animated={false} />
+      [{s}]
     </button>
   );
 }
@@ -76,6 +94,10 @@ export function MiniApp() {
     if (link?.open === "schedule") {
       writeSession("tab", "schedule");
       return "schedule";
+    }
+    if (link?.open === "career") {
+      writeSession("tab", "career");
+      return "career";
     }
     return (readSession("tab") as Tab | null) ?? "schedule";
   });
@@ -154,6 +176,7 @@ export function MiniApp() {
     // the events tab appears while there is an active (or just finished) event for this person
     // «Работа» appears with access to at least one product (ТЗ 27.10 §28)
     const tabs = TABS.filter((t) => (t.id !== "admin" || staff) && (t.id !== "events" || (me.events ?? 0) > 0)
+      && (t.id !== "career" || !!me.ladder_enabled)
       && (t.id !== "work" || (me.products?.length ?? 0) > 0) && (t.id !== "training" || !!me.training || (me.manuals ?? 0) > 0))
       .map((t) => (t.id === "admin" ? { ...t, label: STAFF_TAB[user.role] } : t));
     const working = user.work_status === "working";
@@ -195,7 +218,7 @@ export function MiniApp() {
           >
             <Avatar user={user} className="size-10 rounded-xl text-sm" />
             <span className="min-w-0">
-              <span className="block truncate font-semibold">{user.name}</span>
+              <span className="block truncate font-semibold">{user.short_name ?? user.name}</span>
               <span className={cn("flex items-center gap-1.5 text-xs", working ? "text-go" : "text-muted-foreground")}>
                 <span className={cn("size-1.5 rounded-full", working ? "bg-go" : "bg-idle")} />
                 {user.account_state === "paused" ? "На паузе" : working ? "Работаю" : "Не работаю"}
@@ -205,6 +228,7 @@ export function MiniApp() {
               </span>
             </span>
           </button>
+          {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} className="mt-2 ml-3 self-start" />}
         </aside>
 
         <div className="flex min-h-dvh min-w-0 flex-col">
@@ -218,18 +242,21 @@ export function MiniApp() {
                 {me.global_link && <GlobalLink link={me.global_link} />}
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <ThemeButton />
-              <button
-                onClick={() => go("profile")}
-                className={cn(
-                  "press flex items-center gap-2 rounded-full py-1 pr-1 pl-3 text-xs font-semibold",
-                  working ? "bg-go-soft text-go" : "bg-muted text-muted-foreground",
-                )}
-              >
-                {user.account_state === "paused" ? "На паузе" : working ? "Работаю" : "Не работаю"}
-                <Avatar user={user} className="size-7 rounded-full text-[11px]" />
-              </button>
+            <div className="flex shrink-0 flex-col items-end gap-1">
+              <div className="flex items-center gap-2">
+                <ThemeButton />
+                <button
+                  onClick={() => go("profile")}
+                  className={cn(
+                    "press flex items-center gap-2 rounded-full py-1 pr-1 pl-3 text-xs font-semibold",
+                    working ? "bg-go-soft text-go" : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {user.account_state === "paused" ? "На паузе" : working ? "Работаю" : "Не работаю"}
+                  <Avatar user={user} className="size-7 rounded-full text-[11px]" />
+                </button>
+              </div>
+              {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} />}
             </div>
           </header>
 
@@ -239,9 +266,10 @@ export function MiniApp() {
                               internship={me.internship} />
             )}
             {tab === "events" && <EventsScreen />}
+            {tab === "career" && <CareerScreen />}
             {tab === "training" && <TrainingScreen trainer={!!me.training} manuals={me.manuals ?? 0} />}
             {tab === "work" && <WorkScreen products={me.products ?? []} working={working} onOpenProfile={() => go("profile")} />}
-            {tab === "profile" && <ProfileScreen user={user} pricing={me.pricing!} onUserChange={updateUser} botUsername={me.bot_username} ladderEnabled={!!me.ladder_enabled} />}
+            {tab === "profile" && <ProfileScreen user={user} pricing={me.pricing!} onUserChange={updateUser} botUsername={me.bot_username} />}
             {tab === "admin" && staff && <AdminScreen me={user} caps={me.capabilities ?? []} network={me.network} manageable={me.manageable_products ?? []} productsEnabled={!!me.products_enabled} />}
           </main>
         </div>

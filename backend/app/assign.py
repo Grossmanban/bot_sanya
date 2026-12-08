@@ -225,12 +225,6 @@ def _allowance_text(bonus: dict | None, weekday: int) -> str:
     return f"💰 Надбавка на точке: {steps} ({days})."
 
 
-def _short_name(u: dict) -> str:
-    """«Имя Ф.» for the roster: the given name and the surname's first letter."""
-    last = (u.get("last_name") or "").strip()
-    return f"{svc.given_name(u)} {last[0]}." if last else svc.given_name(u)
-
-
 def _bonus_tag(bonus: dict, weekday: int) -> str:
     """The point's allowance as a compact roster tag «(+500 ₽ за 21 сделанных за день)» — only when it acts
     on this weekday; no allowance or a different weekday — empty, the roster says nothing about a bonus."""
@@ -244,7 +238,7 @@ def _roster(shifts: list[dict], points: list[dict], weekday: int) -> str:
     """{распределение} (01.12): the day's points in catalog order, each with its people as «• Имя Ф.» —
     no times, volumes or handles. A point whose allowance acts on this weekday carries its tag.
     Empty points are skipped; shifts without a point go last under «Точка не назначена» so nobody is lost."""
-    names = lambda group: "\n".join(f"• {escape(_short_name(s))}" for s in sorted(group, key=svc.full_name))  # noqa: E731
+    names = lambda group: "\n".join(f"• {escape(svc.short_name(s))}" for s in sorted(group, key=svc.full_name))  # noqa: E731
     blocks, left = [], list(shifts)
     for p in points:
         key = p["name"].casefold()

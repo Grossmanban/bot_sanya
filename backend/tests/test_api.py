@@ -139,6 +139,7 @@ def test_team_endpoints(client, conn):
     newbie, _ = svc.create_registration(conn, 50, "new", "Новый", "Человек")
     team = client.get("/api/admin/team", headers=owner_h).json()["items"]
     assert team[0]["status"] == "pending" and any(u["is_owner"] for u in team)
+    assert all(u["short_name"] == svc.short_name(u) and u["name"] == svc.full_name(u) for u in team)  # 08.12: both formats
     r = client.post(f"/api/admin/team/{newbie['id']}/access", json={"allow": True, "idempotency_key": key()}, headers=owner_h)
     assert r.json()["user"]["status"] == "approved"
     r = client.post(f"/api/admin/team/{newbie['id']}/role", json={"role": "admin", "idempotency_key": key()}, headers=owner_h)

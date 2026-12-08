@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-01 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-08 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -153,8 +153,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 Сотрудник: `GET /api/ladder/me` (статус, lp {total, protected, bonus}, требования следующего статуса, неделя,
 предупреждения, исключения месяца, pending-рекомендации) · `GET /api/ladder/me/history?period=week|month|all`
 (статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей) ·
-`GET /api/ladder/leaderboard` (место/статус/LP/недельная динамика; при защите не-стаффу без идентификаторов,
-при `ladder_hide_names` — анонимные имена).
+`GET /api/ladder/leaderboard` (место/статус/LP/недельная динамика; имя — «Имя Ф.» для всех смотрящих (08.12);
+при защите не-стаффу без идентификаторов, при `ladder_hide_names` — анонимные имена).
 Админ: `GET /api/admin/ladder` (право `ladder`; обзор людей) · `GET /api/admin/ladder/recommendations?status=` ·
 `POST /api/admin/ladder/recommendations/{id}/decide` `{approve, target_status?, reason?, idempotency_key}`
 (повышение — на предложенный статус, 409 `lp_insufficient`; понижение — целевой ниже текущего) ·
@@ -226,3 +226,9 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
   скрытые исключены из рассылок, напоминаний, мастера выплат и пикеров.
 - 2026-12-01 — `POST /api/admin/team/{uid}/schedule-exempt` («Не требовать график», миграция 55, `schedule_exempt`
   в карточках); `user_ids` в `POST /api/admin/assign/notice` — тестовая рассылка выбранным людям.
+- 2026-12-08 — формат «Имя Ф.» на экранах сотрудника (админка осталась на «Фамилия Имя О.»): `public_user` несёт
+  **оба** поля — `name` (полное) и `short_name` («Имя Ф.», `svc.short_name`); `GET /api/ladder/leaderboard`,
+  коллеги в `GET /api/schedule/week` и `GET /api/me/referrals` отдают короткое имя в `name`; в рейтинге событий
+  (`events.view.leaderboard`) и участниках целей — поле `short_name` рядом с полным `name`; карточка профиля
+  без username (`POST /api/profile-link`) показывает «Имя Ф.». Хелперы `svc.short_name`/`svc.short_fio`
+  (ростер распределения `assign._roster` переведён на `svc.short_name`).

@@ -1,56 +1,29 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, Crown, TrendingDown, TrendingUp } from "lucide-react";
-import { api, type LeaderboardRow, type User } from "@/lib/api";
+import { ChevronLeft, ChevronRight, TrendingDown, TrendingUp } from "lucide-react";
+import { api, type LeaderboardRow } from "@/lib/api";
 import { useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AchievementIcon, RARITY_META } from "./achievements";
 import { StatusEmblem } from "./emblem";
-import { balanceOf, LpBalanceView, StatusChip } from "./shared";
+import { LpBalanceView, StatusChip } from "./shared";
 
-function BackHeader({ title, onBack }: { title: string; onBack: () => void }) {
+function BackHeader({ title, onBack }: { title: string; onBack?: () => void }) {
   return (
     <div className="mb-5 flex items-center gap-2">
-      <button onClick={onBack} className="press -ml-2 grid size-10 place-items-center rounded-full hover:bg-muted" aria-label="Назад">
-        <ChevronLeft className="size-5" />
-      </button>
+      {onBack && (
+        <button onClick={onBack} className="press -ml-2 grid size-10 place-items-center rounded-full hover:bg-muted" aria-label="Назад">
+          <ChevronLeft className="size-5" />
+        </button>
+      )}
       <h1 className="font-display text-xl font-semibold">{title}</h1>
     </div>
   );
 }
 
 const PERIODS = [["week", "Неделя"], ["month", "Месяц"], ["all", "Всё время"]] as const;
-
-/** The profile hero card: emblem, status, LP balance, a way into the full career screen. */
-export function CareerCard({ user, onOpen, onLeaderboard }: { user: User; onOpen: () => void; onLeaderboard: () => void }) {
-  const status = user.ladder_status ?? "BROKE";
-  return (
-    <section className="row-in overflow-hidden rounded-3xl bg-hero p-5 text-white shadow-lift md:p-6">
-      <div className="flex items-center gap-4">
-        <StatusEmblem status={status} size={56} />
-        <div className="min-w-0 flex-1">
-          <p className="text-xs uppercase tracking-wide text-white/60">Карьера · LADDER</p>
-          <p className="font-display text-lg font-semibold">[{status}] {user.name}</p>
-        </div>
-      </div>
-      <div className="mt-4 grid grid-cols-3 gap-2 rounded-2xl bg-white/10 p-3 text-center text-sm">
-        <div><p className="text-xs text-white/60">Всего LP</p><p className="font-semibold tabular">{user.lp_total ?? 0}</p></div>
-        <div><p className="text-xs text-white/60">Защищённые</p><p className="font-semibold tabular">{balanceOf(status, user.lp_total).protected}</p></div>
-        <div><p className="text-xs text-white/60">Бонусные</p><p className="font-semibold tabular">{balanceOf(status, user.lp_total).bonus}</p></div>
-      </div>
-      <div className="mt-4 flex gap-2">
-        <button onClick={() => { tapHaptic(); onOpen(); }} className="press h-11 flex-1 rounded-xl bg-white/15 text-sm font-semibold hover:bg-white/25">
-          Мой статус и LP
-        </button>
-        <button onClick={() => { tapHaptic(); onLeaderboard(); }} className="press flex h-11 items-center justify-center gap-1.5 rounded-xl bg-white/15 px-4 text-sm font-semibold hover:bg-white/25">
-          <Crown className="size-4" /> Рейтинг
-        </button>
-      </div>
-    </section>
-  );
-}
 
 function Criterion({ label, value, target, ok, suffix }: { label: string; value: number; target: number; ok: boolean; suffix?: string }) {
   const pct = target > 0 ? Math.min(100, (value / target) * 100) : 100;
@@ -67,7 +40,7 @@ function Criterion({ label, value, target, ok, suffix }: { label: string; value:
   );
 }
 
-export function CareerView({ onBack }: { onBack: () => void }) {
+export function CareerView({ onBack }: { onBack?: () => void }) {
   const { data: me } = useLoad(() => api.ladderMe(), []);
   const [period, setPeriod] = useState<"week" | "month" | "all">("all");
   const { data: journal } = useLoad(() => api.ladderHistory(period), [period]);
@@ -156,7 +129,7 @@ function Delta({ d }: { d: number | null }) {
     : <span className="flex items-center gap-0.5 text-xs font-semibold text-cancel"><TrendingDown className="size-3.5" />{-d}</span>;
 }
 
-export function LeaderboardView({ onBack }: { onBack: () => void }) {
+export function LeaderboardView({ onBack }: { onBack?: () => void }) {
   const { data } = useLoad(() => api.ladderLeaderboard(), []);
   const rows = data?.items ?? [];
   const jump = (r: LeaderboardRow) => {
