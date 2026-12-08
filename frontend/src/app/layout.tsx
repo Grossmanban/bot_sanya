@@ -25,6 +25,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         {/* Telegram Mini App SDK: provides window.Telegram.WebApp (initData, theme, haptics, fullscreen) */}
         {/* eslint-disable-next-line @next/next/no-sync-scripts */}
         <script src="https://telegram.org/js/telegram-web-app.js?59" />
+        {/* 08.12: warm the LADDER emblem cache once at load — tab switches never re-fetch them */}
+        <link rel="preload" as="image" href="/ladder/broke.png" />
+        <link rel="preload" as="image" href="/ladder/grinder.png" />
+        <link rel="preload" as="image" href="/ladder/champ.png" />
+        <link rel="preload" as="image" href="/ladder/hustler.png" />
+        <link rel="preload" as="image" href="/ladder/prime.png" />
       </head>
       <body>{children}</body>
     </html>

@@ -448,3 +448,23 @@ def test_the_work_status_route_needs_a_superior(client, conn, make_user):
     r = client.post(f"/api/admin/team/{alien['id']}/work-status", json={"work_status": "working", "idempotency_key": key()},
                     headers=owner_h)
     assert r.status_code == 200 and r.json()["user"]["work_status"] == "working"
+
+
+def test_spa_static_cache_headers(conn, tmp_path, monkeypatch):
+    """08.12: эмблемы LADDER кэшируются (переключение вкладок рисует из кэша, а не из сети),
+    остальная статика перепроверяется, хэш-бандлы Next — immutable."""
+    (tmp_path / "index.html").write_text("<html></html>")
+    (tmp_path / "ladder").mkdir()
+    (tmp_path / "ladder" / "broke.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "_next" / "static").mkdir(parents=True)
+    (tmp_path / "_next" / "static" / "a.js").write_text("x")
+    (tmp_path / "other.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    from dataclasses import replace
+
+    from app import api as api_mod
+    monkeypatch.setattr(api_mod, "settings", replace(settings, frontend_dist=str(tmp_path)))
+    c = TestClient(create_app(conn, Notifier(None, conn), "test_bot"))
+    assert c.get("/ladder/broke.png").headers["cache-control"] == "public, max-age=300"
+    assert c.get("/_next/static/a.js").headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert c.get("/other.png").headers["cache-control"] == "no-cache"
+    assert c.get("/").headers["cache-control"] == "no-cache"

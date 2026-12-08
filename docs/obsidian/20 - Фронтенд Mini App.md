@@ -4,7 +4,7 @@
 
 ## Устройство
 
-- Next.js 15 + React 19 + shadcn/ui (radix) + Tailwind 4 + lucide. `npm run build` → **static export** в `frontend/out` — его раздаёт бэкенд ([[01 - Архитектура и стек]]). `npm run dev` — прокси `/api` на :8000.
+- Next.js 15 + React 19 + shadcn/ui (radix) + Tailwind 4 + lucide. `npm run build` → **static export** в `frontend/out` — его раздаёт бэкенд ([[01 - Архитектура и стек]]): `/_next/static/` — `immutable`, `/ladder/*.png` (эмблемы LADDER) — `max-age=300` + preload в `layout.tsx`, прочее — `no-cache`. `npm run dev` — прокси `/api` на :8000.
 - SDK Telegram загружается синхронно в `<head>`; вне Telegram — экран «Откройте из Telegram» (API без initData = 401).
 - Вход: `MiniApp` грузит `GET /api/me`. Незарегистрированным — анкета (`register/register.tsx`) или «Нет доступа» (access-screens). Кандидат видит статус анкеты.
 - **Вкладки** (`mini-app.tsx` TABS): «Работа» (по `products`), «График», «Обучение» (по `training`/`manuals`), «События» (пока есть активные), **«Карьера»** (08.12, при включённом LADDER — `ladder/career-screen.tsx`, сегменты «Статус и LP» / «Рейтинг» / «Достижения»; LADDER больше не живёт в «Профиле»), «Профиль», вкладка руководителя — «Админ» у owner/admin, «Тренер» у тренера, «Инструктор» у инструктора (`STAFF_TAB`). Открытая вкладка переживает перезагрузку (`sessionStorage`), кнопка из бота `?open=events` открывает «Админ → События» с подсвеченной заявкой, `?open=career` — вкладку «Карьера». Нижняя панель сама делит ширину на число вкладок; на экранах уже 360px подписи неактивных вкладок скрыты.

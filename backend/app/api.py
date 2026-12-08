@@ -3417,7 +3417,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         async def spa(path: str):
             file = (dist / path).resolve()
             if path and file.is_file() and dist in file.parents:
-                cache = "public, max-age=31536000, immutable" if path.startswith("_next/static/") else "no-cache"
+                # 08.12: emblem PNGs are cached briefly so tab switches paint from cache, not the network
+                cache = ("public, max-age=31536000, immutable" if path.startswith("_next/static/")
+                         else "public, max-age=300" if path.startswith("ladder/") else "no-cache")
                 return FileResponse(file, headers={"Cache-Control": cache})
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 

@@ -146,11 +146,15 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
   статус, **«Имя Ф.»/аноним** (08.12), LP, недельная динамика ↑/↓/—, «Неактивен», топ-3 особое оформление, переход
   в профиль только если защита выключена и есть username). `onBack` у видов необязателен (вкладка — без «назад»).
 - **`components/ladder/emblem.tsx`**: `StatusEmblem` — **графика заказчика** (08.12): по PNG на статус
-  в `frontend/public/ladder/{broke,grinder,champ,hustler,prime}.png` (исходники в `art/ladder/`, 1024×1024 RGBA),
+  в `frontend/public/ladder/{broke,grinder,champ,hustler,prime}.png` (исходники в `art/ladder/`, 1024×1024 RGBA;
+  рабочие копии уменьшены до 256×256 ~80 КБ — мобильная сеть не тянет 9 МБ на пять картинок),
   уличный стиль с названием статуса внутри картинки. Компонент рендерит `<img>` (API `{status, size, animated}`
   прежний, поэтому графика стоит везде: экран статуса 96px, рейтинг 56px, чип шапки 22px); блик — CSS-полоса
   `.ladder-shine`, замаскированная альфой самой картинки (`mask-image`), PRIME быстрее; свечение
-  PRIME/HUSTLER — drop-shadow в цветах `STATUS_META` (палитра не менялась).
+  PRIME/HUSTLER — drop-shadow в цветах `STATUS_META` (палитра не менялась). Против «перезагрузки» эмблем
+  при переключении вкладок: `link rel=preload as=image` на все пять в `app/layout.tsx` (прогрев кэша при входе)
+  и `Cache-Control: public, max-age=300` для `/ladder/*` в spa-обработчике `api.py` (остальная статика — no-cache,
+  `/_next/static/` — immutable).
 - **Лидерборд** (`ladder.leaderboard`, `GET /api/ladder/leaderboard`): сортировка `lp_total DESC, ранг статуса DESC, id`;
   пересчёт на каждый запрос (без кэша); `week_delta` из снапшота прошлой недели; недельные начислено/списано/итог;
   `inactive` = paused или not_working; blocked и hidden исключены; BROKE/0 видны. **Защита**: при любом включённом
