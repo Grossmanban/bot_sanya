@@ -36,6 +36,16 @@ report_stopped() {
   [ -z "${stopped// /}" ] || say "Внимание: контейнеры, которые работали до выкладки, сейчас остановлены: ${stopped}— скрипт их не трогает, сообщите владельцу"
 }
 
+# 09.12: a deploy writes to disk (≈160 MB of build cache, up to ≈1 GB after a cold build) and the database lives on the
+# same disk. Below 1.5 GB free the script stops before changing anything: a database on a full disk is worse than a
+# deploy that did not happen. MIN_FREE_MB=0 turns the check off — only by the owner's word.
+die_if_disk_full() {  # argument: free MB on /
+  local min="${MIN_FREE_MB:-1500}"
+  case "$1" in ''|*[!0-9]*) return 0;; esac
+  [ "$1" -ge "$min" ] || die "на диске свободно $1 МБ — это меньше $min МБ. Выкладка остановлена, ничего не изменено: сообщите заказчику (решение по диску — страница 21 документации)"
+}
+die_if_disk_full "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}' || true)"
+
 [ "$(id -u)" -eq 0 ] || die "запустите от root (sudo -i)"
 command -v apt-get >/dev/null || die "нужна Ubuntu/Debian"
 
