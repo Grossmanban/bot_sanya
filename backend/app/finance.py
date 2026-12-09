@@ -173,7 +173,7 @@ def summary(conn: sqlite3.Connection, only: set[int] | None = None) -> list[dict
         if not (b["balance"] or b["pending"] or b["drafts"]):
             continue
         out.append({"user_id": uid, "name": svc.full_name(user), "username": user["username"],
-                    "telegram_id": user["telegram_id"], **b})
+                    "telegram_id": user["telegram_id"], "blocked": user["account_state"] == "blocked", **b})
     return sorted(out, key=lambda x: (x["balance"], x["name"]))
 
 

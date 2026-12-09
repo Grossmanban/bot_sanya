@@ -103,32 +103,63 @@ function NewEntry({ onPick }: { onPick: (u: User) => void }) {
   );
 }
 
+function PersonRow({ p, onPick }: { p: MoneyPerson; onPick: (p: MoneyPerson) => void }) {
+  return (
+    <li>
+      <button onClick={() => onPick(p)} className="press flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-muted/60 md:px-6">
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{p.name}</span>
+          <span className="block text-xs text-muted-foreground">
+            {[p.fines && `штрафы ${rub(p.fines)}`, p.bonuses && `бонусы ${rub(p.bonuses)}`, p.deductions && `вычеты ${rub(p.deductions)}`,
+              p.pending && `на согласовании ${rub(p.pending)}`, p.drafts && `без суммы: ${p.drafts}`].filter(Boolean).join(" · ")}
+          </span>
+        </span>
+        <span className={cn("font-display font-semibold tabular", p.balance < 0 ? "text-cancel" : p.balance > 0 ? "text-go" : "text-muted-foreground")}>
+          {p.balance > 0 ? "+" : p.balance < 0 ? "−" : ""}{rub(Math.abs(p.balance))}
+        </span>
+        <ChevronRight className="size-4 text-muted-foreground" />
+      </button>
+    </li>
+  );
+}
+
+/** 08.12: заблокированные полностью исключены из основного списка — отдельный свёрнутый блок. */
 function People({ people, onPick }: { people: MoneyPerson[]; onPick: (p: MoneyPerson) => void }) {
+  const [showBlocked, setShowBlocked] = useState(false);
+  const active = people.filter((p) => !p.blocked);
+  const blocked = people.filter((p) => p.blocked);
   if (people.length === 0) {
     return <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift md:p-6">Долгов и начислений нет.</p>;
   }
   return (
-    <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-      <ul className="divide-y">
-        {people.map((p) => (
-          <li key={p.user_id}>
-            <button onClick={() => onPick(p)} className="press flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-muted/60 md:px-6">
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{p.name}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {[p.fines && `штрафы ${rub(p.fines)}`, p.bonuses && `бонусы ${rub(p.bonuses)}`, p.deductions && `вычеты ${rub(p.deductions)}`,
-                    p.pending && `на согласовании ${rub(p.pending)}`, p.drafts && `без суммы: ${p.drafts}`].filter(Boolean).join(" · ")}
-                </span>
+    <div className="space-y-4">
+      {active.length > 0 ? (
+        <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+          <ul className="divide-y">{active.map((p) => <PersonRow key={p.user_id} p={p} onPick={onPick} />)}</ul>
+        </section>
+      ) : (
+        <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift md:p-6">
+          Среди действующих сотрудников долгов и начислений нет.
+        </p>
+      )}
+      {blocked.length > 0 && (
+        <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+          <button className="press flex w-full items-center gap-3 px-5 py-4 text-left md:px-6"
+                  onClick={() => setShowBlocked((v) => !v)}>
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold">Скрытые сотрудники</span>
+              <span className="block text-sm text-muted-foreground">
+                Заблокированные аккаунты: {blocked.length}. Балансы и история сохраняются.
               </span>
-              <span className={cn("font-display font-semibold tabular", p.balance < 0 ? "text-cancel" : p.balance > 0 ? "text-go" : "text-muted-foreground")}>
-                {p.balance > 0 ? "+" : p.balance < 0 ? "−" : ""}{rub(Math.abs(p.balance))}
-              </span>
-              <ChevronRight className="size-4 text-muted-foreground" />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </section>
+            </span>
+            <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", showBlocked && "rotate-90")} />
+          </button>
+          {showBlocked && (
+            <ul className="divide-y border-t">{blocked.map((p) => <PersonRow key={p.user_id} p={p} onPick={onPick} />)}</ul>
+          )}
+        </section>
+      )}
+    </div>
   );
 }
 

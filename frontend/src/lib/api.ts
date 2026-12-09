@@ -966,6 +966,8 @@ export interface MoneyPerson extends Balance {
   name: string;
   username: string | null;
   telegram_id: number;
+  /** 08.12: заблокированный аккаунт — в балансах живёт в отдельном блоке «Скрытые сотрудники» */
+  blocked: boolean;
 }
 
 export interface Point {
