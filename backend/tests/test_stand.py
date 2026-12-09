@@ -1,0 +1,155 @@
+"""09.12: the demo data of the local stand (scripts/stand.py). The «График» screens are checked against it, so the
+seed must keep giving the same picture — whatever the weekday and whatever changes in the schedule rules."""
+
+from datetime import date, datetime, time, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import limits, permissions as perms, reports
+from app import services as svc
+from app.api import create_app
+from app.auth import validate_init_data
+from app.config import settings
+from app.notify import Notifier
+from scripts import stand
+
+DAY = timedelta(days=1)
+WEEK = 7 * DAY
+LIMIT = 120
+# the day limit of the stand by the days counted from today: the reserved volume, the day's state, the accepted fact
+DAYS = {-2: (120, "full", 15), -1: (115, "low", 24), 0: (115, "low", 0), 1: (50, "open", 0), 2: (25, "open", 0),
+        3: (135, "requested", 0), 4: (30, "open", 0), 7: (15, "open", 0), 9: (20, "open", 0)}
+REQUEST_DAY = 3      # the full day the employee asks to go out on
+REPORT_DUE = 0       # the shift of today — the report is not sent yet
+
+
+def freeze(monkeypatch, day: date) -> None:
+    """Noon of `day` everywhere the clock is bound by name — the seed and the rules see one «today»."""
+    moment = datetime.combine(day, time(12), tzinfo=settings.tz)
+    iso = moment.isoformat(timespec="seconds")
+    for module in (svc, limits, reports):
+        for name, value in (("now_local", moment), ("today_local", day), ("now_iso", iso)):
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, lambda v=value: v)
+
+
+def monday_of(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
+def limit_day(conn, user: dict, day: date) -> dict:
+    """The limits entry for `day` from the week it belongs to."""
+    offset = (monday_of(day) - monday_of(svc.today_local())).days // 7
+    return [d for d in svc.week_view(conn, user, offset)["limits"]["days"] if d["date"] == day.isoformat()][0]
+
+
+def test_demo_week(conn, monkeypatch):
+    """The picture the «График» screens are checked against (a Wednesday, as on the 09.12 screenshots): two worked
+    days, a shift today with the report due, one tomorrow, a day off, a full Saturday with a pending request."""
+    monday = monday_of(svc.today_local())
+    freeze(monkeypatch, monday + 2 * DAY)
+    people = stand.seed(conn)
+
+    week = svc.week_view(conn, people["employee"], 0)
+    assert [d["date"] for d in week["days"]] == [(monday + i * DAY).isoformat() for i in range(7)]
+    assert [d["is_today"] for d in week["days"]] == [False, False, True, False, False, False, False]
+    mine = [d["my_shift"] for d in week["days"]]
+    assert [(s["status"], s["volume"]) if s else None for s in mine] == [
+        ("active", 15), ("active", 20), ("active", 15), ("active", 20), ("pre_declared_off", None), None, None]
+    assert [s["fact_volume"] for s in mine[:2]] == [15, 24]
+    assert [s["report"]["state"] for s in mine[:2]] == ["approved", "approved"]
+    due = [d["date"] for d in week["days"] if d["my_shift"] and d["my_shift"]["report"] and d["my_shift"]["report"]["can_submit"]]
+    assert due == [(monday + 2 * DAY).isoformat()]
+
+    info = week["limits"]
+    assert info["enabled"] and info["show_numbers"] and not info["is_staff"]
+    assert info["week"] == {"done": 39, "requested": 590, "limit": 840}
+    assert [(d["state"], d["available"]) for d in info["days"]] == [
+        ("full", 0), ("low", 5), ("low", 5), ("open", 70), ("open", 95), ("requested", 0), ("open", 90)]
+    assert all(d["over"] is None for d in info["days"])
+    assert (info["days"][5]["my_request"]["status"], info["days"][5]["my_request"]["volume"]) == ("pending", 15)
+
+    # the staff see the same week, plus the overshoot of the request
+    staff = svc.week_view(conn, people["owner"], 0)["limits"]
+    assert staff["is_staff"] and [d["over"] for d in staff["days"]] == [0, 0, 0, 0, 0, 15, 0]
+
+    # the days after Sunday are seen next week
+    nxt = svc.week_view(conn, people["employee"], 1)
+    assert [(d["date"], d["my_shift"]["volume"]) for d in nxt["days"] if d["my_shift"]] == [
+        ((monday + 9 * DAY).isoformat(), 15), ((monday + 11 * DAY).isoformat(), 20)]
+    assert nxt["limits"]["week"] == {"done": 0, "requested": 35, "limit": 840}
+
+
+@pytest.mark.parametrize("weekday", range(7), ids=["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
+def test_demo_week_on_any_weekday(conn, monkeypatch, weekday):
+    """The seed is counted from today, so the stand starts the same on Monday evening and Sunday morning: the days
+    before Monday lie in the previous week, the days after Sunday — in the next one."""
+    today = monday_of(svc.today_local()) + weekday * DAY
+    freeze(monkeypatch, today)
+    artem = stand.seed(conn)["employee"]
+
+    for back, (reserved, state, fact) in DAYS.items():
+        s = svc.get_user_shift_on(conn, artem["id"], today + back * DAY) if fact else None
+        if s:
+            assert (s["report_state"], s["fact_volume"]) == ("approved", fact)
+        d = limit_day(conn, artem, today + back * DAY)
+        assert (d["reserved"], d["state"], d["available"], d["done"]) == (reserved, state, max(0, LIMIT - reserved), fact)
+
+    shift = svc.get_user_shift_on(conn, artem["id"], today)
+    assert (shift["status"], shift["volume"], shift["report_state"]) == ("active", 15, None)
+    assert svc.get_user_shift_on(conn, artem["id"], today + 2 * DAY)["status"] == "pre_declared_off"
+    request = limit_day(conn, artem, today + REQUEST_DAY * DAY)
+    assert (request["state"], request["my_request"]["status"], request["my_request"]["volume"]) == ("requested", "pending", 15)
+
+    for offset in (-1, 0, 1):
+        start = monday_of(today) + offset * WEEK
+        inside = [n for n in DAYS if start <= today + n * DAY < start + WEEK]
+        assert svc.week_view(conn, artem, offset)["limits"]["week"] == {
+            "done": sum(DAYS[n][2] for n in inside),
+            "requested": sum(DAYS[n][0] for n in inside),
+            "limit": 7 * LIMIT,
+        }
+    week = svc.week_view(conn, artem, 0)
+    assert [d["date"] for d in week["days"] if d["is_today"]] == [today.isoformat()]
+    due = [d["date"] for d in week["days"] if d["my_shift"] and d["my_shift"]["report"] and d["my_shift"]["report"]["can_submit"]]
+    assert due == [(today + REPORT_DUE * DAY).isoformat()]
+
+
+def test_stand_opens_as_each_person(conn):
+    """The init data the stub hands to the app is signed the way the app checks it: owner, trainer and employee."""
+    stand.seed(conn)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    for role, person in stand.PEOPLE.items():
+        assert validate_init_data(init[role], settings.bot_token, 3600)["id"] == person["id"]
+        me = client.get("/api/me", headers=header(role)).json()
+        assert me["registered"] and me["user"]["telegram_id"] == person["id"]
+        assert (me["user"]["role"], me["role_title"]) == (role, perms.ROLE_TITLES[role])
+    # the trainer has five tabs in the bottom menu (График, Обучение, Карьера, Профиль, Тренер): BUG-9 is checked on the stand
+    trainer = client.get("/api/me", headers=header("trainer")).json()
+    assert trainer["training"] is True and trainer["ladder_enabled"] is True
+    week = client.get("/api/schedule/week", headers=header("employee")).json()
+    assert week["limits"]["enabled"] and not week["limits"]["is_staff"] and len(week["days"]) == 7
+    assert client.get("/api/schedule/week", headers=header("owner")).json()["limits"]["is_staff"]
+
+
+async def page(scope, receive, send):
+    """The smallest «app» behind the stand: an HTML page, JSON under /api/, a file elsewhere."""
+    if scope["path"] == "/":
+        kind, body = b"text/html", b"<html><head><script src='telegram-web-app.js'></script></head><body></body></html>"
+    else:
+        kind, body = b"application/json" if scope["path"].startswith("/api/") else b"application/javascript", b"</head>"
+    await send({"type": "http.response.start", "status": 200,
+                "headers": [(b"content-type", kind), (b"content-length", str(len(body)).encode())]})
+    await send({"type": "http.response.body", "body": body})
+
+
+def test_stub_lands_in_html_only():
+    """The Telegram stub goes into HTML pages only, right before </head>; API answers and files stay as they are."""
+    client = TestClient(stand.StandApp(page, "<script>var stub = 1</script>"))
+    html = client.get("/").text
+    assert html.index("telegram-web-app.js") < html.index("var stub = 1") < html.index("</head>")
+    assert client.get("/").headers["content-length"] == str(len(html))
+    assert "var stub" not in client.get("/api/me").text and "var stub" not in client.get("/app.js").text

@@ -1,0 +1,218 @@
+"""Local stand: the Mini App in an ordinary browser — the API, the built frontend and a demo database in one process,
+with a stub of Telegram.WebApp, so the app opens outside Telegram exactly as the staff see it.
+
+    python scripts/stand.py            # from backend/; the image or FRONTEND_DIST must hold the built frontend
+
+Open http://127.0.0.1:8090/?as=employee (also `trainer`, `owner`); the person is remembered by the browser.
+Nothing here touches production: the bot token is a dummy, polling is off, the database is a temporary file.
+In Docker — the image built from the repository Dockerfile:
+
+    docker build -t bot_sanya-stand .
+    docker run -d --name stand -p 127.0.0.1:8090:8090 bot_sanya-stand python scripts/stand.py
+
+The demo data (seed) is counted from today, so the picture is the same on any weekday; tests/test_stand.py keeps
+it working after changes to the schedule rules.
+"""
+
+import json
+import os
+import sys
+import tempfile
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+
+if __name__ == "__main__":
+    # the stand's dummy environment — before the app is imported. Imported by a test, the module leaves the
+    # environment alone (conftest has set its own).
+    WORK = Path(tempfile.mkdtemp(prefix="bot-sanya-stand-"))
+    os.environ["BOT_TOKEN"] = "123456:STAND-TOKEN"
+    os.environ["ADMIN_IDS"] = "999"
+    os.environ["RUN_BOT"] = "0"
+    os.environ["DB_PATH"] = str(WORK / "stand.db")
+    os.environ["MEDIA_DIR"] = str(WORK / "media")
+    os.environ.setdefault("FRONTEND_DIST", str(BACKEND.parent / "frontend" / "out"))
+
+import uvicorn  # noqa: E402
+
+from app import app_settings, limits, reports, training  # noqa: E402
+from app import services as svc  # noqa: E402
+from app.api import create_app  # noqa: E402
+from app.auth import sign_init_data  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.db import connect  # noqa: E402
+from app.notify import Notifier  # noqa: E402
+
+# the three people the stand can be opened as (their Telegram objects)
+PEOPLE = {
+    "owner": {"id": 999, "first_name": "Саня", "last_name": "Владелец", "username": "boss"},
+    "trainer": {"id": 1006, "first_name": "Вера", "last_name": "Кузнецова", "username": "vera_k"},
+    "employee": {"id": 1001, "first_name": "Артём", "last_name": "Соколов", "username": "artem_s"},
+}
+
+
+class SilentBot:
+    """The stand's «bot»: answers every send and remembers nothing."""
+
+    async def send_message(self, chat_id, text, reply_markup=None, parse_mode=None, disable_web_page_preview=None, **kw):
+        return SimpleNamespace(message_id=1)
+
+    async def send_document(self, chat_id, document, caption=None, **kw):
+        return SimpleNamespace(message_id=1)
+
+    async def send_photo(self, chat_id, photo, caption=None, **kw):
+        return SimpleNamespace(message_id=1)
+
+
+def seed(conn) -> dict:
+    """A plausible week around today: two worked days, a shift today without a report, one tomorrow, a day off,
+    a full day with a pending request, two shifts next week. The team fills the day limit (120): two days ago and
+    the day after tomorrow are full, yesterday and today are nearly full. Returns the three people."""
+    today = svc.today_local()
+
+    def day(n: int) -> date:
+        return today + timedelta(days=n)
+
+    def at(d: date, hhmm: str) -> datetime:
+        h, m = map(int, hhmm.split(":"))
+        return datetime(d.year, d.month, d.day, h, m, tzinfo=settings.tz)
+
+    owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
+
+    def person(tg: int, first: str, last: str, username: str, role: str | None = None) -> dict:
+        user, _ = svc.create_registration(conn, tg, username, first, last)
+        user, _ = svc.decide_registration(conn, user["id"], True, 999)
+        conn.execute("UPDATE users SET work_status = 'working', work_status_at = ?, notify_reminders = 1, "
+                     "decided_at = '2026-01-01T10:00:00', role = COALESCE(?, role) WHERE id = ?",
+                     (svc.now_iso(), role, user["id"]))
+        return svc.get_user(conn, user["id"])
+
+    vera = person(1006, "Вера", "Кузнецова", "vera_k", role="trainer")
+    artem = person(1001, "Артём", "Соколов", "artem_s")
+    pyotr = person(1002, "Пётр", "Ильин", "pyotr_i")
+    olga = person(1003, "Ольга", "Морозова", "olga_m")
+    dmitry = person(1004, "Дмитрий", "Ковалёв", "dmitry_k")
+    maria = person(1005, "Мария", "Лебедева", "maria_l")
+
+    svc.create_point(conn, owner, "Азия", None,
+                     {"tiers": [{"from": 21, "amount": 500}, {"from": 28, "amount": 1000}], "days": [0, 1, 2]})
+    svc.create_point(conn, owner, "ТЦ «Галерея»", None)
+    svc.create_point(conn, owner, "Европа", None)
+    app_settings.update(conn, {"team_limits_enabled": True, "team_daily_limit": 120, "ladder_enabled": True})
+    # with «Обучение» the trainer has five tabs in the bottom menu — the case of BUG-9 stays on the stand
+    training.set_access(conn, owner, vera["id"], True, svc.new_key())
+
+    def shift(user: dict, d: date, start: str, end: str, volume: int, location: str) -> dict:
+        # booked «the day before at noon» — before the deadline, whatever the real clock says
+        return svc.create_shift(conn, user, d, {"start_time": start, "end_time": end, "volume": volume, "location": location},
+                                svc.new_key(), now=at(d - timedelta(days=1), "12:00")).shift
+
+    def worked(user: dict, s: dict, fact: int) -> None:
+        d = date.fromisoformat(s["shift_date"])
+        reports.submit(conn, user, s["id"], fact, "photo-file-id", "app", svc.new_key(), now=at(d, "23:30"))
+        reports.review(conn, owner, s["id"], "approve", svc.new_key())
+
+    # the demo employee's days
+    worked(artem, shift(artem, day(-2), "17:00", "23:00", 15, "Азия"), 15)
+    worked(artem, shift(artem, day(-1), "10:00", "16:00", 20, "ТЦ «Галерея»"), 24)
+    shift(artem, day(0), "10:00", "16:00", 15, "Азия")
+    shift(artem, day(1), "10:00", "16:00", 20, "ТЦ «Галерея»")
+    svc.pre_declare_off(conn, artem, day(2), svc.new_key(), now=at(day(1), "12:00"))
+    shift(artem, day(7), "17:00", "23:00", 15, "Азия")
+    shift(artem, day(9), "10:00", "16:00", 20, "Европа")
+
+    # the team around them
+    shift(pyotr, day(-2), "10:00", "16:00", 40, "ТЦ «Галерея»")
+    shift(olga, day(-2), "10:00", "16:00", 40, "Европа")
+    shift(maria, day(-2), "12:00", "18:00", 25, "ТЦ «Галерея»")          # 15 + 105 — full
+    shift(pyotr, day(-1), "10:00", "16:00", 40, "ТЦ «Галерея»")
+    shift(olga, day(-1), "17:00", "23:00", 40, "Азия")
+    shift(dmitry, day(-1), "12:00", "18:00", 15, "Европа")               # 20 + 95 — five left
+    shift(pyotr, day(0), "17:00", "23:00", 40, "Азия")
+    shift(olga, day(0), "12:00", "18:00", 40, "Европа")
+    shift(vera, day(0), "12:00", "18:00", 20, "ТЦ «Галерея»")            # 15 + 100 — five left
+    shift(maria, day(1), "17:00", "23:00", 30, "Азия")                   # 20 + 30
+    shift(vera, day(2), "12:00", "18:00", 25, "ТЦ «Галерея»")
+    shift(pyotr, day(3), "10:00", "16:00", 40, "ТЦ «Галерея»")
+    shift(olga, day(3), "12:00", "18:00", 40, "Европа")
+    shift(dmitry, day(3), "17:00", "23:00", 40, "Азия")                  # full — the employee asks to go out
+    limits.create_request(conn, artem, day(3), 15, "Очень нужно выйти в этот день", svc.new_key())
+    shift(olga, day(4), "12:00", "18:00", 30, "Европа")
+    return {"owner": owner, "trainer": vera, "employee": artem}
+
+
+def init_data() -> dict[str, str]:
+    """Signed Telegram init data for each of the three people — what the stub hands to the app."""
+    return {role: sign_init_data(person, settings.bot_token) for role, person in PEOPLE.items()}
+
+
+STUB = """<script>(function () {
+  var init = %s, people = %s;
+  var as = new URLSearchParams(location.search).get("as");
+  if (as) { try { localStorage.setItem("stand-as", as); } catch (e) {} }
+  else { try { as = localStorage.getItem("stand-as"); } catch (e) {} }
+  if (!init[as]) as = "employee";
+  var noop = function () {};
+  window.Telegram = { WebApp: {
+    initData: init[as], initDataUnsafe: { user: people[as], start_param: "" },
+    colorScheme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+    version: "8.0", platform: "ios",
+    ready: noop, expand: noop, close: noop, isVersionAtLeast: function () { return true; },
+    setHeaderColor: noop, setBackgroundColor: noop, onEvent: noop, offEvent: noop,
+    openTelegramLink: function (url) { window.open(url, "_blank"); },
+    requestWriteAccess: function (cb) { cb(true); },
+    enableClosingConfirmation: noop, disableClosingConfirmation: noop, disableVerticalSwipes: noop,
+    HapticFeedback: { notificationOccurred: noop, impactOccurred: noop, selectionChanged: noop },
+    BackButton: { show: noop, hide: noop, onClick: noop, offClick: noop },
+  } };
+})();</script>"""
+
+
+def stub_script() -> str:
+    return STUB % (json.dumps(init_data()), json.dumps(PEOPLE, ensure_ascii=False))
+
+
+class StandApp:
+    """The app itself, with the Telegram stub put into every HTML page — after the SDK tag in <head>, so the stub wins."""
+
+    def __init__(self, app, script: str):
+        self.app = app
+        self.script = script.encode()
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "") if scope["type"] == "http" else "x"
+        if scope["type"] != "http" or path.startswith("/api/") or "." in path.rsplit("/", 1)[-1]:
+            return await self.app(scope, receive, send)
+        start: dict = {}
+        chunks: list[bytes] = []
+
+        async def capture(message):
+            if message["type"] == "http.response.start":
+                start.update(message)
+            elif message["type"] == "http.response.body" and message.get("body"):
+                chunks.append(message["body"])
+
+        await self.app(scope, receive, capture)
+        headers = [(k, v) for k, v in start.get("headers", []) if k.lower() not in (b"content-length", b"content-encoding")]
+        body = b"".join(chunks)
+        if any(k.lower() == b"content-type" and b"text/html" in v for k, v in headers):
+            body = body.replace(b"</head>", self.script + b"</head>", 1)
+        headers.append((b"content-length", str(len(body)).encode()))
+        await send({"type": "http.response.start", "status": start.get("status", 200), "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+
+def main() -> None:
+    conn = connect(os.environ["DB_PATH"])
+    seed(conn)
+    app = StandApp(create_app(conn, Notifier(SilentBot(), conn), "stand_bot"), stub_script())
+    host, port = os.environ.get("STAND_HOST", "0.0.0.0"), int(os.environ.get("STAND_PORT", "8090"))
+    print(f"stand: http://127.0.0.1:{port}/?as=employee  (trainer, owner) · demo database in {WORK}", flush=True)
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

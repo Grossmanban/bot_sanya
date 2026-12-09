@@ -308,8 +308,9 @@ export function MiniApp() {
                     </span>
                   )}
                 </span>
-                {/* §27: narrower than 360 px (iPhone SE with 6 tabs) — icons only, the label stays on the active tab */}
-                <span className={cn("max-w-full truncate px-0.5", tab !== id && "max-[359.98px]:sr-only")}>{label}</span>
+                {/* §27: narrower than 360 px (iPhone SE with 6 tabs) — icons only, the label stays on the active tab.
+                    09.12 (BUG-9): from five tabs the same at any width — the labels of the neighbours crowded the active pill */}
+                <span className={cn("max-w-full truncate px-0.5", tab !== id && (tabs.length >= 5 ? "sr-only" : "max-[359.98px]:sr-only"))}>{label}</span>
               </button>
             ))}
           </div>
