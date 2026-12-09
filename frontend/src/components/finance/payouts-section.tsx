@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { api, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
-import { addDays, dayMonth, ddmm, parseDay, plural, rub, weekRange } from "@/lib/format";
+import { addDays, dayMonth, ddmm, parseDay, plural, rub } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { haptic, tapHaptic } from "@/lib/telegram";
 import { TONE_CHIP } from "@/lib/tone";
@@ -114,21 +114,9 @@ export function PayoutsSection() {
 }
 
 function periodPresets(today: string) {
-  const [y, m, d] = today.split("-").map(Number);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const first = `${y}-${pad(m)}-01`;
-  const mid = `${y}-${pad(m)}-15`;
-  const prevEnd = addDays(first, -1);
-  const prevMid = `${prevEnd.slice(0, 8)}16`;
-  // 09.12: понятные подписи с месяцем + «Прошлая неделя» (пн–вс) с автоназванием «Зарплата ДД.ММ–ДД.ММ»
-  const halves = d > 15
-    ? [{ label: weekRange(first, mid), from: first, to: mid },
-       { label: weekRange(`${y}-${pad(m)}-16`, today), from: `${y}-${pad(m)}-16`, to: today }]
-    : [{ label: weekRange(prevMid, prevEnd), from: prevMid, to: prevEnd },
-       { label: weekRange(first, today), from: first, to: today }];
+  // 09.12: только «Прошлая неделя» (пн–вс) — половины месяца убраны по просьбе владельца
   const lastMon = addDays(today, -((parseDay(today).weekday + 6) % 7) - 7);
-  return [...halves.map((h) => ({ ...h, title: false })),
-          { label: "Прошлая неделя", from: lastMon, to: addDays(lastMon, 6), title: true }];
+  return [{ label: "Прошлая неделя", from: lastMon, to: addDays(lastMon, 6), title: true }];
 }
 
 function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolean; onClose: (id?: number) => void }) {
@@ -136,7 +124,7 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   const presets = periodPresets(today);
   const nets = useLoad(() => api.admin.networks(), []);
   const [step, setStep] = useState(1);
-  const [title, setTitle] = useState("Зарплата");
+  const [title, setTitle] = useState(`Зарплата ${ddmm(presets[0].from)}–${ddmm(presets[0].to)}`);
   const [from, setFrom] = useState(presets[0].from);
   const [to, setTo] = useState(presets[0].to);
   const [network, setNetwork] = useState<number | null>(null);
