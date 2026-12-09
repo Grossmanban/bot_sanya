@@ -76,9 +76,14 @@
 
 `GET /api/admin/raspred(/today|/tomorrow)` · `GET /api/admin/day` · `POST /api/admin/day/{day}/mark|remind|fine` ·
 `GET /api/admin/reports(/counts)` · `GET /api/admin/stats` · `GET /api/admin/penalties` · `PATCH /api/admin/shifts/{id}` ·
-`POST /api/admin/shifts/{id}/review|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
+`POST /api/admin/shifts/{id}/review|review-fine|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
 `POST /api/admin/violations/{id}/fine|waive` · `GET /api/media/violation/{id}/{index}` ·
 факт дня `GET /api/admin/day-actuals`, `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
+**«Оштрафовать» при проверке (09.12)**: `POST /api/admin/shifts/{id}/review-fine` (право `review`; тело `{units, comment?,
+idempotency_key}`) — штраф в единицах, отчёт НЕ закрывается (`report_state` остаётся `pending_review`, «Принять» доступно
+после). Ответ `{tx, changed}`; `source=review_fine` (один живой на смену, повтор заменяет), принятие/ручной результат его
+не снимают. Отказы: 409 `no_report` (нет отчёта), 409 `shortfall_fine_blocked` (недобор ждёт факт дня). Тренер/инструктор —
+заявка `pending_admin_approval`. См. [[05 - Отчёты и факт дня]].
 точки `GET/POST /api/admin/points`, `PATCH /api/admin/points/{id}` (право `points`; тело `{name?, capacity?, clear_capacity?,
 active?, bonus?}`, `bonus: {tiers: [{from, amount}], days}` — до 5 ступеней, `null` снимает надбавку, без ключа не трогает;
 422 `bad_bonus` по неверной надбавке).
@@ -180,6 +185,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
+- 2026-12-09 — `POST /api/admin/shifts/{id}/review-fine` — штраф при проверке без закрытия отчёта (source `review_fine`).
 - 2026-12-09 — `POST /api/admin/payouts`: `notify`/`notify_all`; `POST /api/admin/broadcasts/{id}/retry` — повтор недоставленных.
 - 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,
   `ladder_status`/`lp_total` в user — [[24 - LADDER (статусы, LP, достижения)]].

@@ -141,7 +141,7 @@ function ReportCard({ item, onDone }: { item: QueueItem; onDone: () => void }) {
   );
 }
 
-type Mode = null | "return" | "fine" | "excuse" | "manual";
+type Mode = null | "return" | "fine" | "fine_keep" | "excuse" | "manual";
 
 /** Status, screenshots and the actions available for this report state (ТЗ 3.3–3.4). */
 export function ReportDecision({ subject, onDone }: { subject: ReportSubject; onDone: () => void }) {
@@ -191,6 +191,8 @@ export function ReportDecision({ subject, onDone }: { subject: ReportSubject; on
           <>
             <Approve shiftId={subject.shift_id} onDone={onDone} />
             <Chip active={mode === "return"} onClick={() => toggle("return")} icon={RotateCcw}>На исправление</Chip>
+            {/* 09.12: штраф без закрытия отчёта — после него можно принять */}
+            {reportFine && <Chip active={mode === "fine_keep"} danger onClick={() => toggle("fine_keep")}>Оштрафовать</Chip>}
             {reportFine && <Chip active={mode === "fine"} danger onClick={() => toggle("fine")}>Отклонить + штраф</Chip>}
           </>
         )}
@@ -210,6 +212,7 @@ export function ReportDecision({ subject, onDone }: { subject: ReportSubject; on
 
       {mode === "return" && <ReturnForm shiftId={subject.shift_id} onDone={onDone} />}
       {mode === "fine" && <FineForm subject={subject} onDone={onDone} />}
+      {mode === "fine_keep" && <FineForm subject={subject} keep onDone={onDone} />}
       {mode === "excuse" && <ExcuseForm shiftId={subject.shift_id} onDone={onDone} />}
       {mode === "manual" && <ManualForm subject={subject} onDone={onDone} />}
     </div>
@@ -342,7 +345,7 @@ function ReturnForm({ shiftId, onDone }: { shiftId: number; onDone: () => void }
   );
 }
 
-function FineForm({ subject, onDone }: { subject: ReportSubject; onDone: () => void }) {
+function FineForm({ subject, onDone, keep = false }: { subject: ReportSubject; onDone: () => void; keep?: boolean }) {
   const noShow = subject.state === "no_show";
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
@@ -350,15 +353,22 @@ function FineForm({ subject, onDone }: { subject: ReportSubject; onDone: () => v
   const n = Number(amount);
   return (
     <Panel>
+      {keep && (
+        <p className="text-sm text-muted-foreground">
+          Штраф запишется в историю сотрудника, отчёт останется на проверке — после штрафа его можно принять.
+        </p>
+      )}
       <FineUnits value={amount} onChange={setAmount} rate={subject.unit_rate} tone="soft" />
       <Reasons kind={noShow ? "no_show_fine" : "report_fine"} list={noShow ? REASONS.no_show : REASONS.fine} value={reason} onPick={setReason} />
       <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value.slice(0, 500))} placeholder="Причина штрафа" className={area} />
       <Button className="press h-11 w-full rounded-xl bg-cancel font-semibold text-white hover:bg-cancel/90" disabled={!!busy || !n || !reason.trim()}
               onClick={async () => {
                 const extra = { units: n, comment: reason.trim() };
+                const msg = `Штраф назначен: ${unitsText(n)}`;
                 try {
-                  await run("fine", (k) => noShow ? api.admin.noShow(subject.shift_id, "fine", extra, k)
-                    : api.admin.review(subject.shift_id, "fine", extra, k), `Штраф назначен: ${unitsText(n)}`);
+                  if (keep) await run("fine", (k) => api.admin.reviewFine(subject.shift_id, extra, k), msg);
+                  else await run("fine", (k) => noShow ? api.admin.noShow(subject.shift_id, "fine", extra, k)
+                    : api.admin.review(subject.shift_id, "fine", extra, k), msg);
                   onDone();
                 } catch {
                   /* toast shown */

@@ -1965,3 +1965,14 @@ ALTER TABLE payout_batches ADD COLUMN notify_broadcast_id INTEGER;
 ALTER TABLE payout_batches ADD COLUMN notify_all INTEGER;
 """)
 
+
+
+def _review_fine_source(conn: sqlite3.Connection) -> None:
+    """Migration 60 — 09.12: the ledger's source CHECK learns 'review_fine' — a fine given during report
+    review without closing the report (reports.review_fine); one live fine of this kind per shift."""
+    _widen_check(conn, "financial_transactions",
+                 "IN ('manual','final_cancel','report','no_show','payout','attendance','broadcast','location_bonus')",
+                 "IN ('manual','final_cancel','report','no_show','payout','attendance','broadcast','location_bonus','review_fine')")
+
+
+MIGRATIONS.append(_review_fine_source)

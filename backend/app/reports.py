@@ -354,6 +354,37 @@ def review(conn: sqlite3.Connection, actor: dict, shift_id: int, action: str, ke
     return ReportResult(svc.get_shift(conn, shift_id), get_report(conn, report["id"]), True, event)
 
 
+def review_fine(conn: sqlite3.Connection, actor: dict, shift_id: int, units: int, comment: str | None,
+                key: str) -> tuple[dict | None, bool]:
+    """09.12: «Оштрафовать» при проверке — штраф фиксируется, отчёт НЕ закрывается: после штрафа
+    его можно принять как обычно. Один живой штраф этого вида на смену (повтор заменяет, не двоит);
+    принятие отчёта и ручной результат его не снимают (источник review_fine, не report)."""
+    _check_key(key)
+    units = finance.units_of(units)
+    reason = _comment(comment, True, "причину штрафа")
+    with transaction(conn):
+        if _seen(conn, key):
+            existing = finance.linked(conn, shift_id, ("review_fine",))
+            return (existing[0] if existing else None), False
+        actor, shift = _staff_shift(conn, actor, shift_id, "review")
+        report = latest(conn, shift_id)
+        if report is None:
+            raise ServiceError("Нет отчёта для проверки", 409, "no_report")
+        block = day_actual.shortfall_fine_block(conn, {**shift, "fact_volume": report["fact_volume"]})
+        if block:
+            raise ServiceError(block, 409, "shortfall_fine_blocked")
+        status = finance.fine_status(actor, svc.get_user(conn, shift["user_id"]))
+        tx = finance.link_fine(conn, shift, "review_fine", units, reason, actor["telegram_id"], status)
+        log_event(conn, user_id=shift["user_id"], actor_id=actor["telegram_id"], event_type="REPORT_REVIEW_FINED",
+                  key=key, shift_id=shift_id, old={"report_state": shift["report_state"]},
+                  new={"units": units, "amount": tx["amount"], "report_state": shift["report_state"]},
+                  description=reason)
+        from . import ladder
+
+        ladder.touch_shift_week(conn, shift)
+    return tx, True
+
+
 def resolve_no_show(conn: sqlite3.Connection, actor: dict, shift_id: int, action: str, key: str,
                     units: int | None = None, comment: str | None = None) -> ReportResult:
     """ТЗ 3.3 path A: fine (units + reason), or excuse without a fine (reason)."""

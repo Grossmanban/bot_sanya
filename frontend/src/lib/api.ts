@@ -2162,6 +2162,9 @@ export const api = {
       post<{ violation: Violation; changed: boolean }>(`/api/admin/violations/${id}/waive`, { ...body, idempotency_key: key }),
     review: (shiftId: number, action: "approve" | "return" | "fine", extra: { units?: number; comment?: string }, key: string) =>
       post<ShiftResponse>(`/api/admin/shifts/${shiftId}/review`, { action, ...extra, idempotency_key: key }),
+    /** 08.12: штраф при проверке без закрытия отчёта — «Принять» остаётся доступно */
+    reviewFine: (shiftId: number, extra: { units: number; comment: string }, key: string) =>
+      post<{ tx: Tx | null; changed: boolean }>(`/api/admin/shifts/${shiftId}/review-fine`, { ...extra, idempotency_key: key }),
     noShow: (shiftId: number, action: "fine" | "excuse", extra: { units?: number; comment?: string }, key: string) =>
       post<ShiftResponse>(`/api/admin/shifts/${shiftId}/no-show`, { action, ...extra, idempotency_key: key }),
     manualResult: (shiftId: number, fact_volume: number, comment: string, photo: Blob | null, key: string) =>

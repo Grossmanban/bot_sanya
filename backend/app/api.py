@@ -656,6 +656,13 @@ class ReviewBody(BaseModel):
     idempotency_key: str
 
 
+class ReviewFineBody(BaseModel):
+    """09.12: штраф при проверке без закрытия отчёта."""
+    units: int
+    comment: str | None = None
+    idempotency_key: str
+
+
 class NotifyBody(BaseModel):
     enabled: bool
 
@@ -3397,6 +3404,14 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if result.changed:
             notifier.spawn(notifier.report_reviewed(result.shift, result.report, admin))
         return {"shift": shift_out(result.shift), "changed": result.changed}
+
+    @api.post("/admin/shifts/{shift_id}/review-fine")
+    async def admin_review_fine(shift_id: int, body: ReviewFineBody, admin: dict = Depends(staff("review"))):
+        """09.12: «Оштрафовать» при проверке — отчёт остаётся на проверке, «Принять» доступно после."""
+        tx, changed = reports.review_fine(conn, admin, shift_id, body.units, body.comment, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.tx_created(tx, admin))
+        return {"tx": finance.public(tx) if tx else None, "changed": changed}
 
     @api.post("/admin/shifts/{shift_id}/no-show")
     async def admin_no_show(shift_id: int, body: ReviewBody, admin: dict = Depends(staff("review"))):
