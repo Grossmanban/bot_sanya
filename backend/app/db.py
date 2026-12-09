@@ -2017,3 +2017,27 @@ def _rating_exempt(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_rating_exempt)
+
+
+def _paid_facts_backfill(conn: sqlite3.Connection) -> None:
+    """Migration 65 — 09.12: факт всех прошлых выплаченных периодов приведён к реально оплаченным штукам
+    (сумма после вычета долгов ÷ ставка на момент выплаты, округление вниз, только вниз) — просьба владельца:
+    «сделано» в системе должно совпадать с тем, что оплачено. Исходный факт остаётся в отчётах и событиях."""
+    from datetime import date
+
+    from . import payouts
+    for b in conn.execute(
+            "SELECT id, period_from, period_to, created_by FROM payout_batches "
+            "WHERE status != 'annulled' AND product IS NULL ORDER BY id").fetchall():
+        for it in conn.execute(
+                "SELECT user_id, entered_amount, fines, deductions, rate_base FROM payout_items "
+                "WHERE batch_id = ? AND voided = 0 AND entered_amount > 0", (b["id"],)).fetchall():
+            rate = it["rate_base"] or 0
+            if rate <= 0:
+                continue
+            paid = max(0, (it["entered_amount"] - (it["fines"] or 0) - (it["deductions"] or 0)) // rate)
+            payouts.apply_paid_facts(conn, it["user_id"], date.fromisoformat(b["period_from"]),
+                                     date.fromisoformat(b["period_to"]), paid, b["id"], b["created_by"] or 0)
+
+
+MIGRATIONS.append(_paid_facts_backfill)

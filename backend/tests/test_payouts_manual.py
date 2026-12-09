@@ -145,12 +145,13 @@ def test_the_pool_never_touches_a_manual_payout(conn, make_user):
     assert r["lazy_units"] == 0 and r["full_units"] == 10 and r["pieces_pay"] == 1200
     payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 1200}], [], [], svc.new_key())
-    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 30  # nothing consumed
+    # 09.12: факт периода приведён к оплаченным 10 шт (3+5+2) — копилка следует за фактом, не списывается выплатой
+    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 10
     rows = rows_of(conn, FUTURE, FUTURE, {ivan["id"]: 2400}, {ivan["id"]})
     assert rows[ivan["id"]]["lazy_units"] == 0 and rows[ivan["id"]]["pieces_pay"] == 2400
     payouts.commit(conn, owner, "Зарплата 2", FUTURE, FUTURE, payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 2400}], [], [], svc.new_key())
-    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE + timedelta(days=30)) == 30  # still untouched
+    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE + timedelta(days=30)) == 10  # выплата копилку не списывает
 
 
 def test_debts_settle_from_the_full_entered_amount(conn, make_user):
