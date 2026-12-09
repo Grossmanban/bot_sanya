@@ -76,7 +76,7 @@
 
 `GET /api/admin/raspred(/today|/tomorrow)` · `GET /api/admin/day` · `POST /api/admin/day/{day}/mark|remind|fine` ·
 `GET /api/admin/reports(/counts)` · `GET /api/admin/stats` · `GET /api/admin/penalties` · `PATCH /api/admin/shifts/{id}` ·
-аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` ·
+аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` · `GET /api/admin/analytics/team` ·
 `POST /api/admin/shifts/{id}/review|review-fine|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
 `POST /api/admin/violations/{id}/fine|waive` · `GET /api/media/violation/{id}/{index}` ·
 факт дня `GET /api/admin/day-actuals`, `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
@@ -96,7 +96,10 @@ username, telegram_id, blocked, network_id}]}` (заблокированные �
 ключу не двоит; 422 `bad_pct`. `GET /api/admin/analytics/series?user_id=&from=&to=&granularity=day|week` →
 `{granularity, buckets[{start,end,requested,done,pct,fines,confirmed_shifts,units_per_hour}], truncated}` — динамика
 для графика (день ≤120 / неделя ≤104 бакетов, последние); нет данных — объёмы 0, pct/ед-час null; 422 `bad_granularity`.
-Сравнение периодов — отдельного эндпоинта нет (фронт зовёт `person` дважды). См. [[25 - Аналитика сотрудников]].
+`GET /api/admin/analytics/team?from=&to=&show_blocked=` → `{people[], totals, weekdays[7], problems[]}` — аналитика
+команды в сфере актёра (массовые запросы), дни недели, проблемные (пороги: выполнение <70%, штрафы ≥1000 ₽, ед/час <3,
+нет подтверждённых отчётов). Сравнение периодов — отдельного эндпоинта нет (фронт зовёт `person` дважды).
+См. [[25 - Аналитика сотрудников]].
 точки `GET/POST /api/admin/points`, `PATCH /api/admin/points/{id}` (право `points`; тело `{name?, capacity?, clear_capacity?,
 active?, bonus?}`, `bonus: {tiers: [{from, amount}], days}` — до 5 ступеней, `null` снимает надбавку, без ключа не трогает;
 422 `bad_bonus` по неверной надбавке).
@@ -198,7 +201,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
-- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person|series` (право `analytics`), `POST /api/admin/analytics/quality` (качество по неделям), series — динамика для графика — [[25 - Аналитика сотрудников]].
+- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person|series|team` (право `analytics`), `POST /api/admin/analytics/quality` (качество по неделям), series — динамика, team — команда/дни недели/проблемные — [[25 - Аналитика сотрудников]].
 - 2026-12-09 — `POST /api/admin/shifts/{id}/review-fine` — штраф при проверке без закрытия отчёта (source `review_fine`).
 - 2026-12-09 — `POST /api/admin/payouts`: `notify`/`notify_all`; `POST /api/admin/broadcasts/{id}/retry` — повтор недоставленных.
 - 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,

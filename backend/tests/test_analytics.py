@@ -389,3 +389,76 @@ def test_series_http_access(client, conn, make_user):
     assert r.json()["buckets"][0]["done"] == 20
     assert client.get(f"/api/admin/analytics/series?user_id={u['id']}&from={THU}&to={THU}",
                       headers=headers(u["telegram_id"])).status_code == 403
+
+
+# ---------------------------------------------------------------- команда (этап 5)
+
+
+def test_team_totals_and_people(conn, make_user):
+    owner(conn)
+    a = make_user(first="Аня")
+    b = make_user(first="Боря")
+    confirmed(conn, a, THU, 20, "19:30")
+    confirmed(conn, b, THU, 30, "19:30")
+    t = analytics.team(conn, None, THU, THU, 0)
+    assert t["totals"]["requested"] == 50 and t["totals"]["done"] == 50 and t["totals"]["pct"] == 100.0
+    row_a = next(p for p in t["people"] if p["user_id"] == a["id"])
+    assert row_a["done"] == 20 and row_a["pct"] == 80.0 and row_a["units_per_hour"] == 5.71
+    assert t["totals"]["people"] == len(t["people"])
+
+
+def test_team_weekdays(conn, make_user):
+    owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")  # четверг = weekday 3
+    t = analytics.team(conn, None, THU, THU, 0)
+    wd = t["weekdays"][3]
+    assert wd["done"] == 20 and wd["requested"] == 25 and wd["shifts"] == 1 and wd["pct"] == 80.0
+    assert t["weekdays"][0]["done"] == 0  # понедельник пуст
+
+
+def test_team_problems(conn, make_user):
+    o = owner(conn)
+    low = make_user(first="Низкий")
+    confirmed(conn, low, THU, 10, "19:30")  # 10/25 = 40% < 70
+    fined = make_user(first="Штрафной")
+    finance.create(conn, o, fined["id"], "fine", None, "Норма", key(), units=9, event_date=THU)  # 1080 ₽
+    t = analytics.team(conn, None, THU, THU, 0)
+    pl = next(p for p in t["problems"] if p["user_id"] == low["id"])
+    assert any("выполнение" in r and "40" in r for r in pl["reasons"])
+    pf = next(p for p in t["problems"] if p["user_id"] == fined["id"])
+    assert any("штрафы" in r for r in pf["reasons"])
+
+
+def test_team_blocked_filter(conn, make_user):
+    owner(conn)
+    a = make_user(first="Аня")
+    b = make_user(first="Боря")
+    conn.execute("UPDATE users SET account_state = 'blocked' WHERE id = ?", (b["id"],))
+    ids = {p["user_id"] for p in analytics.team(conn, None, THU, THU, 0)["people"]}
+    assert a["id"] in ids and b["id"] not in ids
+    ids2 = {p["user_id"] for p in analytics.team(conn, None, THU, THU, 0, show_blocked=True)["people"]}
+    assert b["id"] in ids2
+
+
+def test_team_http_scope_and_access(client, conn, make_user):
+    h = headers(999, "Саня", "Владелец", "boss")
+    client.get("/api/me", headers=h)
+    owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")
+    r = client.get(f"/api/admin/analytics/team?from={THU}&to={THU}", headers=h)
+    assert r.status_code == 200, r.text
+    assert any(p["user_id"] == u["id"] for p in r.json()["people"])
+    assert client.get(f"/api/admin/analytics/team?from={THU}&to={THU}",
+                      headers=headers(u["telegram_id"])).status_code == 403
+    # тренер видит только свою сеть
+    trainer = _staff(conn, make_user, "trainer", "Тренер", network=1)
+    inside = make_user(first="Внутри")
+    conn.execute("UPDATE users SET network_id = 1 WHERE id = ?", (inside["id"],))
+    outside = make_user(first="Снаружи")
+    conn.execute("UPDATE users SET network_id = 2 WHERE id = ?", (outside["id"],))
+    th = headers(trainer["telegram_id"], "Тренер")
+    client.get("/api/me", headers=th)
+    ids = {p["user_id"] for p in client.get(f"/api/admin/analytics/team?from={THU}&to={THU}", headers=th).json()["people"]}
+    assert inside["id"] in ids and outside["id"] not in ids

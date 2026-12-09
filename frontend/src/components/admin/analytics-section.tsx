@@ -5,8 +5,8 @@ import { LoaderCircle, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, type AnalyticsBucket, type AnalyticsCard, type AnalyticsPersonRow } from "@/lib/api";
-import { addDays, dayMonth, parseDay, plural, rub, weekRange } from "@/lib/format";
+import { api, type AnalyticsBucket, type AnalyticsCard, type AnalyticsPersonRow, type AnalyticsTeam, type AnalyticsTeamPerson } from "@/lib/api";
+import { WEEKDAYS_SHORT, addDays, dayMonth, parseDay, plural, rub, weekRange } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
@@ -40,6 +40,7 @@ function presets(today: string) {
 const field = "h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none focus:ring-2 focus:ring-ring/25";
 
 export function AnalyticsSection() {
+  const [view, setView] = useState<"person" | "team">("person");
   const [showBlocked, setShowBlocked] = useState(false);
   const people = useLoad(() => api.admin.analyticsPeople(showBlocked), [showBlocked]);
   const [user, setUser] = useState<AnalyticsPersonRow | null>(null);
@@ -48,13 +49,23 @@ export function AnalyticsSection() {
   const [compare, setCompare] = useState(false);
   const [range2, setRange2] = useState(ranges[2]);
   const card = useLoad(
-    () => (user ? api.admin.analyticsPerson(user.user_id, range.from, range.to) : Promise.resolve(null)),
-    [user?.user_id, range.from, range.to],
+    () => (view === "person" && user ? api.admin.analyticsPerson(user.user_id, range.from, range.to) : Promise.resolve(null)),
+    [view, user?.user_id, range.from, range.to],
   );
   const card2 = useLoad(
-    () => (compare && user ? api.admin.analyticsPerson(user.user_id, range2.from, range2.to) : Promise.resolve(null)),
-    [compare, user?.user_id, range2.from, range2.to],
+    () => (view === "person" && compare && user ? api.admin.analyticsPerson(user.user_id, range2.from, range2.to) : Promise.resolve(null)),
+    [view, compare, user?.user_id, range2.from, range2.to],
   );
+  const team = useLoad(
+    () => (view === "team" ? api.admin.analyticsTeam(range.from, range.to, showBlocked) : Promise.resolve(null)),
+    [view, range.from, range.to, showBlocked],
+  );
+
+  const pickPerson = (p: AnalyticsTeamPerson) => {
+    tapHaptic();
+    setUser({ user_id: p.user_id, name: p.name, username: p.username, telegram_id: p.telegram_id, blocked: p.blocked, network_id: null });
+    setView("person");
+  };
 
   const periodPicker = (r: { label: string; from: string; to: string }, set: (r: { label: string; from: string; to: string }) => void) => (
     <>
@@ -82,28 +93,44 @@ export function AnalyticsSection() {
   return (
     <div className="space-y-4">
       <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
-        {people.data ? (
+        <div className="flex gap-1 rounded-xl bg-muted p-0.5">
+          {([["person", "По сотруднику"], ["team", "Вся команда"]] as const).map(([id, label]) => (
+            <button key={id} onClick={() => { tapHaptic(); setView(id); }}
+                    className={cn("press flex-1 rounded-lg px-3 py-1.5 text-sm font-semibold", view === id ? "bg-card shadow-lift" : "text-muted-foreground")}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {view === "person" && (people.data ? (
           <PersonPicker people={people.data.items} value={user} onChange={setUser} />
-        ) : <Skeleton className="h-12 rounded-2xl" />}
+        ) : <Skeleton className="h-12 rounded-2xl" />)}
         <label className="flex cursor-pointer items-center justify-between gap-3">
           <span className="min-w-0 text-sm text-muted-foreground">Показывать заблокированных (их история сохраняется)</span>
           <Switch checked={showBlocked} onCheckedChange={(v) => { tapHaptic(); setShowBlocked(v); }} />
         </label>
-        <p className="text-xs font-semibold text-muted-foreground">{compare ? "Период А" : "Период"}</p>
+        <p className="text-xs font-semibold text-muted-foreground">{view === "person" && compare ? "Период А" : "Период"}</p>
         {periodPicker(range, setRange)}
-        <label className="flex cursor-pointer items-center justify-between gap-3 border-t pt-3">
-          <span className="min-w-0 text-sm font-medium">Сравнить два периода</span>
-          <Switch checked={compare} onCheckedChange={(v) => { tapHaptic(); setCompare(v); }} />
-        </label>
-        {compare && (
-          <div className="row-in space-y-3 rounded-2xl bg-muted/50 p-3">
-            <p className="text-xs font-semibold text-muted-foreground">Период Б</p>
-            {periodPicker(range2, setRange2)}
-          </div>
+        {view === "person" && (
+          <>
+            <label className="flex cursor-pointer items-center justify-between gap-3 border-t pt-3">
+              <span className="min-w-0 text-sm font-medium">Сравнить два периода</span>
+              <Switch checked={compare} onCheckedChange={(v) => { tapHaptic(); setCompare(v); }} />
+            </label>
+            {compare && (
+              <div className="row-in space-y-3 rounded-2xl bg-muted/50 p-3">
+                <p className="text-xs font-semibold text-muted-foreground">Период Б</p>
+                {periodPicker(range2, setRange2)}
+              </div>
+            )}
+          </>
         )}
       </section>
 
-      {!user ? (
+      {view === "team" ? (
+        team.error ? <p className="text-sm text-destructive">{team.error.message}</p>
+          : !team.data ? <Skeleton className="h-72 rounded-3xl" />
+            : <TeamView data={team.data} onPick={pickPerson} />
+      ) : !user ? (
         <section className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift md:p-6">
           Выберите сотрудника — покажем объёмы, штрафы и производительность за период.
         </section>
@@ -118,6 +145,77 @@ export function AnalyticsSection() {
       ) : (
         <AnalyticsCardView card={card.data} onChanged={() => void card.reload()} />
       )}
+    </div>
+  );
+}
+
+function TeamView({ data, onPick }: { data: AnalyticsTeam; onPick: (p: AnalyticsTeamPerson) => void }) {
+  const t = data.totals;
+  const pctTone = (p: number | null) => p == null ? "text-muted-foreground" : p >= 100 ? "text-go" : p >= 70 ? "text-foreground" : "text-cancel";
+  return (
+    <div className="space-y-4">
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <h3 className="font-semibold">Команда за период</h3>
+        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
+          <Metric label="Людей">{t.people}</Metric>
+          <Metric label="Запрос (план)">{t.requested} шт.</Metric>
+          <Metric label="Сделано (факт)">{t.done} шт.</Metric>
+          <Metric label="Выполнение"><span className={pctTone(t.pct)}>{t.pct == null ? "—" : `${t.pct}%`}</span></Metric>
+          <Metric label="Штрафы"><span className="text-cancel">{rub(t.fines)}</span></Metric>
+          <Metric label="ед/час">{t.units_per_hour == null ? "—" : t.units_per_hour}</Metric>
+          <Metric label="Подтверждено смен">{t.confirmed_shifts}</Metric>
+        </div>
+      </section>
+
+      {data.problems.length > 0 && (
+        <section className="rounded-3xl bg-cancel-soft p-5 shadow-lift md:p-6">
+          <h3 className="font-semibold text-cancel">Проблемные сотрудники: {data.problems.length}</h3>
+          <ul className="mt-2 space-y-1.5">
+            {data.problems.map((p) => (
+              <li key={p.user_id} className="text-sm">
+                <button className="font-medium underline-offset-2 hover:underline"
+                        onClick={() => { const row = data.people.find((x) => x.user_id === p.user_id); if (row) onPick(row); }}>{p.name}</button>
+                <span className="text-muted-foreground"> — {p.reasons.join("; ")}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-muted-foreground">Пороги: выполнение ниже 70%, штрафы ≥ 1000 ₽, ед/час ниже 3, нет подтверждённых отчётов при выходах.</p>
+        </section>
+      )}
+
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <h3 className="font-semibold">По дням недели</h3>
+        <ul className="mt-2 divide-y border-t">
+          {data.weekdays.map((w) => (
+            <li key={w.weekday} className="flex items-center gap-2 py-2 text-sm">
+              <span className="w-10 shrink-0 text-muted-foreground">{WEEKDAYS_SHORT[w.weekday]}</span>
+              <span className="flex-1 tabular">{w.done}/{w.requested} шт.</span>
+              <span className={cn("w-14 text-right tabular font-semibold", pctTone(w.pct))}>{w.pct == null ? "—" : `${w.pct}%`}</span>
+              <span className="w-20 text-right tabular text-cancel">{w.fines ? rub(w.fines) : "—"}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+        <div className="p-5 md:p-6">
+          <h3 className="font-semibold">Сотрудники</h3>
+          <p className="mt-1 text-sm text-muted-foreground">Нажмите на человека — откроется его карточка. Худшее выполнение сверху.</p>
+        </div>
+        <div className="divide-y border-t">
+          {data.people.map((p) => (
+            <button key={p.user_id} onClick={() => onPick(p)}
+                    className="grid w-full grid-cols-[1fr_auto_auto] items-center gap-2 px-5 py-3 text-left hover:bg-muted/60 md:px-6">
+              <span className="min-w-0 truncate font-medium">
+                {p.name}{p.blocked && <span className="ml-1.5 rounded bg-cancel-soft px-1 text-xs font-semibold text-cancel">блок</span>}
+              </span>
+              <span className="tabular text-sm text-muted-foreground">{p.done}/{p.requested}</span>
+              <span className={cn("w-14 text-right tabular text-sm font-semibold", pctTone(p.pct))}>{p.pct == null ? "—" : `${p.pct}%`}</span>
+            </button>
+          ))}
+          {data.people.length === 0 && <p className="px-5 py-4 text-sm text-muted-foreground md:px-6">Нет людей в вашей сфере.</p>}
+        </div>
+      </section>
     </div>
   );
 }

@@ -1289,6 +1289,28 @@ export interface AnalyticsSeries {
   truncated: boolean;
 }
 
+/** 09.12: аналитика команды (этап 5) */
+export interface AnalyticsTeamPerson {
+  user_id: number; name: string; username: string | null; telegram_id: number; blocked: boolean;
+  requested: number; done: number; pct: number | null; fines: number; units_per_hour: number | null;
+  confirmed_shifts: number; active_shifts: number;
+}
+
+export interface AnalyticsWeekday {
+  weekday: number; requested: number; done: number; pct: number | null; fines: number; shifts: number;
+  units_per_hour: number | null;
+}
+
+export interface AnalyticsTeam {
+  people: AnalyticsTeamPerson[];
+  totals: {
+    requested: number; done: number; pct: number | null; fines: number; confirmed_shifts: number;
+    active_shifts: number; sum_fact: number; sum_hours: number; people: number; units_per_hour: number | null;
+  };
+  weekdays: AnalyticsWeekday[];
+  problems: { user_id: number; name: string; reasons: string[] }[];
+}
+
 /** 09.12: индивидуальная карточка аналитики */
 export interface AnalyticsCard {
   user: { id: number; name: string; username: string | null; telegram_id: number; blocked: boolean };
@@ -2279,6 +2301,8 @@ export const api = {
       request<AnalyticsCard>(`/api/admin/analytics/person?user_id=${userId}&from=${from}&to=${to}`),
     analyticsSeries: (userId: number, from: string, to: string, granularity: "day" | "week") =>
       request<AnalyticsSeries>(`/api/admin/analytics/series?user_id=${userId}&from=${from}&to=${to}&granularity=${granularity}`),
+    analyticsTeam: (from: string, to: string, showBlocked = false) =>
+      request<AnalyticsTeam>(`/api/admin/analytics/team?from=${from}&to=${to}&show_blocked=${showBlocked}`),
     setQuality: (userId: number, weekStart: string, pct: number, comment: string, key: string) =>
       post<{ mark: { id: number; week_start: string; pct: number } | null; changed: boolean }>(
         "/api/admin/analytics/quality",

@@ -63,13 +63,15 @@ def _fines(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: dat
     }
 
 
-def _productivity(conn: sqlite3.Connection, s: dict, tolerance: float, skipped: dict) -> dict:
-    """ед/час по одной подтверждённой смене; некорректные случаи помечаются, часы не выдумываются."""
+def _productivity(conn: sqlite3.Connection, s: dict, tolerance: float, skipped: dict, rep: dict | None = None) -> dict:
+    """ед/час по одной подтверждённой смене; некорректные случаи помечаются, часы не выдумываются.
+    rep можно передать готовым (массовый расчёт команды), иначе берётся последний отчёт смены."""
     base = {"shift_id": s["id"], "date": s["shift_date"], "fact": s["fact_volume"]}
     if not s["start_time"]:
         skipped["no_start"] += 1
         return {**base, "invalid": "no_start"}
-    rep = reports.latest(conn, s["id"])
+    if rep is None:
+        rep = reports.latest(conn, s["id"])
     if rep is None or not rep["submitted_at"]:
         skipped["no_report"] += 1
         return {**base, "invalid": "no_report"}
@@ -281,3 +283,109 @@ def series(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: dat
             "units_per_hour": round(b["sum_fact"] / b["sum_hours"], 2) if b["sum_hours"] > 0 else None,
         })
     return {"granularity": granularity, "buckets": out, "truncated": truncated}
+
+
+# Пороги «проблемного сотрудника» — прозрачные, видны в причинах; меняются осознанно (дока 25)
+PROBLEM_PCT = 70        # выполнение ниже 70%
+PROBLEM_FINES = 1000    # штрафов за период ≥ 1000 ₽
+PROBLEM_UPH = 3         # производительность ниже 3 шт/ч (но посчитанная)
+
+
+def team(conn: sqlite3.Connection, only: set[int] | None, date_from: date, date_to: date, tolerance: float,
+         show_blocked: bool = False) -> dict:
+    """09.12: аналитика команды — сводка по людям, итоги, дни недели, проблемные сотрудники.
+    Массовые запросы (смены/отчёты/штрафы одним разом), без N обращений к карточке. Заблокированные — по тумблеру."""
+    _check_range(date_from, date_to)
+    users = [u for u in svc.list_users(conn)
+             if (only is None or u["id"] in only) and not u.get("hidden_at")
+             and (show_blocked or u["account_state"] != "blocked")]
+    ids = [u["id"] for u in users]
+    meta = {u["id"]: u for u in users}
+
+    def blank() -> dict:
+        return {"requested": 0, "done": 0, "fines": 0, "shifts": 0, "sum_fact": 0, "sum_hours": 0.0}
+
+    weekdays = {i: blank() for i in range(7)}
+    per = {uid: {**blank(), "confirmed": 0, "active_shifts": 0} for uid in ids}
+    totals = {**blank(), "confirmed_shifts": 0, "active_shifts": 0, "people": len(ids)}
+    skipped = {"no_start": 0, "no_report": 0, "before_start": 0, "non_positive": 0, "manual": 0}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        shifts = [dict(r) for r in conn.execute(
+            f"SELECT * FROM shifts WHERE user_id IN ({marks}) AND shift_date BETWEEN ? AND ? AND {LIVE}",
+            (*ids, date_from.isoformat(), date_to.isoformat()))]
+        csids = [s["id"] for s in shifts
+                 if s["status"] in ACTIVE and s["report_state"] == "approved" and s["fact_volume"] is not None]
+        reps: dict[int, dict] = {}
+        if csids:
+            cm = ",".join("?" * len(csids))
+            for r in conn.execute(f"SELECT * FROM reports WHERE shift_id IN ({cm}) ORDER BY shift_id, attempt", csids):
+                reps[r["shift_id"]] = dict(r)  # последний attempt побеждает
+        hm = ",".join("?" * len(finance.HAPPENED))
+        for f in conn.execute(
+                f"SELECT user_id, event_date, amount FROM financial_transactions WHERE user_id IN ({marks}) "
+                f"AND type = 'fine' AND status IN ({hm}) AND event_date BETWEEN ? AND ?",
+                (*ids, *finance.HAPPENED, date_from.isoformat(), date_to.isoformat())):
+            amt = f["amount"] or 0
+            per[f["user_id"]]["fines"] += amt
+            totals["fines"] += amt
+            weekdays[date.fromisoformat(f["event_date"]).weekday()]["fines"] += amt
+        for s in shifts:
+            if s["status"] not in ACTIVE:
+                continue
+            uid, wd = s["user_id"], date.fromisoformat(s["shift_date"]).weekday()
+            vol = s["volume"] or 0
+            per[uid]["active_shifts"] += 1
+            totals["active_shifts"] += 1
+            per[uid]["requested"] += vol
+            totals["requested"] += vol
+            weekdays[wd]["requested"] += vol
+            weekdays[wd]["shifts"] += 1
+            if s["report_state"] == "approved" and s["fact_volume"] is not None:
+                fact = s["fact_volume"]
+                per[uid]["done"] += fact
+                per[uid]["confirmed"] += 1
+                totals["done"] += fact
+                totals["confirmed_shifts"] += 1
+                weekdays[wd]["done"] += fact
+                p = _productivity(conn, s, tolerance, skipped, reps.get(s["id"]))
+                if p.get("units_per_hour") is not None:
+                    per[uid]["sum_fact"] += fact
+                    per[uid]["sum_hours"] += p["hours"]
+                    totals["sum_fact"] += fact
+                    totals["sum_hours"] += p["hours"]
+                    weekdays[wd]["sum_fact"] += fact
+                    weekdays[wd]["sum_hours"] += p["hours"]
+
+    def pct(done: int, req: int):
+        return round(done / req * 100, 1) if req > 0 else None
+
+    def uph(b: dict):
+        return round(b["sum_fact"] / b["sum_hours"], 2) if b["sum_hours"] > 0 else None
+
+    people, problems = [], []
+    for uid in ids:
+        b, u = per[uid], meta[uid]
+        p, rate = pct(b["done"], b["requested"]), uph(b)
+        people.append({"user_id": uid, "name": svc.full_name(u), "username": u["username"],
+                       "telegram_id": u["telegram_id"], "blocked": u["account_state"] == "blocked",
+                       "requested": b["requested"], "done": b["done"], "pct": p, "fines": b["fines"],
+                       "units_per_hour": rate, "confirmed_shifts": b["confirmed"], "active_shifts": b["active_shifts"]})
+        reasons = []
+        if p is not None and p < PROBLEM_PCT:
+            reasons.append(f"выполнение {p}% (ниже {PROBLEM_PCT}%)")
+        if b["fines"] >= PROBLEM_FINES:
+            reasons.append(f"штрафы {b['fines']} ₽")
+        if rate is not None and rate < PROBLEM_UPH:
+            reasons.append(f"производительность {rate} шт/ч (ниже {PROBLEM_UPH})")
+        if b["active_shifts"] > 0 and b["confirmed"] == 0:
+            reasons.append("нет подтверждённых отчётов")
+        if reasons:
+            problems.append({"user_id": uid, "name": svc.full_name(u), "reasons": reasons})
+    people.sort(key=lambda r: (r["pct"] is None, r["pct"] if r["pct"] is not None else 0, r["name"]))
+    wd_out = [{"weekday": i, "requested": weekdays[i]["requested"], "done": weekdays[i]["done"],
+               "pct": pct(weekdays[i]["done"], weekdays[i]["requested"]), "fines": weekdays[i]["fines"],
+               "shifts": weekdays[i]["shifts"], "units_per_hour": uph(weekdays[i])} for i in range(7)]
+    totals["pct"] = pct(totals["done"], totals["requested"])
+    totals["units_per_hour"] = uph(totals)
+    return {"people": people, "totals": totals, "weekdays": wd_out, "problems": problems}

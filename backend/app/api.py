@@ -2298,6 +2298,14 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
         return analytics.series(conn, user_id, svc.parse_date(date_from), svc.parse_date(date_to), tolerance, granularity)
 
+    @api.get("/admin/analytics/team")
+    async def analytics_team(date_from: str = Query(..., alias="from"), date_to: str = Query(..., alias="to"),
+                             show_blocked: bool = False, admin: dict = Depends(staff("analytics"))):
+        """09.12: аналитика команды — сводка по людям, итоги, дни недели, проблемные (сфера актёра)."""
+        tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
+        return analytics.team(conn, visible_ids(admin, "analytics"), svc.parse_date(date_from),
+                              svc.parse_date(date_to), tolerance, show_blocked)
+
     @api.get("/admin/penalties")
     async def admin_penalties(user_id: int | None = None, date_from: str | None = Query(None, alias="from"),
                         date_to: str | None = Query(None, alias="to"), admin: dict = Depends(admin_user)):
