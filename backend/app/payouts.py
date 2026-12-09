@@ -180,6 +180,32 @@ def _pool_since(conn: sqlite3.Connection) -> str:
     return app_settings.get_raw(conn, "lazy_pool_since") or ""
 
 
+def _pool_since_user(conn: sqlite3.Connection, user_id: int) -> str:
+    """09.12: день точечного сброса копилки одного человека ('' — не сбрасывалась)."""
+    return app_settings.get_raw(conn, f"lazy_pool_since:{user_id}") or ""
+
+
+def reset_lazy_pool_user(conn: sqlite3.Connection, actor: dict, user_id: int, key: str) -> str:
+    """09.12: «Обнулить копилку» одного человека в «Деньгах» — его налог на лень считается с сегодня;
+    копилки остальных не затрагиваются."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return _pool_since_user(conn, user_id) or _pool_since(conn)
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "money"):
+            raise ServiceError("Копилки сбрасывает только владелец", 403, "owner_only")
+        if svc.get_user(conn, user_id) is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        today = now_local().date().isoformat()
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (f"raw:lazy_pool_since:{user_id}", today))
+        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="LAZY_POOL_RESET", key=key,
+                  new={"since": today, "user": user_id})
+    return today
+
+
 def reset_lazy_pools(conn: sqlite3.Connection, actor: dict, key: str) -> str:
     """«Сбросить копилки налога на лень» (18.11): the accumulated pools are wiped for everyone and count from
     today on — set a new threshold first, then reset, and it applies going forward only."""
@@ -214,7 +240,7 @@ def lazy_pool(conn: sqlite3.Connection, user_id: int, threshold: int, upto: date
     18.11: days before the owner's pool reset never count (a changed threshold must not rewrite the past)."""
     if threshold <= 0:
         return 0
-    since = max(_lazy_since(conn, user_id) or "", _pool_since(conn))
+    since = max(_lazy_since(conn, user_id) or "", _pool_since(conn), _pool_since_user(conn, user_id))
     accrued = conn.execute(
         f"""SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE user_id = ? AND status IN {ACTIVE}
             AND report_state = 'approved' AND training = 0 AND fact_volume IS NOT NULL AND fact_volume < ?

@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { api, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
-import { addDays, dayMonth, plural, rub } from "@/lib/format";
+import { addDays, dayMonth, ddmm, parseDay, plural, rub, weekRange } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { haptic, tapHaptic } from "@/lib/telegram";
 import { TONE_CHIP } from "@/lib/tone";
@@ -120,9 +120,15 @@ function periodPresets(today: string) {
   const mid = `${y}-${pad(m)}-15`;
   const prevEnd = addDays(first, -1);
   const prevMid = `${prevEnd.slice(0, 8)}16`;
-  return d > 15
-    ? [{ label: "1–15", from: first, to: mid }, { label: "16 – сегодня", from: `${y}-${pad(m)}-16`, to: today }]
-    : [{ label: `16–${prevEnd.slice(8)} прошлого`, from: prevMid, to: prevEnd }, { label: "1 – сегодня", from: first, to: today }];
+  // 09.12: понятные подписи с месяцем + «Прошлая неделя» (пн–вс) с автоназванием «Зарплата ДД.ММ–ДД.ММ»
+  const halves = d > 15
+    ? [{ label: weekRange(first, mid), from: first, to: mid },
+       { label: weekRange(`${y}-${pad(m)}-16`, today), from: `${y}-${pad(m)}-16`, to: today }]
+    : [{ label: weekRange(prevMid, prevEnd), from: prevMid, to: prevEnd },
+       { label: weekRange(first, today), from: first, to: today }];
+  const lastMon = addDays(today, -((parseDay(today).weekday + 6) % 7) - 7);
+  return [...halves.map((h) => ({ ...h, title: false })),
+          { label: "Прошлая неделя", from: lastMon, to: addDays(lastMon, 6), title: true }];
 }
 
 function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolean; onClose: (id?: number) => void }) {
@@ -269,7 +275,7 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
           </label>
           <div className="flex flex-wrap gap-2">
             {presets.map((p) => (
-              <button key={p.label} onClick={() => { setFrom(p.from); setTo(p.to); }}
+              <button key={p.label} onClick={() => { setFrom(p.from); setTo(p.to); if (p.title) setTitle(`Зарплата ${ddmm(p.from)}–${ddmm(p.to)}`); }}
                       className={cn("press h-9 rounded-full px-4 text-sm font-semibold", from === p.from && to === p.to ? "bg-primary text-primary-foreground" : "bg-muted")}>
                 {p.label}
               </button>
@@ -295,7 +301,7 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
               ["lazy_threshold", "Налог, если меньше, шт."],
               ["trainer_commission", "Тренеру, ₽ за шт. сети"],
               ["instructor_commission", "Инструктору, ₽ за шт."],
-              ["piece_cap", "Предел за штуку, ₽"],
+              ["piece_cap", "Предел за штуку, ₽ (всего)"],
             ] as [keyof PayoutRates, string][]).map(([k, label]) => (
               <label key={k} className="space-y-1.5">
                 <span className="text-xs text-muted-foreground">{label}</span>
@@ -306,6 +312,11 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
           </div>
           <p className="text-xs text-muted-foreground">
             Личные ставки сотрудников, ставки и лестницы сетей применяются поверх общих — они настраиваются в «Команде» и «Сетях».
+          </p>
+          <p className={cn("text-xs", Math.max(0, rates.piece_cap - rates.rate_base) === 0 ? "font-semibold text-cancel" : "text-muted-foreground")}>
+            Дельта тренеру/инструктору: {Math.max(0, rates.piece_cap - rates.rate_base)} ₽ за штуку = предел {rates.piece_cap} − ставка {rates.rate_base}.
+            {Math.max(0, rates.piece_cap - rates.rate_base) === 0 &&
+              " Тренерских не будет: «Предел за штуку» должен быть больше ставки (например, 150 ₽ при ставке 120 ₽ — дельта 30 ₽)."}
           </p>
           <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy || !title.trim() || !from || !to} onClick={calc}>
             {busy && <LoaderCircle className="animate-spin" />} Рассчитать

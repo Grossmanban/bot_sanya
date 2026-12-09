@@ -161,19 +161,30 @@ def journal(conn: sqlite3.Connection, *, user_id: int | None = None, only: set[i
 
 
 def summary(conn: sqlite3.Connection, only: set[int] | None = None) -> list[dict]:
-    """/finances: people with a non-zero balance or something waiting (debtors first)."""
-    ids = [r[0] for r in conn.execute(
-        "SELECT DISTINCT user_id FROM financial_transactions WHERE status IN ('active','pending_admin_approval','draft')")]
+    """/finances: people with a non-zero balance, something waiting or a lazy pool (debtors first).
+    09.12: копилка налога на лень видна у каждого — люди с копилкой попадают в список и без долгов."""
+    from . import payouts
+    from .rates import Book
+
+    book = Book.load(conn)
+    today = today_local()
+    pools = {u["id"]: payouts.lazy_pool(conn, u["id"], book.user_rates(u["id"])["lazy_threshold"], today)
+             for u in svc.list_users(conn) if not u["hidden_at"]}
+    ids = {r[0] for r in conn.execute(
+        "SELECT DISTINCT user_id FROM financial_transactions WHERE status IN ('active','pending_admin_approval','draft')")}
+    ids |= {uid for uid, p in pools.items() if p > 0}
     out = []
-    for uid in ids:
+    for uid in sorted(ids):
         if only is not None and uid not in only:
             continue
         user = svc.get_user(conn, uid)
         b = balance(conn, uid)
-        if not (b["balance"] or b["pending"] or b["drafts"]):
+        pool = pools.get(uid, 0)
+        if not (b["balance"] or b["pending"] or b["drafts"] or pool):
             continue
         out.append({"user_id": uid, "name": svc.full_name(user), "username": user["username"],
-                    "telegram_id": user["telegram_id"], "blocked": user["account_state"] == "blocked", **b})
+                    "telegram_id": user["telegram_id"], "blocked": user["account_state"] == "blocked",
+                    "lazy_pool": pool, **b})
     return sorted(out, key=lambda x: (x["balance"], x["name"]))
 
 

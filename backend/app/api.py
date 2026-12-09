@@ -848,6 +848,11 @@ class ResetBody(BaseModel):
     idempotency_key: str
 
 
+class ResetUserBody(BaseModel):
+    user_id: int
+    idempotency_key: str
+
+
 class RejectBody(BaseModel):
     reason: str | None = None
     idempotency_key: str
@@ -2769,6 +2774,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             date_from=svc.parse_date(date_from) if date_from else None, date_to=svc.parse_date(date_to) if date_to else None,
         )
         balance = finance.balance(conn, user_id) if user_id is not None else None
+        if balance is not None:
+            from .rates import Book
+
+            book = Book.load(conn)
+            balance["lazy_pool"] = payouts.lazy_pool(conn, user_id, book.user_rates(user_id)["lazy_threshold"], today_local())
         return {"items": items, "balance": balance}
 
     @api.get("/admin/finances/summary")
@@ -3397,6 +3407,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         """18.11: wipe everyone's accumulated «налог на лень» pools and count from today on."""
         since = payouts.reset_lazy_pools(conn, owner, body.idempotency_key)
         return {"since": since}
+
+    @api.post("/admin/lazy-pool/reset-user")
+    async def admin_lazy_pool_reset_user(body: ResetUserBody, owner: dict = Depends(staff("money"))):
+        """09.12: «Обнулить копилку» одного человека — его налог на лень считается с сегодня."""
+        since = payouts.reset_lazy_pool_user(conn, owner, body.user_id, body.idempotency_key)
+        return {"since": since, "user_id": body.user_id}
 
     @api.post("/admin/payouts")
     async def admin_payout_commit(body: PayoutCommit, owner: dict = Depends(staff("money"))):

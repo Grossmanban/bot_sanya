@@ -864,6 +864,11 @@ function RatesCard({ cfg, set }: { cfg: ScheduleSettings; set: (p: Partial<Sched
           </label>
         ))}
       </div>
+      <p className={cn("mt-3 text-xs", Math.max(0, cfg.piece_cap - cfg.rate_base) === 0 ? "font-semibold text-cancel" : "text-muted-foreground")}>
+        Дельта тренеру/инструктору: {Math.max(0, cfg.piece_cap - cfg.rate_base)} ₽ за штуку = предел {cfg.piece_cap} − ставка {cfg.rate_base}.
+        {Math.max(0, cfg.piece_cap - cfg.rate_base) === 0 &&
+          " Тренерских не будет: «Предел за штуку» должен быть больше ставки (например, 150 ₽ при ставке 120 ₽ — дельта 30 ₽)."}
+      </p>
       {/* 18.11: a threshold change must not rewrite the past — wipe the pools and count from today on */}
       <Button variant="ghost" size="sm" className="press mt-4 h-9 rounded-xl px-3 text-wait hover:bg-wait-soft hover:text-wait"
               disabled={!!busy} onClick={() => setResetting(true)}>

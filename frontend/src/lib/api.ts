@@ -963,6 +963,8 @@ export interface Balance {
   balance: number;
   pending?: number;
   drafts: number;
+  /** 09.12: копилка налога на лень, шт. — видна в балансах и карточке человека */
+  lazy_pool?: number;
 }
 
 export interface MoneyPerson extends Balance {
@@ -2169,6 +2171,8 @@ export const api = {
       post<{ rows: PayoutRow[]; rates: PayoutRates; summary: PayoutSummary }>("/api/admin/payouts/preview", body),
     resetLazyPool: (key: string) =>
       post<{ since: string }>("/api/admin/lazy-pool/reset", { idempotency_key: key }),
+    resetLazyPoolUser: (userId: number, key: string) =>
+      post<{ since: string; user_id: number }>("/api/admin/lazy-pool/reset-user", { user_id: userId, idempotency_key: key }),
     parsePayoutPhoto: (photo: Blob, networkId: number | null) =>
       upload<ParsedReport>(`/api/admin/payouts/parse-photo${networkId != null ? `?network_id=${networkId}` : ""}`, photo,
         TIMEOUT_MS.photo),

@@ -2,6 +2,16 @@
 
 import { useState } from "react";
 import { Check, ChevronRight, LoaderCircle, MessageCircle, Plus, X } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -72,7 +82,11 @@ function NewEntry({ onPick }: { onPick: (u: User) => void }) {
   const users = useLoad(() => api.admin.users(), []);
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
-  const list = (users.data?.items ?? []).filter((u) => `${u.first_name} ${u.last_name} ${u.username ?? ""}`.toLowerCase().includes(q.toLowerCase()));
+  // 09.12: заблокированные по умолчанию скрыты — тумблер показывает их осознанно
+  const [showBlocked, setShowBlocked] = useState(false);
+  const list = (users.data?.items ?? []).filter((u) =>
+    (showBlocked || u.account_state !== "blocked") &&
+    `${u.first_name} ${u.last_name} ${u.username ?? ""}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
       <button className="flex w-full items-center gap-3 text-left" onClick={() => setOpen((v) => !v)}>
@@ -87,12 +101,18 @@ function NewEntry({ onPick }: { onPick: (u: User) => void }) {
         <div className="row-in mt-4 space-y-2">
           <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск по имени"
                  className="h-11 w-full rounded-xl border-0 bg-muted px-3 outline-none focus:ring-2 focus:ring-ring/25" />
+          <label className="flex cursor-pointer items-center gap-2 px-1 text-sm text-muted-foreground">
+            <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={showBlocked}
+                   onChange={(e) => setShowBlocked(e.target.checked)} />
+            Показывать заблокированных
+          </label>
           <ul className="max-h-64 overflow-y-auto">
             {list.map((u) => (
               <li key={u.id}>
                 <button className="press flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left hover:bg-muted" onClick={() => onPick(u)}>
                   <Avatar user={u} className="size-8 rounded-lg text-xs" />
                   <span className="truncate">{u.name}</span>
+                  {u.account_state === "blocked" && <span className="ml-auto shrink-0 text-xs text-cancel">заблокирован</span>}
                 </button>
               </li>
             ))}
@@ -111,7 +131,8 @@ function PersonRow({ p, onPick }: { p: MoneyPerson; onPick: (p: MoneyPerson) => 
           <span className="block truncate font-medium">{p.name}</span>
           <span className="block text-xs text-muted-foreground">
             {[p.fines && `штрафы ${rub(p.fines)}`, p.bonuses && `бонусы ${rub(p.bonuses)}`, p.deductions && `вычеты ${rub(p.deductions)}`,
-              p.pending && `на согласовании ${rub(p.pending)}`, p.drafts && `без суммы: ${p.drafts}`].filter(Boolean).join(" · ")}
+              p.pending && `на согласовании ${rub(p.pending)}`, p.drafts && `без суммы: ${p.drafts}`,
+              p.lazy_pool ? `копилка ${p.lazy_pool} шт.` : ""].filter(Boolean).join(" · ")}
           </span>
         </span>
         <span className={cn("font-display font-semibold tabular", p.balance < 0 ? "text-cancel" : p.balance > 0 ? "text-go" : "text-muted-foreground")}>
@@ -128,11 +149,19 @@ function People({ people, onPick }: { people: MoneyPerson[]; onPick: (p: MoneyPe
   const [showBlocked, setShowBlocked] = useState(false);
   const active = people.filter((p) => !p.blocked);
   const blocked = people.filter((p) => p.blocked);
+  const poolTotal = people.reduce((s, p) => s + (p.lazy_pool ?? 0), 0);
+  const poolPeople = people.filter((p) => (p.lazy_pool ?? 0) > 0).length;
   if (people.length === 0) {
     return <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift md:p-6">Долгов и начислений нет.</p>;
   }
   return (
     <div className="space-y-4">
+      {poolTotal > 0 && (
+        <p className="rounded-2xl bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
+          Копилки налога на лень: <span className="font-semibold text-foreground tabular">{poolTotal} шт.</span> у {poolPeople} чел.
+          Нажмите на человека, чтобы обнулить его копилку.
+        </p>
+      )}
       {active.length > 0 ? (
         <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
           <ul className="divide-y">{active.map((p) => <PersonRow key={p.user_id} p={p} onPick={onPick} />)}</ul>
@@ -272,10 +301,12 @@ export function PersonMoney({ person, onClose, onChanged }: {
   const canPay = useCan("money");
   const { data, reload } = useLoad(() => (person ? api.admin.finances({ userId: person.id }) : Promise.resolve(null)), [person?.id]);
   const { busy, run } = useAction();
+  const [resetPool, setResetPool] = useState(false);
   const refresh = async () => {
     await reload();
     onChanged();
   };
+  const pool = data?.balance?.lazy_pool ?? 0;
 
   return (
     <Drawer open={!!person} onOpenChange={(o) => !o && onClose()} direction={wide ? "right" : "bottom"} repositionInputs={false}>
@@ -300,6 +331,41 @@ export function PersonMoney({ person, onClose, onChanged }: {
               )}
             </div>
             {data?.balance && <BalanceCard balance={data.balance} />}
+            {canPay && pool > 0 && (
+              <div className="flex items-center gap-3 rounded-2xl bg-muted/50 p-4">
+                <span className="min-w-0 flex-1 text-sm">
+                  <span className="block font-semibold">Копилка налога на лень: {pool} шт.</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Накопилось ниже порога — в ближайшей выплате эти штуки оплачиваются по ставке лени.
+                  </span>
+                </span>
+                <Button size="sm" variant="outline" className="press h-9 shrink-0 rounded-xl" disabled={!!busy}
+                        onClick={() => setResetPool(true)}>
+                  {busy === "pool-reset" && <LoaderCircle className="animate-spin" />} Обнулить
+                </Button>
+              </div>
+            )}
+            <AlertDialog open={resetPool} onOpenChange={setResetPool}>
+              <AlertDialogContent className="rounded-3xl">
+                <AlertDialogHeader>
+                  <AlertDialogTitle className="font-display">Обнулить копилку?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Копилка налога на лень ({pool} шт.) будет обнулена, налог считается с сегодня. Копилки остальных не затрагиваются.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel className="rounded-xl">Оставить</AlertDialogCancel>
+                  <AlertDialogAction className="rounded-xl" onClick={async () => {
+                    try {
+                      const res = await run("pool-reset", (k) => api.admin.resetLazyPoolUser(person.id, k), "Копилка обнулена");
+                      if (res) await refresh();
+                    } catch {
+                      /* toast shown */
+                    }
+                  }}>Обнулить</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
             {canPay && !!data?.balance?.fines && (
               <Button variant="secondary" className="press h-11 w-full rounded-xl font-semibold" disabled={!!busy}
                       onClick={async () => {
