@@ -1,0 +1,4 @@
+# Shell scripts keep LF on every system: bash (in a container or in Git Bash) cannot run a script with CRLF line
+# ends — `set -euo pipefail` already fails on "pipefail: invalid option name". Checked 09.12: a Windows checkout
+# with core.autocrlf=true turned deploy/tests/restore_scenario.sh into such a file.
+*.sh text eol=lf

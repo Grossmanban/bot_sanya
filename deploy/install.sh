@@ -24,6 +24,18 @@ mkdir -p /var/lock
 exec 9>/var/lock/bot_sanya_deploy.lock
 flock -w 1800 9 || die "другая выкладка идёт дольше 30 минут — попробуйте позже"
 
+# 09.12: containers running before the deploy, to name the ones that are not running after it. That day dockerd
+# crashed with SIGSEGV while an agent ran `docker buildx history` by hand on the server: all seven containers of the
+# box stopped. The bot came back with the next deploy, the neighbour project's (Wakeup) stayed down for hours —
+# nobody looked. The script never starts or stops foreign containers; it only reports them.
+RUNNING_BEFORE="$(docker ps --format '{{.Names}}' 2>/dev/null | sort || true)"
+report_stopped() {
+  local stopped
+  stopped="$(comm -23 <(printf '%s\n' "$RUNNING_BEFORE") <(docker ps --format '{{.Names}}' 2>/dev/null | sort) \
+    | tr '\n' ' ' || true)"
+  [ -z "${stopped// /}" ] || say "Внимание: контейнеры, которые работали до выкладки, сейчас остановлены: ${stopped}— скрипт их не трогает, сообщите владельцу"
+}
+
 [ "$(id -u)" -eq 0 ] || die "запустите от root (sudo -i)"
 command -v apt-get >/dev/null || die "нужна Ubuntu/Debian"
 
@@ -63,7 +75,8 @@ systemctl enable --now docker >/dev/null
 # The plugin is small, depends on docker.io alone and is needed for `docker buildx prune` below.
 apt-get install -y -qq docker-buildx >/dev/null 2>&1 || apt-get install -y -qq docker-buildx-plugin >/dev/null 2>&1 || true
 # 09.12: Docker is restarted only when daemon.json has just been written or changed. Since the first installer
-# (14.10) the restart ran on every launch and stopped the neighbour project's containers (Wakeup) at each deploy.
+# (14.10) the restart ran on every launch — five times on 09.12 alone. A planned restart stops every container of
+# the box for some seconds, the neighbour project's (Wakeup) included; they come back by their restart policy.
 # The checksum file remembers the content the daemon was last restarted for; its first run here restarts once.
 DAEMON_SUM=/etc/docker/daemon.json.sum
 daemon_sum() { sha256sum /etc/docker/daemon.json | cut -d' ' -f1; }
@@ -157,9 +170,11 @@ for _ in $(seq 1 30); do
     else
       echo "Архив кода не создан — резервная копия уйдёт без кода"
     fi
+    report_stopped
     printf '\n\033[1;32mГотово!\033[0m Mini App: https://%s\nНапишите боту /start.\n' "$DOMAIN"
     exit 0
   fi
   sleep 4
 done
+report_stopped
 echo "Приложение запущено, но https://$DOMAIN пока не отвечает. Логи: cd $DIR && docker compose logs --tail=50"
