@@ -1024,9 +1024,9 @@ export interface AssignDay {
 export interface Colleague {
   name: string;
   first_name: string;
-  start_time: string;
-  end_time: string;
-  location: string;
+  start_time: string | null;
+  end_time: string | null;
+  location: string | null;
 }
 
 export interface Day {
@@ -1043,6 +1043,9 @@ export interface Day {
   colleagues_off: { name: string; first_name: string }[];
   /** the owner hid colleagues' names from employees: only how many */
   names_hidden?: boolean;
+  /** 08.12: colleagues' shift times / points hidden from employees (independent toggles) */
+  times_hidden?: boolean;
+  locations_hidden?: boolean;
   points_load: Record<string, number>;
 }
 
@@ -1253,6 +1256,9 @@ export interface PenaltyRow {
 export interface ScheduleSettings {
   weekly_attendance_quota: number;
   show_colleague_names: boolean;
+  /** 08.12: hide colleagues' shift times / points from employees (independent of names) */
+  hide_colleague_times: boolean;
+  hide_colleague_locations: boolean;
   /** 19.11: «Запретить самостоятельно выбирать точку» — plain employees book the day without a point */
   shift_point_locked: boolean;
   /** 01.12: team daily volume limits in «График» */

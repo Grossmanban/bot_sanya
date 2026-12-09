@@ -641,7 +641,7 @@ export function SettingsSection() {
           </div>
         )}
       </section>
-      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
         <label className="flex cursor-pointer items-start gap-4">
           <span className="flex-1">
             <span className="block font-medium">Имена коллег в графике</span>
@@ -652,6 +652,29 @@ export function SettingsSection() {
             </span>
           </span>
           <Switch checked={cfg.show_colleague_names} onCheckedChange={(v) => set({ show_colleague_names: v })} />
+        </label>
+        {/* 08.12: two more independent toggles — colleagues' times and points */}
+        <label className="flex cursor-pointer items-start gap-4">
+          <span className="flex-1">
+            <span className="block font-medium">Скрывать время начала работы</span>
+            <span className="block text-sm text-muted-foreground">
+              {cfg.hide_colleague_times
+                ? "Сотрудники не видят, во сколько выходят коллеги. Руководители видят время всегда."
+                : "Сотрудники видят время начала и конца смен коллег."}
+            </span>
+          </span>
+          <Switch checked={cfg.hide_colleague_times} onCheckedChange={(v) => set({ hide_colleague_times: v })} />
+        </label>
+        <label className="flex cursor-pointer items-start gap-4">
+          <span className="flex-1">
+            <span className="block font-medium">Скрывать рабочие точки</span>
+            <span className="block text-sm text-muted-foreground">
+              {cfg.hide_colleague_locations
+                ? "Сотрудники не видят, на какой точке работают коллеги, и занятость точек. Руководители видят точки всегда."
+                : "Сотрудники видят точки коллег и занятость мест."}
+            </span>
+          </span>
+          <Switch checked={cfg.hide_colleague_locations} onCheckedChange={(v) => set({ hide_colleague_locations: v })} />
         </label>
       </section>
       {/* 19.11: the point of a shift is the manager's to assign — «Смены → Распределение по точкам» */}

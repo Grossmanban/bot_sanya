@@ -73,6 +73,9 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "training_reminder_morning_time": ("08:00", "time"),
     # ТЗ №9: employees see who else works that day (off — only how many)
     "show_colleague_names": ("1", "bool"),
+    # 08.12: two more independent visibility toggles for the schedule — colleagues' shift times and points
+    "hide_colleague_times": ("0", "bool"),
+    "hide_colleague_locations": ("0", "bool"),
     # ТЗ №22: finished goals and events leave the feed for «Архив» after this many days (0 — at once)
     "feed_hide_after_days": ("7", "count"),
     # 19.11: «Запретить самостоятельно выбирать точку» — plain employees book the day without a point;

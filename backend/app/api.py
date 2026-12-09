@@ -1589,8 +1589,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/schedule/week")
     async def week(offset: int = Query(0, ge=-52, le=svc.BOOKING_WEEKS_AHEAD), user: dict = Depends(current_user)):
-        hide = not perms.is_staff(user) and not app_settings.get_all(conn)["show_colleague_names"]
-        return svc.week_view(conn, user, offset, hide_names=hide)
+        s = app_settings.get_all(conn)
+        staff = perms.is_staff(user)
+        return svc.week_view(conn, user, offset,
+                             hide_names=not staff and not s["show_colleague_names"],
+                             hide_times=not staff and s["hide_colleague_times"],
+                             hide_locations=not staff and s["hide_colleague_locations"])
 
     @api.get("/history")
     async def history(weeks_back: int = Query(8, ge=1, le=52), user: dict = Depends(current_user)):

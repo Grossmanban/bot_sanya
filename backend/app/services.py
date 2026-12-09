@@ -938,8 +938,10 @@ def serialize_shift(shift: dict | None, today: date, conn: sqlite3.Connection | 
     return data
 
 
-def week_view(conn, user: dict, offset: int, today: date | None = None, hide_names: bool = False) -> dict:
-    """hide_names: colleagues stay on the timeline as «Коллега» (the setting «show_colleague_names», ТЗ №9)."""
+def week_view(conn, user: dict, offset: int, today: date | None = None, hide_names: bool = False,
+              hide_times: bool = False, hide_locations: bool = False) -> dict:
+    """What employees don't see about colleagues: names («Коллега», ТЗ №9), shift times, points (08.12).
+    The three toggles are independent; staff always see everything."""
     today = today or today_local()
     days = week_dates(offset, today)
     first, last = days[0].isoformat(), days[-1].isoformat()
@@ -981,9 +983,9 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
                     {
                         "name": name,
                         "first_name": c["first_name"],
-                        "start_time": c["start_time"],
-                        "end_time": c["end_time"],
-                        "location": c["location"],
+                        "start_time": None if hide_times else c["start_time"],
+                        "end_time": None if hide_times else c["end_time"],
+                        "location": None if hide_locations else c["location"],
                     }
                 )
         result.append(
@@ -999,7 +1001,9 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
                 "colleagues": colleagues,
                 "colleagues_off": off,
                 "names_hidden": hide_names,
-                "points_load": load.get(iso, {}),
+                "times_hidden": hide_times,
+                "locations_hidden": hide_locations,
+                "points_load": {} if hide_locations else load.get(iso, {}),
             }
         )
     from . import limits as limits_mod
