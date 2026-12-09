@@ -132,17 +132,19 @@ for _ in $(seq 1 30); do
     # never break the deploy (every line survives a failure). The images of the neighbour project are not touched.
     say "Чищу диск"
     docker image prune -f >/dev/null 2>&1 || true                 # images that lost their tag at a rebuild
-    # Build cache is capped at 1.5 GB (the stalest goes first). «Older than a day» did not help: a day of deploys
-    # left 6 GB, and every deploy adds a few hundred megabytes of its own build. It is BuildKit's cache, so it is
-    # pruned through buildx; `docker builder prune` is kept for the legacy builder (it reclaims nothing here).
+    # Build cache: buildx prunes what it can (max-used-space since buildx 0.30; keep-storage is deprecated there).
+    # Honest limit, checked on the server 09.12: a prune removes only records nothing else references. The stale
+    # «shared» build snapshots (about 6 GB that day: six copies of the npm ci layer and old build outputs) are not
+    # removed by any prune of docker.io 29.1.3 — an open question for the owner, see the infra page of the docs.
     if docker buildx version >/dev/null 2>&1; then
-      docker buildx prune -af --keep-storage 1500MB >/dev/null 2>&1 || true
+      docker buildx prune -f --max-used-space 1500MB >/dev/null 2>&1 || true
     fi
     docker builder prune -f >/dev/null 2>&1 || true
-    # Safety images of this bot: the three newest are enough (older ones cannot roll back to — the database
-    # has moved on; deploy/restore.sh and the daily backup archive replace them).
-    docker images bot_sanya-app --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$2 ~ /^rollback-/' \
-      | sort -r | tail -n +4 | cut -d'|' -f2 \
+    # Safety images of this bot: the three newest stay whatever their age, older than 14 days go — a rollback to a
+    # five-week-old program with today's database makes no sense (restore.sh and the daily archive replace them).
+    cutoff="$(date -d '14 days ago' +%F 2>/dev/null || echo 0000-00-00)"
+    docker images bot_sanya-app --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$2 ~ /^rollback-/ {print $1"|"$2}' \
+      | sort -r | awk -F'|' -v cut="$cutoff" 'NR > 3 || substr($1, 1, 10) < cut {print $2}' \
       | while read -r tag; do docker rmi "bot_sanya-app:$tag" >/dev/null 2>&1 || true; done || true
     journalctl --vacuum-time=14d --vacuum-size=300M >/dev/null 2>&1 || true
     apt-get clean >/dev/null 2>&1 || true
