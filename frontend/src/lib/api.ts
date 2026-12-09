@@ -1271,6 +1271,24 @@ export interface AnalyticsQualityWeek {
   history: { pct: number; comment: string | null; set_by: string; set_at: string }[];
 }
 
+/** 09.12: бакет динамики (день/неделя) для графика */
+export interface AnalyticsBucket {
+  start: string;
+  end: string;
+  requested: number;
+  done: number;
+  pct: number | null;
+  fines: number;
+  confirmed_shifts: number;
+  units_per_hour: number | null;
+}
+
+export interface AnalyticsSeries {
+  granularity: "day" | "week";
+  buckets: AnalyticsBucket[];
+  truncated: boolean;
+}
+
 /** 09.12: индивидуальная карточка аналитики */
 export interface AnalyticsCard {
   user: { id: number; name: string; username: string | null; telegram_id: number; blocked: boolean };
@@ -2259,6 +2277,8 @@ export const api = {
       request<{ items: AnalyticsPersonRow[] }>(`/api/admin/analytics/people?show_blocked=${showBlocked}`),
     analyticsPerson: (userId: number, from: string, to: string) =>
       request<AnalyticsCard>(`/api/admin/analytics/person?user_id=${userId}&from=${from}&to=${to}`),
+    analyticsSeries: (userId: number, from: string, to: string, granularity: "day" | "week") =>
+      request<AnalyticsSeries>(`/api/admin/analytics/series?user_id=${userId}&from=${from}&to=${to}&granularity=${granularity}`),
     setQuality: (userId: number, weekStart: string, pct: number, comment: string, key: string) =>
       post<{ mark: { id: number; week_start: string; pct: number } | null; changed: boolean }>(
         "/api/admin/analytics/quality",

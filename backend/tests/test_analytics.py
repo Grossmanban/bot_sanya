@@ -312,3 +312,80 @@ def test_quality_http_access(client, conn, make_user):
     assert client.post("/api/admin/analytics/quality",
                        json={"user_id": outside["id"], "week_start": str(THU), "pct": 50, "idempotency_key": key()},
                        headers=th).status_code == 403
+
+
+# ---------------------------------------------------------------- динамика (этап 4)
+
+
+def test_series_day_buckets(conn, make_user):
+    owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")
+    confirmed(conn, u, THU + timedelta(days=1), 30, "20:00")
+    s = analytics.series(conn, u["id"], THU, THU + timedelta(days=1), 0, "day")
+    assert s["granularity"] == "day" and not s["truncated"] and len(s["buckets"]) == 2
+    b0, b1 = s["buckets"]
+    assert b0["start"] == str(THU) and b0["requested"] == 25 and b0["done"] == 20 and b0["pct"] == 80.0
+    assert b0["units_per_hour"] == 5.71
+    assert b1["done"] == 30 and b1["pct"] == 120.0 and b1["units_per_hour"] == 7.5
+
+
+def test_series_week_aggregates(conn, make_user):
+    owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")
+    confirmed(conn, u, THU + timedelta(days=1), 30, "20:00")
+    s = analytics.series(conn, u["id"], THU, THU + timedelta(days=1), 0, "week")
+    assert len(s["buckets"]) == 1
+    b = s["buckets"][0]
+    assert b["start"] == week_start(THU).isoformat()
+    assert b["requested"] == 50 and b["done"] == 50 and b["pct"] == 100.0 and b["units_per_hour"] == 6.67
+
+
+def test_series_empty_bucket_null_not_zero(conn, make_user):
+    owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")
+    s = analytics.series(conn, u["id"], THU, THU + timedelta(days=2), 0, "day")
+    empty = s["buckets"][-1]  # день без смен
+    assert empty["requested"] == 0 and empty["done"] == 0
+    assert empty["pct"] is None and empty["units_per_hour"] is None  # не выдуманные 0%/100%
+
+
+def test_series_fines_per_bucket(conn, make_user):
+    o = owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")
+    finance.create(conn, o, u["id"], "fine", None, "Норма", key(), units=2, event_date=THU)
+    s = analytics.series(conn, u["id"], THU, THU, 0, "day")
+    assert s["buckets"][0]["fines"] == 240
+
+
+def test_series_truncated(conn, make_user):
+    owner(conn)
+    u = make_user()
+    s = analytics.series(conn, u["id"], date(2020, 1, 1), THU, 0, "day")
+    assert s["truncated"] and len(s["buckets"]) == 120
+    sw = analytics.series(conn, u["id"], date(2020, 1, 1), THU, 0, "week")
+    assert sw["truncated"] and len(sw["buckets"]) == 104
+
+
+def test_series_bad_granularity(conn, make_user):
+    owner(conn)
+    u = make_user()
+    with pytest.raises(svc.ServiceError) as e:
+        analytics.series(conn, u["id"], THU, THU, 0, "month")
+    assert e.value.code == "bad_granularity"
+
+
+def test_series_http_access(client, conn, make_user):
+    h = headers(999, "Саня", "Владелец", "boss")
+    client.get("/api/me", headers=h)
+    owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")
+    r = client.get(f"/api/admin/analytics/series?user_id={u['id']}&from={THU}&to={THU}&granularity=day", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["buckets"][0]["done"] == 20
+    assert client.get(f"/api/admin/analytics/series?user_id={u['id']}&from={THU}&to={THU}",
+                      headers=headers(u["telegram_id"])).status_code == 403

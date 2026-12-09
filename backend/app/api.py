@@ -2289,6 +2289,15 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                               body.pct, body.comment, body.idempotency_key)
         return {"mark": mark, "changed": changed}
 
+    @api.get("/admin/analytics/series")
+    async def analytics_series(user_id: int, date_from: str = Query(..., alias="from"),
+                               date_to: str = Query(..., alias="to"), granularity: str = "day",
+                               admin: dict = Depends(staff("analytics"))):
+        """09.12: динамика по дням/неделям для графика (запрос/факт/штрафы/ед-час в бакете)."""
+        require(admin, "analytics", user_id)
+        tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
+        return analytics.series(conn, user_id, svc.parse_date(date_from), svc.parse_date(date_to), tolerance, granularity)
+
     @api.get("/admin/penalties")
     async def admin_penalties(user_id: int | None = None, date_from: str | None = Query(None, alias="from"),
                         date_to: str | None = Query(None, alias="to"), admin: dict = Depends(admin_user)):

@@ -214,3 +214,70 @@ def person(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: dat
                          "skipped": skipped, "items": prod},
         "quality": quality(conn, user_id, date_from, date_to),
     }
+
+
+MAX_SERIES_DAYS = 120
+MAX_SERIES_WEEKS = 104
+
+
+def series(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date, tolerance: float,
+           granularity: str = "day") -> dict:
+    """09.12: динамика по дням/неделям для графика — запрос/факт/%/штрафы/ед-час в каждом бакете.
+    Длинный период — последние бакеты (truncated). Нет данных — объёмы 0, но % и ед/час null (не выдумываются)."""
+    _check_range(date_from, date_to)
+    if granularity not in ("day", "week"):
+        raise ServiceError("Шаг — day или week", 422, "bad_granularity")
+    if svc.get_user(conn, user_id) is None:
+        raise ServiceError("Сотрудник не найден", 404, "not_found")
+    step = 1 if granularity == "day" else 7
+    start = date_from if granularity == "day" else week_start(date_from)
+    end = date_to if granularity == "day" else week_start(date_to)
+    keys, d = [], start
+    while d <= end:
+        keys.append(d.isoformat())
+        d += timedelta(days=step)
+    cap = MAX_SERIES_DAYS if granularity == "day" else MAX_SERIES_WEEKS
+    truncated = len(keys) > cap
+    if truncated:
+        keys = keys[-cap:]
+
+    def bucket(iso: str) -> str:
+        return iso if granularity == "day" else week_start(date.fromisoformat(iso)).isoformat()
+
+    agg = {k: {"requested": 0, "done": 0, "confirmed": 0, "fines": 0, "sum_fact": 0, "sum_hours": 0.0} for k in keys}
+    skipped = {"no_start": 0, "no_report": 0, "before_start": 0, "non_positive": 0, "manual": 0}
+    for s in conn.execute(
+            f"SELECT * FROM shifts WHERE user_id = ? AND shift_date BETWEEN ? AND ? AND {LIVE}",
+            (user_id, date_from.isoformat(), date_to.isoformat())):
+        s = dict(s)
+        b = agg.get(bucket(s["shift_date"]))
+        if b is None or s["status"] not in ACTIVE:
+            continue
+        b["requested"] += s["volume"] or 0
+        if s["report_state"] == "approved" and s["fact_volume"] is not None:
+            b["confirmed"] += 1
+            b["done"] += s["fact_volume"]
+            p = _productivity(conn, s, tolerance, skipped)
+            if p.get("units_per_hour") is not None:
+                b["sum_fact"] += s["fact_volume"]
+                b["sum_hours"] += p["hours"]
+    marks = ",".join("?" * len(finance.HAPPENED))
+    for f in conn.execute(
+            f"SELECT event_date, amount FROM financial_transactions WHERE user_id = ? AND type = 'fine' "
+            f"AND status IN ({marks}) AND event_date BETWEEN ? AND ?",
+            (user_id, *finance.HAPPENED, date_from.isoformat(), date_to.isoformat())):
+        b = agg.get(bucket(f["event_date"]))
+        if b is not None:
+            b["fines"] += f["amount"] or 0
+    out = []
+    for k in keys:
+        b = agg[k]
+        kd = date.fromisoformat(k)
+        out.append({
+            "start": k, "end": (kd + timedelta(days=step - 1)).isoformat(),
+            "requested": b["requested"], "done": b["done"],
+            "pct": round(b["done"] / b["requested"] * 100, 1) if b["requested"] > 0 else None,
+            "fines": b["fines"], "confirmed_shifts": b["confirmed"],
+            "units_per_hour": round(b["sum_fact"] / b["sum_hours"], 2) if b["sum_hours"] > 0 else None,
+        })
+    return {"granularity": granularity, "buckets": out, "truncated": truncated}

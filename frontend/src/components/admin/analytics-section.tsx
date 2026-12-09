@@ -5,7 +5,7 @@ import { LoaderCircle, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, type AnalyticsCard, type AnalyticsPersonRow } from "@/lib/api";
+import { api, type AnalyticsBucket, type AnalyticsCard, type AnalyticsPersonRow } from "@/lib/api";
 import { addDays, dayMonth, parseDay, plural, rub, weekRange } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
@@ -45,9 +45,38 @@ export function AnalyticsSection() {
   const [user, setUser] = useState<AnalyticsPersonRow | null>(null);
   const ranges = useMemo(() => presets(moscowToday()), []);
   const [range, setRange] = useState(ranges[1]);
+  const [compare, setCompare] = useState(false);
+  const [range2, setRange2] = useState(ranges[2]);
   const card = useLoad(
     () => (user ? api.admin.analyticsPerson(user.user_id, range.from, range.to) : Promise.resolve(null)),
     [user?.user_id, range.from, range.to],
+  );
+  const card2 = useLoad(
+    () => (compare && user ? api.admin.analyticsPerson(user.user_id, range2.from, range2.to) : Promise.resolve(null)),
+    [compare, user?.user_id, range2.from, range2.to],
+  );
+
+  const periodPicker = (r: { label: string; from: string; to: string }, set: (r: { label: string; from: string; to: string }) => void) => (
+    <>
+      <div className="flex flex-wrap gap-2">
+        {ranges.map((p) => (
+          <button key={p.label} onClick={() => { tapHaptic(); set(p); }}
+                  className={cn("press rounded-full px-4 py-2 text-sm font-semibold", r.label === p.label ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="space-y-1.5">
+          <span className="text-sm text-muted-foreground">С</span>
+          <input type="date" className={field} value={r.from} onChange={(e) => e.target.value && set({ label: "", from: e.target.value, to: r.to })} />
+        </label>
+        <label className="space-y-1.5">
+          <span className="text-sm text-muted-foreground">По</span>
+          <input type="date" className={field} value={r.to} onChange={(e) => e.target.value && set({ label: "", from: r.from, to: e.target.value })} />
+        </label>
+      </div>
+    </>
   );
 
   return (
@@ -60,24 +89,18 @@ export function AnalyticsSection() {
           <span className="min-w-0 text-sm text-muted-foreground">Показывать заблокированных (их история сохраняется)</span>
           <Switch checked={showBlocked} onCheckedChange={(v) => { tapHaptic(); setShowBlocked(v); }} />
         </label>
-        <div className="flex flex-wrap gap-2">
-          {ranges.map((r) => (
-            <button key={r.label} onClick={() => { tapHaptic(); setRange(r); }}
-                    className={cn("press rounded-full px-4 py-2 text-sm font-semibold", range.label === r.label ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
-              {r.label}
-            </button>
-          ))}
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="space-y-1.5">
-            <span className="text-sm text-muted-foreground">С</span>
-            <input type="date" className={field} value={range.from} onChange={(e) => e.target.value && setRange({ label: "", from: e.target.value, to: range.to })} />
-          </label>
-          <label className="space-y-1.5">
-            <span className="text-sm text-muted-foreground">По</span>
-            <input type="date" className={field} value={range.to} onChange={(e) => e.target.value && setRange({ label: "", from: range.from, to: e.target.value })} />
-          </label>
-        </div>
+        <p className="text-xs font-semibold text-muted-foreground">{compare ? "Период А" : "Период"}</p>
+        {periodPicker(range, setRange)}
+        <label className="flex cursor-pointer items-center justify-between gap-3 border-t pt-3">
+          <span className="min-w-0 text-sm font-medium">Сравнить два периода</span>
+          <Switch checked={compare} onCheckedChange={(v) => { tapHaptic(); setCompare(v); }} />
+        </label>
+        {compare && (
+          <div className="row-in space-y-3 rounded-2xl bg-muted/50 p-3">
+            <p className="text-xs font-semibold text-muted-foreground">Период Б</p>
+            {periodPicker(range2, setRange2)}
+          </div>
+        )}
       </section>
 
       {!user ? (
@@ -88,6 +111,10 @@ export function AnalyticsSection() {
         <p className="text-sm text-destructive">{card.error.message}</p>
       ) : !card.data ? (
         <Skeleton className="h-72 rounded-3xl" />
+      ) : compare ? (
+        card2.error ? <p className="text-sm text-destructive">{card2.error.message}</p>
+          : !card2.data ? <Skeleton className="h-72 rounded-3xl" />
+            : <ComparisonTable a={card.data} b={card2.data} />
       ) : (
         <AnalyticsCardView card={card.data} onChanged={() => void card.reload()} />
       )}
@@ -168,6 +195,8 @@ function AnalyticsCardView({ card, onChanged }: { card: AnalyticsCard; onChanged
           {v.cancelled > 0 ? ` Отменено: ${v.cancelled} шт.` : ""}
         </p>
       </section>
+
+      <DynamicsBlock userId={card.user.id} from={card.from} to={card.to} />
 
       <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
         <h3 className="font-semibold">Производительность</h3>
@@ -298,6 +327,115 @@ function QualityBlock({ userId, quality, onChanged }: { userId: number; quality:
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+type TrendMetric = "volume" | "fines" | "uph";
+
+function DynamicsBlock({ userId, from, to }: { userId: number; from: string; to: string }) {
+  const days = useMemo(() => Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1, [from, to]);
+  const gran: "day" | "week" = days <= 31 ? "day" : "week";
+  const { data } = useLoad(() => api.admin.analyticsSeries(userId, from, to, gran), [userId, from, to, gran]);
+  const [metric, setMetric] = useState<TrendMetric>("volume");
+  if (!data) return <Skeleton className="h-44 rounded-3xl" />;
+  const buckets = data.buckets;
+  const val = (b: AnalyticsBucket) => metric === "volume" ? Math.max(b.requested, b.done) : metric === "fines" ? b.fines : (b.units_per_hour ?? 0);
+  const max = Math.max(1, ...buckets.map(val));
+  const tabs: { id: TrendMetric; label: string }[] = [
+    { id: "volume", label: "Объём" }, { id: "fines", label: "Штрафы" }, { id: "uph", label: "ед/час" },
+  ];
+  return (
+    <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Динамика по {gran === "day" ? "дням" : "неделям"}</h3>
+        <div className="flex gap-1 rounded-xl bg-muted p-0.5">
+          {tabs.map((t) => (
+            <button key={t.id} onClick={() => { tapHaptic(); setMetric(t.id); }}
+                    className={cn("press rounded-lg px-2.5 py-1 text-xs font-semibold", metric === t.id ? "bg-card shadow-lift" : "text-muted-foreground")}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {data.truncated && <p className="mt-1 text-xs text-muted-foreground">Показаны последние {buckets.length} {gran === "day" ? "дней" : "недель"}.</p>}
+      {buckets.length === 0 ? (
+        <p className="mt-3 text-sm text-muted-foreground">Нет данных за период.</p>
+      ) : (
+        <>
+          <div className="mt-4 overflow-x-auto no-scrollbar">
+            <div className="flex items-end gap-1" style={{ minWidth: buckets.length * 26 }}>
+              {buckets.map((b) => (
+                <div key={b.start} className="flex flex-1 flex-col items-center gap-1" style={{ minWidth: 22 }}>
+                  <div className="flex h-28 w-full items-end justify-center gap-0.5">
+                    {metric === "volume" ? (
+                      <>
+                        <div className="w-2.5 rounded-t bg-muted-foreground/25" style={{ height: `${(b.requested / max) * 100}%` }} title={`план ${b.requested} шт.`} />
+                        <div className={cn("w-2.5 rounded-t", b.done >= b.requested ? "bg-go" : "bg-cancel")} style={{ height: `${(b.done / max) * 100}%` }} title={`факт ${b.done} шт.`} />
+                      </>
+                    ) : (
+                      <div className={cn("w-3 rounded-t", metric === "fines" ? "bg-cancel" : "bg-primary")}
+                           style={{ height: `${(val(b) / max) * 100}%` }}
+                           title={metric === "fines" ? `${rub(b.fines)}` : b.units_per_hour == null ? "нет данных" : `${b.units_per_hour} шт/ч`} />
+                    )}
+                  </div>
+                  <span className="text-[9px] leading-tight text-muted-foreground">{dayMonth(b.start).split(" ")[0]}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          {metric === "volume" && (
+            <p className="mt-2 flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="flex items-center gap-1"><span className="inline-block size-2.5 rounded-sm bg-muted-foreground/25" /> план</span>
+              <span className="flex items-center gap-1"><span className="inline-block size-2.5 rounded-sm bg-go" /> факт ≥ плана</span>
+              <span className="flex items-center gap-1"><span className="inline-block size-2.5 rounded-sm bg-cancel" /> факт &lt; плана</span>
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function ComparisonTable({ a, b }: { a: AnalyticsCard; b: AnalyticsCard }) {
+  const rows: { label: string; av: number | null; bv: number | null; fmt: (n: number) => string; goodUp: boolean }[] = [
+    { label: "Запрос (план), шт.", av: a.volumes.requested, bv: b.volumes.requested, fmt: (n) => String(n), goodUp: true },
+    { label: "Сделано (факт), шт.", av: a.volumes.done, bv: b.volumes.done, fmt: (n) => String(n), goodUp: true },
+    { label: "Выполнение, %", av: a.volumes.pct, bv: b.volumes.pct, fmt: (n) => `${n}%`, goodUp: true },
+    { label: "Подтверждено смен", av: a.volumes.confirmed_shifts, bv: b.volumes.confirmed_shifts, fmt: (n) => String(n), goodUp: true },
+    { label: "Штрафы", av: a.fines.total, bv: b.fines.total, fmt: rub, goodUp: false },
+    { label: "Производительность, шт/ч", av: a.productivity.units_per_hour, bv: b.productivity.units_per_hour, fmt: (n) => String(n), goodUp: true },
+  ];
+  return (
+    <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+      <div className="p-5 md:p-6">
+        <h3 className="font-semibold">Сравнение периодов</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          А: {dayMonth(a.from)} — {dayMonth(a.to)} · Б: {dayMonth(b.from)} — {dayMonth(b.to)}
+        </p>
+      </div>
+      <div className="divide-y border-t">
+        <div className="grid grid-cols-[1fr_auto_auto_auto] gap-2 px-5 py-2 text-xs font-semibold text-muted-foreground md:px-6">
+          <span>Показатель</span><span className="w-16 text-right">А</span><span className="w-16 text-right">Б</span><span className="w-16 text-right">Δ</span>
+        </div>
+        {rows.map((r) => {
+          const delta = r.av != null && r.bv != null ? Math.round((r.bv - r.av) * 10) / 10 : null;
+          const good = delta == null || delta === 0 ? null : (delta > 0) === r.goodUp;
+          return (
+            <div key={r.label} className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 px-5 py-2.5 text-sm md:px-6">
+              <span className="min-w-0 truncate text-muted-foreground">{r.label}</span>
+              <span className="w-16 text-right tabular">{r.av == null ? "—" : r.fmt(r.av)}</span>
+              <span className="w-16 text-right tabular font-semibold">{r.bv == null ? "—" : r.fmt(r.bv)}</span>
+              <span className={cn("w-16 text-right tabular text-xs font-semibold", good == null ? "text-muted-foreground" : good ? "text-go" : "text-cancel")}>
+                {delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta}`}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <p className="border-t px-5 py-3 text-xs text-muted-foreground md:px-6">
+        Δ = Б − А. «—» — нет данных (не ноль). Зелёный — изменение к лучшему, красный — к худшему.
+      </p>
     </section>
   );
 }
