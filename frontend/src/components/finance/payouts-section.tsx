@@ -516,11 +516,11 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
   onMoney: () => void;
 }) {
   const [adding, setAdding] = useState(false);
-  // the units live as the owner types: amount / the person's rate (personal over the common one)
   const rate = row.rate_base ?? 0;
-  const units = amount && rate > 0 ? Number((Number(amount) / rate).toFixed(2)) : 0;
   const pool = row.lazy_before ?? 0;
   const live = settleDebts(row, Number(amount) || 0);
+  // 09.12: штуки в зачёт — сумма после вычета долгов этой выплаты, округление вниз (как на сервере)
+  const units = amount && rate > 0 ? Math.max(0, Math.floor((Number(amount) - live.fines - live.deductions) / rate)) : 0;
   const detail = row.commission_detail;
   return (
     <li className={cn("px-5 py-4 md:px-6", on ? "bg-primary/5" : "opacity-50")}>
@@ -567,7 +567,7 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
         <Money label="Бонусы" value={row.bonuses} sign="+" tone="text-go" />
         <Money label="Штрафы" value={live.fines} sign="−" tone="text-cancel" />
         <Money label="Вычеты" value={live.deductions} sign="−" tone="text-final" />
-        {!!units && <p className="col-span-4 text-muted-foreground">≈ {units} шт. по {rate} ₽ — уйдёт в «команду» тренера.</p>}
+        {!!units && <p className="col-span-4 text-muted-foreground">{units} шт. по {rate} ₽ — уйдёт в «команду» тренера{live.fines + live.deductions > 0 ? " (после вычета долгов)" : ""}.</p>}
       </div>
       {!!pool && (
         <p className="mt-2 pl-9 text-xs text-muted-foreground">

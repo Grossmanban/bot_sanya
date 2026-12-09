@@ -274,7 +274,12 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         for u in people:
             own = book.user_rates(u["id"])
             amount = int(amounts.get(u["id"]) or 0)
-            units_of[u["id"]] = round(amount / own["rate_base"], 2) if amount and own["rate_base"] else 0.0
+            net = amount
+            if amount:
+                # 09.12: штуки в зачёт тренеру — от суммы после вычета долгов этой выплаты, округление вниз
+                s = settle(amount, _open_money(conn, u["id"], date_to))
+                net = max(0, amount - s["deductions"] - s["fines"])
+            units_of[u["id"]] = float(net // own["rate_base"]) if net and own["rate_base"] else 0.0
     nets = networks.names(conn)
     led = {n["trainer_id"]: nid for nid, n in book.nets.items() if n["trainer_id"] and not n["owner_led"]}
     rows = []

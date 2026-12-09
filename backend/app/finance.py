@@ -249,9 +249,83 @@ def record_fine(conn: sqlite3.Connection, *, user_id: int, units: int, reason: s
                 event_date: str | None = None, media: str | None = None) -> dict:
     """A fine in units; the rate is fixed now, so a later rate change doesn't move it."""
     rate = unit_rate(conn, user_id)
-    return record(conn, user_id=user_id, type="fine", amount=units * rate, reason=reason, actor_tg=actor_tg,
-                  status=status, source=source, shift_id=shift_id, event_date=event_date, media=media,
-                  pieces=units, rate=rate)
+    tx = record(conn, user_id=user_id, type="fine", amount=units * rate, reason=reason, actor_tg=actor_tg,
+                status=status, source=source, shift_id=shift_id, event_date=event_date, media=media,
+                pieces=units, rate=rate)
+    if status == "active":
+        _fine_clawback(conn, tx, actor_tg)
+    return tx
+
+
+def _covering_batch(conn: sqlite3.Connection, user_id: int, day: str) -> int | None:
+    """09.12: последняя живая выплата, накрывшая день человека (продуктовые выплаты не в счёт)."""
+    row = conn.execute(
+        """SELECT b.id FROM payout_batches b JOIN payout_items i ON i.batch_id = b.id
+           WHERE i.user_id = ? AND i.voided = 0 AND b.status != 'annulled' AND b.product IS NULL
+             AND b.period_from <= ? AND b.period_to >= ?
+           ORDER BY b.id DESC LIMIT 1""", (user_id, day, day)).fetchone()
+    return row["id"] if row else None
+
+
+def _batch_rate(conn: sqlite3.Connection, batch_id: int | None, user_id: int) -> int:
+    """Ставка комиссии человека в той выплате: commission ÷ team_volume; 0 — ему не платили."""
+    if batch_id is None:
+        return 0
+    row = conn.execute(
+        "SELECT commission, team_volume FROM payout_items WHERE batch_id = ? AND user_id = ? AND voided = 0",
+        (batch_id, user_id)).fetchone()
+    if not row or not row["team_volume"] or not row["commission"]:
+        return 0
+    return int(round(row["commission"] / row["team_volume"]))
+
+
+def _fine_clawback(conn: sqlite3.Connection, tx: dict, actor_tg: int) -> None:
+    """09.12: штраф в единицах за уже выплаченный день — тренер и инструктор теряют pieces × ставку,
+    по которой им реально заплатили в той выплате. Без накрывающей выплаты вычета нет: штуки учтёт
+    будущая выплата (мастер считает их от суммы после долгов)."""
+    if tx["type"] != "fine" or not tx.get("pieces") or tx["status"] != "active":
+        return
+    target = svc.get_user(conn, tx["user_id"])
+    if target is None:
+        return
+    day = tx["event_date"] or today_local().isoformat()
+    batch_id = _covering_batch(conn, tx["user_id"], day)
+    if batch_id is None:
+        return
+    from .rates import Book
+
+    book = Book.load(conn)
+    net = book.nets.get(target["network_id"])
+    dd = f"{day[8:10]}.{day[5:7]}"
+    pairs = []
+    if net and net["trainer_id"] and net["trainer_id"] != tx["user_id"] and not net["owner_led"]:
+        pairs.append((net["trainer_id"], _batch_rate(conn, batch_id, net["trainer_id"])))
+    inst_id = target["instructor_id"]
+    me = book.users.get(inst_id) if inst_id else None
+    if inst_id and inst_id != tx["user_id"] and me and me["role"] == perms.INSTRUCTOR \
+            and me["network_id"] == target["network_id"]:
+        pairs.append((inst_id, _batch_rate(conn, batch_id, inst_id)))
+    for uid, rate in pairs:
+        if rate <= 0:
+            continue
+        record(conn, user_id=uid, type="deduction", amount=tx["pieces"] * rate,
+               reason=f"Штраф у {svc.full_name(target)}: {tx['reason']} ({tx['pieces']} шт. × {rate} ₽ за {dd})",
+               actor_tg=actor_tg, event_date=day, pieces=tx["pieces"], rate=rate, linked_tx_id=tx["id"])
+
+
+def _release_linked(conn: sqlite3.Connection, tx_id: int, actor_tg: int, reason: str) -> None:
+    """09.12: отмена штрафа/вычета возвращает тренеру/инструктору его долю: открытый связанный вычет
+    гасится, уже удержанный (paid/offset) — возвращается бонусом на ту же сумму."""
+    for r in conn.execute(
+            "SELECT * FROM financial_transactions WHERE linked_tx_id = ? AND status IN ('active','paid','offset')",
+            (tx_id,)):
+        r = dict(r)
+        if r["status"] == "active":
+            conn.execute("UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, "
+                         "decision_comment = ? WHERE id = ?", (actor_tg, now_iso(), reason, r["id"]))
+        else:
+            record(conn, user_id=r["user_id"], type="bonus", amount=r["amount"],
+                   reason=f"Возврат вычета: {reason}", actor_tg=actor_tg, linked_tx_id=tx_id)
 
 
 def units_text(tx: dict | None) -> str:
@@ -441,9 +515,11 @@ def piece_deduction(conn: sqlite3.Connection, actor: dict, user_id: int, day: da
                      reason=f"{reason} ({pieces} шт. × {rate} ₽ за {dd})", actor_tg=actor["telegram_id"],
                      event_date=day.isoformat(), media=media, pieces=pieces, rate=rate)
         out = [own]
+        # 09.12: если день уже выплачен — ставка та, по которой реально заплатили в той выплате; иначе ставка дня
+        batch_id = _covering_batch(conn, user_id, day.isoformat())
         net = book.nets.get(target["network_id"])
         if net and net["trainer_id"] and net["trainer_id"] != user_id and not net["owner_led"]:
-            t_rate = book.trainer_rate_on(conn, net["id"], day)
+            t_rate = _batch_rate(conn, batch_id, net["trainer_id"]) if batch_id else book.trainer_rate_on(conn, net["id"], day)
             if t_rate > 0:
                 out.append(record(conn, user_id=net["trainer_id"], type="deduction", amount=pieces * t_rate,
                                   reason=f"Вычет у {svc.full_name(target)}: {reason} ({pieces} шт. × {t_rate} ₽ за {dd})",
@@ -453,7 +529,7 @@ def piece_deduction(conn: sqlite3.Connection, actor: dict, user_id: int, day: da
         me = book.users.get(inst_id) if inst_id else None
         if inst_id and inst_id != user_id and me and me["role"] == perms.INSTRUCTOR \
                 and me["network_id"] == target["network_id"]:
-            i_rate = book.instructor_rate_on(conn, inst_id, day)
+            i_rate = _batch_rate(conn, batch_id, inst_id) if batch_id else book.instructor_rate_on(conn, inst_id, day)
             if i_rate > 0:
                 out.append(record(conn, user_id=inst_id, type="deduction", amount=pieces * i_rate,
                                   reason=f"Вычет у {svc.full_name(target)}: {reason} ({pieces} шт. × {i_rate} ₽ за {dd})",
@@ -492,6 +568,8 @@ def decide(conn: sqlite3.Connection, actor: dict, tx_id: int, approve: bool, com
         event = "FINE_APPROVED" if approve else "FINE_REJECTED"
         log_event(conn, user_id=tx["user_id"], actor_id=actor["telegram_id"], event_type=event, key=key,
                   shift_id=tx["shift_id"], new={"tx": tx_id, "status": status}, description=comment)
+        if approve and tx["type"] == "fine":
+            _fine_clawback(conn, {**tx, "status": "active"}, actor["telegram_id"])
     return TxResult(get(conn, tx_id), True, event)
 
 
@@ -514,10 +592,8 @@ def cancel(conn: sqlite3.Connection, actor: dict, tx_id: int, reason: str, key: 
             raise ServiceError(f"Запись уже {STATUS_TITLES[tx['status']]}", 409, "not_cancellable")
         conn.execute("UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, "
                      "decision_comment = ? WHERE id = ?", (actor["telegram_id"], now_iso(), reason, tx_id))
-        # a deduction in pieces takes the trainer's part with it
-        conn.execute("UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, "
-                     "decision_comment = ? WHERE linked_tx_id = ? AND status = 'active'",
-                     (actor["telegram_id"], now_iso(), reason, tx_id))
+        # a deduction in pieces takes the trainer's part with it; settled parts come back as a bonus (09.12)
+        _release_linked(conn, tx_id, actor["telegram_id"], reason)
         _sync_shift(conn, tx, f"Штраф аннулирован: {reason}")
         log_event(conn, user_id=tx["user_id"], actor_id=actor["telegram_id"], event_type="TX_CANCELLED", key=key,
                   shift_id=tx["shift_id"], old={"status": tx["status"]}, new={"tx": tx_id, "status": "cancelled"},
@@ -549,6 +625,7 @@ def forgive(conn: sqlite3.Connection, actor: dict, tx_id: int, reason: str | Non
         comment = f"{FORGIVEN}: {reason}" if reason else FORGIVEN
         conn.execute("UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, "
                      "decision_comment = ? WHERE id = ?", (actor["telegram_id"], now_iso(), comment, tx_id))
+        _release_linked(conn, tx_id, actor["telegram_id"], comment)
         _sync_shift(conn, tx, f"Штраф прощён{': ' + reason if reason else ''}")
         log_event(conn, user_id=tx["user_id"], actor_id=actor["telegram_id"], event_type="FINE_FORGIVEN", key=key,
                   shift_id=tx["shift_id"], old={"status": tx["status"]}, new={"tx": tx_id, "status": "cancelled"},
