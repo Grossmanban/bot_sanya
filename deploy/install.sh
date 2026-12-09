@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-shot installer for a fresh Ubuntu 22.04/24.04 VPS (run as root).
+# One-shot installer for a fresh Ubuntu 22.04–26.04 VPS (run as root).
 #
 #   bash install.sh
 #
@@ -51,6 +51,10 @@ if [ ! -f /etc/docker/daemon.json ]; then
   echo '{ "registry-mirrors": ["https://mirror.gcr.io"] }' > /etc/docker/daemon.json
 fi
 systemctl enable --now docker >/dev/null
+# 09.12: docker.io 29 comes without buildx. `docker builder prune` then cleans the legacy builder only, while compose
+# builds with BuildKit — that cache grew by hundreds of megabytes per deploy and no prune touched it (7 GB on 09.12).
+# The plugin is small, depends on docker.io alone and is needed for `docker buildx prune` below.
+apt-get install -y -qq docker-buildx >/dev/null 2>&1 || apt-get install -y -qq docker-buildx-plugin >/dev/null 2>&1 || true
 # 09.12: Docker is restarted only when daemon.json has just been written or changed. Since the first installer
 # (14.10) the restart ran on every launch and stopped the neighbour project's containers (Wakeup) at each deploy.
 # The checksum file remembers the content the daemon was last restarted for; its first run here restarts once.
@@ -121,9 +125,13 @@ for _ in $(seq 1 30); do
     # never break the deploy (every line survives a failure). The images of the neighbour project are not touched.
     say "Чищу диск"
     docker image prune -f >/dev/null 2>&1 || true                 # images that lost their tag at a rebuild
-    # Build cache is capped at 1.5 GB (the stalest goes first): «older than a day» did not help — a day of
-    # deploys left 6 GB, and every deploy adds a few hundred megabytes of its own build.
-    docker builder prune -af --keep-storage 1500MB >/dev/null 2>&1 || true
+    # Build cache is capped at 1.5 GB (the stalest goes first). «Older than a day» did not help: a day of deploys
+    # left 6 GB, and every deploy adds a few hundred megabytes of its own build. It is BuildKit's cache, so it is
+    # pruned through buildx; `docker builder prune` is kept for the legacy builder (it reclaims nothing here).
+    if docker buildx version >/dev/null 2>&1; then
+      docker buildx prune -af --keep-storage 1500MB >/dev/null 2>&1 || true
+    fi
+    docker builder prune -f >/dev/null 2>&1 || true
     # Safety images of this bot: the three newest are enough (older ones cannot roll back to — the database
     # has moved on; deploy/restore.sh and the daily backup archive replace them).
     docker images bot_sanya-app --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$2 ~ /^rollback-/' \
