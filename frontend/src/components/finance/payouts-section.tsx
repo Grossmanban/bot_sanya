@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, ImagePlus, LoaderCircle, Pencil, Plus, ScanLine, X } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -175,7 +175,7 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   }
 
   /** recalculate with what is entered now: the commissions and the settling come back from the server */
-  async function recalc(keepTicks = true, blocked = showBlocked) {
+  const recalc = useCallback(async (keepTicks = true, blocked = showBlocked) => {
     try {
       const res = await api.admin.previewPayout({ date_from: from, date_to: to, network_id: network, rates,
         manual: true, amounts: entered, included: rows.filter((r) => include[r.user_id]).map((r) => r.user_id),
@@ -189,7 +189,20 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
     } catch {
       /* the grid stays as it was */
     }
-  }
+  }, [from, to, network, rates, entered, rows, include, showBlocked]);
+
+  // 09.12: комиссии тренера/инструктора пересчитываются сами, пока владелец вводит суммы и отмечает
+  // галочки — пауза 700 мс, считает сервер по тем же ступеням, что и «Пересчитать»
+  const calcTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSig = useRef("");
+  useEffect(() => {
+    const sig = JSON.stringify(entered) + "|" + JSON.stringify(include);
+    if (step !== 2 || sig === lastSig.current) return;
+    lastSig.current = sig;
+    if (calcTimer.current) clearTimeout(calcTimer.current);
+    calcTimer.current = setTimeout(() => { void recalc(); }, 700);
+  }, [entered, include, step, recalc]);
+  useEffect(() => () => { if (calcTimer.current) clearTimeout(calcTimer.current); }, []);
 
   // 24.11: the debts leave the typed amount at once — the row shows «к выплате» already without them,
   // the same walk the server does on commit (deductions, then fines, oldest first; the payout never
