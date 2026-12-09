@@ -77,7 +77,7 @@
 
 `GET /api/admin/raspred(/today|/tomorrow)` · `GET /api/admin/day` · `POST /api/admin/day/{day}/mark|remind|fine` ·
 `GET /api/admin/reports(/counts)` · `GET /api/admin/stats` · `GET /api/admin/penalties` · `PATCH /api/admin/shifts/{id}` ·
-аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` · `GET /api/admin/analytics/team` · `GET /api/admin/analytics/bounds` · `POST /api/admin/analytics/export` ·
+аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` · `GET /api/admin/analytics/team` · `GET /api/admin/analytics/bounds` · `POST /api/admin/analytics/export` · `GET /api/admin/analytics/trends` ·
 `POST /api/admin/shifts/{id}/review|review-fine|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
 `POST /api/admin/violations/{id}/fine|waive` · `GET /api/media/violation/{id}/{index}` ·
 факт дня `GET /api/admin/day-actuals`, `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
@@ -103,8 +103,10 @@ username, telegram_id, blocked, network_id}]}` (заблокированные �
 первые дни хранения данных в сфере (для «всё время», null если данных нет). `POST /api/admin/analytics/export`
 `{date_from, date_to, show_blocked?, user_id?, compare_from?, compare_to?}` → `{ok}` — «Экспорт анализа» в Excel
 (листы Команда/Сотрудники/Дни/Штрафы/Качество/Производительность/Сравнение, исходные+расчётные), файл уходит в бот
-(`send_document`); 503 `no_bot`, 502 `send_failed`. Сравнение периодов на фронте — отдельного эндпоинта нет
-(фронт зовёт `person` дважды). См. [[25 - Аналитика сотрудников]].
+(`send_document`); 503 `no_bot`, 502 `send_failed`. `GET /api/admin/analytics/trends?user_id=&weeks=` →
+`{from, to, weeks[], direction{pct,units_per_hour,done}}` — тренд по последним завершённым неделям (2–26),
+направление up/down/flat (порог 2%) или null при <2 точках. Сравнение периодов на фронте — отдельного эндпоинта
+нет (фронт зовёт `person` дважды); рейтинг сотрудников — сортировка `team` на фронте. См. [[25 - Аналитика сотрудников]].
 точки `GET/POST /api/admin/points`, `PATCH /api/admin/points/{id}` (право `points`; тело `{name?, capacity?, clear_capacity?,
 active?, bonus?}`, `bonus: {tiers: [{from, amount}], days}` — до 5 ступеней, `null` снимает надбавку, без ключа не трогает;
 422 `bad_bonus` по неверной надбавке).
@@ -206,9 +208,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
-- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person|series|team|bounds` (право `analytics`), `POST /api/admin/analytics/quality|export` (качество по неделям; Excel-экспорт анализа), series — динамика, team — команда/дни недели/проблемные, bounds — первые дни хранения — [[25 - Аналитика сотрудников]].
+- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person|series|team|bounds|trends` (право `analytics`), `POST /api/admin/analytics/quality|export` (качество по неделям; Excel-экспорт анализа), series — динамика, team — команда/дни недели/проблемные, bounds — первые дни хранения, trends — тренд по неделям — [[25 - Аналитика сотрудников]].
 - 2026-12-09 — у устаревшей подписи свой код: 401 `init_data_expired` (`InitDataError.reason`), остальное — как прежде, 401 `unauthorized`.
-- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person` (право `analytics`), `POST /api/admin/analytics/quality` (качество по неделям) — [[25 - Аналитика сотрудников]].
 - 2026-12-09 — `POST /api/admin/shifts/{id}/review-fine` — штраф при проверке без закрытия отчёта (source `review_fine`).
 - 2026-12-09 — `POST /api/admin/payouts`: `notify`/`notify_all`; `POST /api/admin/broadcasts/{id}/retry` — повтор недоставленных.
 - 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,

@@ -1301,6 +1301,18 @@ export interface AnalyticsWeekday {
   units_per_hour: number | null;
 }
 
+/** 09.12: тренд по последним завершённым неделям + направление (этап 8) */
+export interface AnalyticsTrends {
+  from: string;
+  to: string;
+  weeks: AnalyticsBucket[];
+  direction: {
+    pct: "up" | "down" | "flat" | null;
+    units_per_hour: "up" | "down" | "flat" | null;
+    done: "up" | "down" | "flat" | null;
+  };
+}
+
 /** 09.12: первые дни хранения данных (для «всё время» и честных границ) */
 export interface AnalyticsBounds {
   first_shift: string | null;
@@ -2335,6 +2347,8 @@ export const api = {
     analyticsBounds: () => request<AnalyticsBounds>("/api/admin/analytics/bounds"),
     analyticsExport: (body: { date_from: string; date_to: string; show_blocked?: boolean; user_id?: number;
       compare_from?: string; compare_to?: string }) => post<{ ok: boolean }>("/api/admin/analytics/export", body),
+    analyticsTrends: (userId: number, weeks = 8) =>
+      request<AnalyticsTrends>(`/api/admin/analytics/trends?user_id=${userId}&weeks=${weeks}`),
     setQuality: (userId: number, weekStart: string, pct: number, comment: string, key: string) =>
       post<{ mark: { id: number; week_start: string; pct: number } | null; changed: boolean }>(
         "/api/admin/analytics/quality",

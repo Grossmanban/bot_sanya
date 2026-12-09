@@ -2347,6 +2347,13 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Не удалось отправить файл. Напишите боту /start и попробуйте снова", 502, "send_failed")
         return {"ok": True}
 
+    @api.get("/admin/analytics/trends")
+    async def analytics_trends(user_id: int, weeks: int = 8, admin: dict = Depends(staff("analytics"))):
+        """09.12: тренд по последним завершённым неделям + направление (честно, null при нехватке данных)."""
+        require(admin, "analytics", user_id)
+        tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
+        return analytics.trends(conn, user_id, tolerance, weeks)
+
     @api.get("/admin/penalties")
     async def admin_penalties(user_id: int | None = None, date_from: str | None = Query(None, alias="from"),
                         date_to: str | None = Query(None, alias="to"), admin: dict = Depends(admin_user)):

@@ -171,7 +171,18 @@ export function AnalyticsSection() {
 
 function TeamView({ data, onPick }: { data: AnalyticsTeam; onPick: (p: AnalyticsTeamPerson) => void }) {
   const t = data.totals;
+  const [sort, setSort] = useState("pct_asc");
   const pctTone = (p: number | null) => p == null ? "text-muted-foreground" : p >= 100 ? "text-go" : p >= 70 ? "text-foreground" : "text-cancel";
+  const sorted = useMemo(() => {
+    const arr = [...data.people];
+    const nullLast = (v: number | null) => v == null ? Number.POSITIVE_INFINITY : v;
+    if (sort === "pct_asc") arr.sort((a, b) => nullLast(a.pct) - nullLast(b.pct));
+    else if (sort === "pct_desc") arr.sort((a, b) => nullLast(b.pct) - nullLast(a.pct));
+    else if (sort === "uph_desc") arr.sort((a, b) => nullLast(b.units_per_hour) - nullLast(a.units_per_hour));
+    else if (sort === "fines_desc") arr.sort((a, b) => b.fines - a.fines);
+    else if (sort === "done_desc") arr.sort((a, b) => b.done - a.done);
+    return arr;
+  }, [data.people, sort]);
   return (
     <div className="space-y-4">
       <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
@@ -218,12 +229,20 @@ function TeamView({ data, onPick }: { data: AnalyticsTeam; onPick: (p: Analytics
       </section>
 
       <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-        <div className="p-5 md:p-6">
-          <h3 className="font-semibold">Сотрудники</h3>
-          <p className="mt-1 text-sm text-muted-foreground">Нажмите на человека — откроется его карточка. Худшее выполнение сверху.</p>
+        <div className="space-y-2 p-5 md:p-6">
+          <h3 className="font-semibold">Сотрудники — сравнение и рейтинг</h3>
+          <p className="text-sm text-muted-foreground">Нажмите на человека — откроется его карточка.</p>
+          <select aria-label="Сортировка" className="h-10 rounded-xl border-0 bg-muted px-3 text-sm outline-none"
+                  value={sort} onChange={(e) => setSort(e.target.value)}>
+            <option value="pct_asc">Выполнение: худшие сверху</option>
+            <option value="pct_desc">Выполнение: лучшие сверху</option>
+            <option value="uph_desc">ед/час: лучшие сверху</option>
+            <option value="fines_desc">Штрафы: большие сверху</option>
+            <option value="done_desc">Сделано: больше сверху</option>
+          </select>
         </div>
         <div className="divide-y border-t">
-          {data.people.map((p) => (
+          {sorted.map((p) => (
             <button key={p.user_id} onClick={() => onPick(p)}
                     className="grid w-full grid-cols-[1fr_auto_auto] items-center gap-2 px-5 py-3 text-left hover:bg-muted/60 md:px-6">
               <span className="min-w-0 truncate font-medium">
@@ -315,6 +334,8 @@ function AnalyticsCardView({ card, onChanged }: { card: AnalyticsCard; onChanged
       </section>
 
       <DynamicsBlock userId={card.user.id} from={card.from} to={card.to} />
+
+      <TrendsBlock userId={card.user.id} />
 
       <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
         <h3 className="font-semibold">Производительность</h3>
@@ -445,6 +466,51 @@ function QualityBlock({ userId, quality, onChanged }: { userId: number; quality:
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+function trendArrow(d: "up" | "down" | "flat" | null) {
+  if (d == null) return { sym: "—", tone: "text-muted-foreground", label: "мало данных" };
+  if (d === "up") return { sym: "↑", tone: "text-go", label: "растёт" };
+  if (d === "down") return { sym: "↓", tone: "text-cancel", label: "падает" };
+  return { sym: "→", tone: "text-muted-foreground", label: "стабильно" };
+}
+
+function TrendsBlock({ userId }: { userId: number }) {
+  const { data } = useLoad(() => api.admin.analyticsTrends(userId), [userId]);
+  if (!data) return <Skeleton className="h-32 rounded-3xl" />;
+  const weeks = data.weeks.filter((w) => w.pct != null || w.done > 0);
+  return (
+    <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <h3 className="font-semibold">Тренд по неделям</h3>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Последние завершённые недели. Направление — вторая половина против первой (порог 2%); мало данных — «—».
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {([["Выполнение", data.direction.pct], ["ед/час", data.direction.units_per_hour], ["Сделано", data.direction.done]] as const).map(([label, d]) => {
+          const a = trendArrow(d);
+          return (
+            <span key={label} className="rounded-xl bg-muted px-3 py-1.5 text-sm">
+              <span className="text-muted-foreground">{label}: </span>
+              <b className={a.tone}>{a.sym} {a.label}</b>
+            </span>
+          );
+        })}
+      </div>
+      {weeks.length > 0 && (
+        <ul className="mt-3 divide-y border-t">
+          {weeks.map((w) => (
+            <li key={w.start} className="flex items-center justify-between gap-2 py-1.5 text-sm">
+              <span className="shrink-0 text-muted-foreground">{weekRange(w.start, w.end)}</span>
+              <span className="text-right tabular">
+                {w.done}/{w.requested} шт. · {w.pct == null ? "—" : `${w.pct}%`}
+                {w.units_per_hour != null ? ` · ${w.units_per_hour} шт/ч` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

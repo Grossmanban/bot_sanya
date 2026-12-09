@@ -13,7 +13,7 @@ from . import services as svc
 from .config import settings
 from .db import transaction
 from .services import ACTIVE, LIVE, ServiceError, _check_key, _seen, log_event
-from .timeutil import WEEKDAY_RU, now_iso, week_start
+from .timeutil import WEEKDAY_RU, now_iso, today_local, week_start
 
 # «всё время» — история с первого дня хранения; диапазон не бесконечный, но покрывает всю историю проекта
 MAX_DAYS = 3700
@@ -419,3 +419,30 @@ def team(conn: sqlite3.Connection, only: set[int] | None, date_from: date, date_
     totals["pct"] = pct(totals["done"], totals["requested"])
     totals["units_per_hour"] = uph(totals)
     return {"people": people, "totals": totals, "weekdays": wd_out, "problems": problems}
+
+
+def trends(conn: sqlite3.Connection, user_id: int, tolerance: float, weeks: int = 8) -> dict:
+    """09.12: тренд по последним завершённым неделям (пн–вс, до текущей). Направление — прозрачное сравнение
+    средней второй половины недель с первой (относительный порог 2%); меньше 2 точек с данными — null
+    («недостаточно данных», не выдуманный тренд). Сами недели — факт из series."""
+    weeks = max(2, min(int(weeks), 26))
+    last_complete = week_start(today_local()) - timedelta(days=7)
+    start = last_complete - timedelta(days=7 * (weeks - 1))
+    end = last_complete + timedelta(days=6)
+    buckets = series(conn, user_id, start, end, tolerance, "week")["buckets"]
+
+    def direction(key: str):
+        vals = [b[key] for b in buckets if b[key] is not None]
+        if len(vals) < 2:
+            return None
+        half = len(vals) // 2
+        a = sum(vals[:half]) / half
+        b = sum(vals[half:]) / len(vals[half:])
+        base = max(abs(a), abs(b), 1e-9)
+        if abs(b - a) / base < 0.02:
+            return "flat"
+        return "up" if b > a else "down"
+
+    return {"from": start.isoformat(), "to": end.isoformat(), "weeks": buckets,
+            "direction": {"pct": direction("pct"), "units_per_hour": direction("units_per_hour"),
+                          "done": direction("done")}}

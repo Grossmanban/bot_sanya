@@ -540,3 +540,39 @@ def test_analytics_export_http_access(client, conn, make_user):
     # бот не запущен в тестовом клиенте — 503 (файл некуда отправить), но право проверено
     assert client.post("/api/admin/analytics/export", json=body, headers=h).status_code == 503
     assert client.post("/api/admin/analytics/export", json=body, headers=headers(u["telegram_id"])).status_code == 403
+
+
+# ---------------------------------------------------------------- тренды (этап 8)
+
+
+def test_trends_direction_up(conn, make_user, monkeypatch):
+    owner(conn)
+    u = make_user()
+    monkeypatch.setattr(analytics, "today_local", lambda: date(2026, 10, 19))  # понедельник
+    confirmed(conn, u, date(2026, 10, 8), 10, "19:30")  # неделя 05.10: 40%
+    confirmed(conn, u, THU, 25, "19:30")                # неделя 12.10: 100%
+    tr = analytics.trends(conn, u["id"], 0, weeks=8)
+    assert [w["pct"] for w in tr["weeks"] if w["pct"] is not None] == [40.0, 100.0]
+    assert tr["direction"]["pct"] == "up"
+    assert tr["to"] == date(2026, 10, 18).isoformat()  # последняя завершённая неделя, не текущая
+
+
+def test_trends_insufficient_data(conn, make_user, monkeypatch):
+    owner(conn)
+    u = make_user()
+    monkeypatch.setattr(analytics, "today_local", lambda: date(2026, 10, 19))
+    confirmed(conn, u, THU, 20, "19:30")  # только одна неделя с данными
+    tr = analytics.trends(conn, u["id"], 0)
+    assert tr["direction"]["pct"] is None  # не выдуманный тренд
+
+
+def test_trends_http_access(client, conn, make_user):
+    h = headers(999, "Саня", "Владелец", "boss")
+    client.get("/api/me", headers=h)
+    owner(conn)
+    u = make_user()
+    r = client.get(f"/api/admin/analytics/trends?user_id={u['id']}", headers=h)
+    assert r.status_code == 200, r.text
+    assert "direction" in r.json() and "weeks" in r.json()
+    assert client.get(f"/api/admin/analytics/trends?user_id={u['id']}",
+                      headers=headers(u["telegram_id"])).status_code == 403
