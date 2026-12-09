@@ -1999,3 +1999,12 @@ CREATE INDEX ix_quality_marks_user_week ON quality_marks (user_id, week_start);
 MIGRATIONS.append("""
 CREATE INDEX IF NOT EXISTS ix_fin_user_date ON financial_transactions (user_id, event_date);
 """)
+
+
+def _assign_exempt(conn: sqlite3.Connection) -> None:
+    """Migration 63 — 09.12: «Не показывать в распределении» — человек исчезает из списка «Смены → Распределение»
+    у всех, включая себя, и назначить его там нельзя. Смены, «День» и история не затрагиваются."""
+    _run_script(conn, "ALTER TABLE users ADD COLUMN assign_exempt INTEGER NOT NULL DEFAULT 0;")
+
+
+MIGRATIONS.append(_assign_exempt)

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Check, Clock, Coins, MapPin, Moon, Pencil, RefreshCw, Send } from "lucide-react";
+import { CalendarPlus, Check, Clock, Coins, MapPin, Moon, Pencil, RefreshCw, Send } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -79,7 +79,8 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
   const buckets = [
     { title: "На точках", icon: MapPin, list: placed },
     { title: "Ждут точку", icon: Clock, list: going.filter((it) => !it.location) },
-    { title: "Не в графике", icon: Moon, list: items.filter((it) => !it.shift_id || !GOING.includes(it.status ?? "")) },
+    { title: "Не в графике", icon: CalendarPlus, list: items.filter((it) => !it.shift_id) },
+    { title: "Выходные и отмены", icon: Moon, list: items.filter((it) => it.shift_id && !GOING.includes(it.status ?? "")) },
   ].filter((g) => g.list.length > 0);
 
   async function assign(item: Item, location: string | null) {

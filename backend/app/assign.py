@@ -92,10 +92,11 @@ def may_assign(conn, actor: dict | None, target: dict | None) -> bool:
     """Право распределения, на каждого человека: owners and admins — everyone on the team; the personal grant —
     everyone from anywhere; a trainer — the people of their network, an instructor — their own people.
     The target's role doesn't matter (01.12): managers are targets too, and anyone with the right may distribute
-    themselves. Blocked and hidden people are nobody's targets."""
+    themselves. Blocked, hidden and assign-exempt people are nobody's targets (09.12)."""
     if not actor or not target or not perms.is_staff(actor):
         return False
-    if target["status"] != "approved" or target["account_state"] == "blocked" or target.get("hidden_at"):
+    if (target["status"] != "approved" or target["account_state"] == "blocked" or target.get("hidden_at")
+            or target.get("assign_exempt")):
         return False
     if target["id"] == actor["id"]:
         return True

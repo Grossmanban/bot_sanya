@@ -51,6 +51,8 @@ export interface User {
   fines_exempt?: boolean;
   /** 01.12: «не требовать график» — the marking system leaves this person alone (no «День», reminders, fines) */
   schedule_exempt?: boolean;
+  /** 09.12: «не показывать в распределении» — человек вне «Смены → Распределение» у всех, включая себя */
+  assign_exempt?: boolean;
   /** owners only («Команда», 18.11): the accumulated «налог на лень» pool, pieces */
   lazy_pool?: number;
   /** owners only: a trainer's or an instructor's own rate per piece of their people (null — the ladder / common) */
@@ -2017,6 +2019,8 @@ export const api = {
       post<{ user: User }>(`/api/admin/team/${userId}/work-status`, { work_status, idempotency_key: key }),
     setScheduleExempt: (userId: number, on: boolean, key: string) =>
       post<{ user: User; cleared: number }>(`/api/admin/team/${userId}/schedule-exempt`, { on, idempotency_key: key }),
+    setAssignExempt: (userId: number, on: boolean, key: string) =>
+      post<{ user: User }>(`/api/admin/team/${userId}/assign-exempt`, { on, idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
       post<GroupsBoard>("/api/admin/groups/mode", { user_id, mode, idempotency_key: key }),
     notNewbie: (user_id: number, value: boolean, key: string) =>

@@ -416,6 +416,31 @@ def set_schedule_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> 
     return get_user(conn, user_id), cleared
 
 
+def set_assign_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> dict:
+    """09.12: «Не показывать в распределении» — the person disappears from «Смены → Распределение» for everyone,
+    themselves included, and assigning them there is refused. Their shifts, «День» and history stay untouched.
+    A superior switches it (work_status right); a staff member may also switch it for themselves."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        target = get_user(conn, user_id)
+        if target is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        if _seen(conn, key):
+            return target
+        if target["status"] != "approved":
+            raise ServiceError("Сначала примите заявку", 409, "not_approved")
+        # себе — можно: владелец убирает себя из распределения сам
+        scope = None if target["id"] == actor["id"] else target
+        if not perms.can(actor, "work_status", scope):
+            raise ServiceError("Убирает из распределения только тот, кто стоит над сотрудником", 403, "forbidden")
+        if bool(target["assign_exempt"]) != on:
+            conn.execute("UPDATE users SET assign_exempt = ? WHERE id = ?", (int(on), user_id))
+            log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="ASSIGN_EXEMPT_SET",
+                      key=key, old={"assign_exempt": bool(target["assign_exempt"])}, new={"assign_exempt": on})
+    return get_user(conn, user_id)
+
+
 def status_days(user: dict, today: date | None = None) -> int | None:
     """How many days the person has had their current work status (since work_status_at)."""
     since = user.get("work_status_at") or user.get("decided_at") or user.get("created_at")

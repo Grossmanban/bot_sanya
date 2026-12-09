@@ -915,6 +915,7 @@ def public_user(user: dict) -> dict:
         # 01.12: a hidden member (blocked or not) — «Команда» tucks the card under «Скрытые»
         "hidden": bool(user.get("hidden_at")),
         "schedule_exempt": bool(user.get("schedule_exempt")),
+        "assign_exempt": bool(user.get("assign_exempt")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
         "is_owner": svc.is_owner(user),
@@ -1944,6 +1945,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         """01.12: «Не требовать график» — the marking system leaves the person alone; pending unmarked days waived."""
         user, cleared = svc.set_schedule_exempt(conn, admin, user_id, body.on, body.idempotency_key)
         return {"user": public_user(user), "cleared": cleared}
+
+    @api.post("/admin/team/{user_id}/assign-exempt")
+    async def admin_set_assign_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
+        """09.12: «Не показывать в распределении» — out of the assign list for everyone, self included."""
+        user = svc.set_assign_exempt(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user)}
 
     @api.post("/admin/team/{user_id}/hide")
     async def admin_user_hide(user_id: int, body: PriorityBody, admin: dict = Depends(staff("block"))):
