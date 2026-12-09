@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Check, Coins, MapPin, Pencil, RefreshCw, Send } from "lucide-react";
+import { Check, Clock, Coins, MapPin, Moon, Pencil, RefreshCw, Send } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -74,6 +74,13 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
   for (const it of going) byPlace.set(it.location ?? "", [...(byPlace.get(it.location ?? "") ?? []), it]);
   const groups = [...byPlace.entries()].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b, "ru")));
   const assigned = going.filter((it) => it.location).length;
+  const placed = going.filter((it) => it.location)
+    .sort((a, b) => (a.location ?? "").localeCompare(b.location ?? "", "ru") || a.name.localeCompare(b.name, "ru"));
+  const buckets = [
+    { title: "На точках", icon: MapPin, list: placed },
+    { title: "Ждут точку", icon: Clock, list: going.filter((it) => !it.location) },
+    { title: "Не в графике", icon: Moon, list: items.filter((it) => !it.shift_id || !GOING.includes(it.status ?? "")) },
+  ].filter((g) => g.list.length > 0);
 
   async function assign(item: Item, location: string | null) {
     try {
@@ -200,8 +207,15 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
             {points.length === 0 ? (
               <p className="px-5 pb-5 text-sm text-muted-foreground md:px-6">Точек пока нет — добавьте их в «Настройки → Точки».</p>
             ) : items.length === 0 ? null : (
-              <ul className="divide-y border-t">
-                {items.map((it) => {
+              buckets.map(({ title, icon: Icon, list }) => (
+                <div key={title}>
+                  <p className="flex items-center gap-2 border-t bg-muted/40 px-5 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground md:px-6">
+                    <Icon className="size-3.5" />
+                    {title}
+                    <span className="font-normal tabular">{list.length}</span>
+                  </p>
+                  <ul className="divide-y">
+                {list.map((it) => {
                   const open = picking === it.user_id;
                   const stuck = !it.assignable || past;
                   return (
@@ -269,7 +283,9 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                     </li>
                   );
                 })}
-              </ul>
+                  </ul>
+                </div>
+              ))
             )}
           </section>
 
