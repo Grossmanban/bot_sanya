@@ -462,3 +462,38 @@ def test_team_http_scope_and_access(client, conn, make_user):
     client.get("/api/me", headers=th)
     ids = {p["user_id"] for p in client.get(f"/api/admin/analytics/team?from={THU}&to={THU}", headers=th).json()["people"]}
     assert inside["id"] in ids and outside["id"] not in ids
+
+
+# ---------------------------------------------------------------- границы истории (этап 6)
+
+
+def test_bounds_first_date(conn, make_user):
+    owner(conn)
+    u = make_user()
+    assert analytics.bounds(conn, None)["first_date"] is None  # данных ещё нет
+    confirmed(conn, u, THU, 20, "19:30")
+    b = analytics.bounds(conn, None)
+    assert b["first_shift"] == str(THU) and b["first_date"] == str(THU)
+
+
+def test_bounds_scope(conn, make_user):
+    owner(conn)
+    inside = make_user(first="Внутри")
+    conn.execute("UPDATE users SET network_id = 1 WHERE id = ?", (inside["id"],))
+    outside = make_user(first="Снаружи")
+    conn.execute("UPDATE users SET network_id = 2 WHERE id = ?", (outside["id"],))
+    confirmed(conn, outside, THU, 20, "19:30")  # раньше данных в сети 1 нет
+    assert analytics.bounds(conn, {inside["id"]})["first_date"] is None
+    assert analytics.bounds(conn, {inside["id"], outside["id"]})["first_date"] == str(THU)
+
+
+def test_bounds_http_access(client, conn, make_user):
+    h = headers(999, "Саня", "Владелец", "boss")
+    client.get("/api/me", headers=h)
+    owner(conn)
+    u = make_user()
+    confirmed(conn, u, THU, 20, "19:30")
+    r = client.get("/api/admin/analytics/bounds", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["first_date"] == str(THU)
+    assert client.get("/api/admin/analytics/bounds", headers=headers(u["telegram_id"])).status_code == 403

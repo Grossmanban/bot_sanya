@@ -21,7 +21,7 @@ const SKIP_LABEL: Record<string, string> = {
   non_positive: "слишком короткое время", manual: "внесён вручную",
 };
 
-function presets(today: string) {
+function presets(today: string, firstDate?: string | null) {
   const { weekday, y, m } = parseDay(today);
   const monday = addDays(today, -weekday);
   const monthStart = `${y}-${String(m).padStart(2, "0")}-01`;
@@ -33,7 +33,8 @@ function presets(today: string) {
     { label: "Прошлая неделя", from: addDays(monday, -7), to: addDays(monday, -1) },
     { label: "Этот месяц", from: monthStart, to: addDays(nextMonth, -1) },
     { label: "Прошлый месяц", from: prevMonth, to: addDays(monthStart, -1) },
-    { label: "Всё время", from: "2020-01-01", to: today },
+    // «всё время» — с первого дня фактического хранения (границы с сервера), а не выдуманной даты
+    { label: "Всё время", from: firstDate ?? "2020-01-01", to: today },
   ];
 }
 
@@ -44,7 +45,8 @@ export function AnalyticsSection() {
   const [showBlocked, setShowBlocked] = useState(false);
   const people = useLoad(() => api.admin.analyticsPeople(showBlocked), [showBlocked]);
   const [user, setUser] = useState<AnalyticsPersonRow | null>(null);
-  const ranges = useMemo(() => presets(moscowToday()), []);
+  const bounds = useLoad(() => api.admin.analyticsBounds(), []);
+  const ranges = useMemo(() => presets(moscowToday(), bounds.data?.first_date), [bounds.data?.first_date]);
   const [range, setRange] = useState(ranges[1]);
   const [compare, setCompare] = useState(false);
   const [range2, setRange2] = useState(ranges[2]);

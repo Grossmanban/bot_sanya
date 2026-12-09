@@ -1992,3 +1992,10 @@ CREATE TABLE quality_marks (
 );
 CREATE INDEX ix_quality_marks_user_week ON quality_marks (user_id, week_start);
 """)
+
+
+# 09.12: аналитика — составной индекс под выборку штрафов человека за период (user_id + event_date),
+# ускоряет _fines/series/team без сканирования всего журнала
+MIGRATIONS.append("""
+CREATE INDEX IF NOT EXISTS ix_fin_user_date ON financial_transactions (user_id, event_date);
+""")

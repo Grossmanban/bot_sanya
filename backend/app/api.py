@@ -2306,6 +2306,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return analytics.team(conn, visible_ids(admin, "analytics"), svc.parse_date(date_from),
                               svc.parse_date(date_to), tolerance, show_blocked)
 
+    @api.get("/admin/analytics/bounds")
+    async def analytics_bounds(admin: dict = Depends(staff("analytics"))):
+        """09.12: первые дни хранения данных в сфере актёра — для «всё время» и честных границ."""
+        return analytics.bounds(conn, visible_ids(admin, "analytics"))
+
     @api.get("/admin/penalties")
     async def admin_penalties(user_id: int | None = None, date_from: str | None = Query(None, alias="from"),
                         date_to: str | None = Query(None, alias="to"), admin: dict = Depends(admin_user)):

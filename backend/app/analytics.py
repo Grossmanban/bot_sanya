@@ -285,6 +285,28 @@ def series(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: dat
     return {"granularity": granularity, "buckets": out, "truncated": truncated}
 
 
+def bounds(conn: sqlite3.Connection, only: set[int] | None) -> dict:
+    """09.12: первые дни фактического хранения данных в сфере актёра — для «всё время» и честных границ.
+    Нет данных — null (не выдуманная дата)."""
+    def minq(sql: str, params: tuple = ()):
+        return conn.execute(sql, params).fetchone()[0]
+
+    if only is None:
+        fs = minq("SELECT MIN(shift_date) FROM shifts")
+        ff = minq("SELECT MIN(event_date) FROM financial_transactions")
+        fq = minq("SELECT MIN(week_start) FROM quality_marks")
+    elif not only:
+        fs = ff = fq = None
+    else:
+        ids = tuple(only)
+        marks = ",".join("?" * len(ids))
+        fs = minq(f"SELECT MIN(shift_date) FROM shifts WHERE user_id IN ({marks})", ids)
+        ff = minq(f"SELECT MIN(event_date) FROM financial_transactions WHERE user_id IN ({marks})", ids)
+        fq = minq(f"SELECT MIN(week_start) FROM quality_marks WHERE user_id IN ({marks})", ids)
+    dates = [d for d in (fs, ff, fq) if d]
+    return {"first_shift": fs, "first_fine": ff, "first_quality": fq, "first_date": min(dates) if dates else None}
+
+
 # Пороги «проблемного сотрудника» — прозрачные, видны в причинах; меняются осознанно (дока 25)
 PROBLEM_PCT = 70        # выполнение ниже 70%
 PROBLEM_FINES = 1000    # штрафов за период ≥ 1000 ₽

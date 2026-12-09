@@ -1301,6 +1301,14 @@ export interface AnalyticsWeekday {
   units_per_hour: number | null;
 }
 
+/** 09.12: первые дни хранения данных (для «всё время» и честных границ) */
+export interface AnalyticsBounds {
+  first_shift: string | null;
+  first_fine: string | null;
+  first_quality: string | null;
+  first_date: string | null;
+}
+
 export interface AnalyticsTeam {
   people: AnalyticsTeamPerson[];
   totals: {
@@ -2303,6 +2311,7 @@ export const api = {
       request<AnalyticsSeries>(`/api/admin/analytics/series?user_id=${userId}&from=${from}&to=${to}&granularity=${granularity}`),
     analyticsTeam: (from: string, to: string, showBlocked = false) =>
       request<AnalyticsTeam>(`/api/admin/analytics/team?from=${from}&to=${to}&show_blocked=${showBlocked}`),
+    analyticsBounds: () => request<AnalyticsBounds>("/api/admin/analytics/bounds"),
     setQuality: (userId: number, weekStart: string, pct: number, comment: string, key: string) =>
       post<{ mark: { id: number; week_start: string; pct: number } | null; changed: boolean }>(
         "/api/admin/analytics/quality",
