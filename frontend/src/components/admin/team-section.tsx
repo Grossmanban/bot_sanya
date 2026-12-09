@@ -317,6 +317,18 @@ function MemberSheet({
     }
   }
 
+  /** 09.12: «Не учитывать в рейтинге» — человек вне рейтинга LADDER; статус и LP остаются. */
+  async function setRatingExempt(on: boolean) {
+    if (!user) return;
+    try {
+      const res = await run("rating-exempt", (k) => api.admin.setRatingExempt(user.id, on, k),
+        on ? "Убран из рейтинга" : "Снова в рейтинге");
+      if (res) onUpdated(res.user);
+    } catch {
+      /* toast shown */
+    }
+  }
+
   /** 18.11: the superiors switch «Работаю» here; the card stays open and updates the person's row. */
   async function setWork(working: boolean) {
     if (!user) return;
@@ -444,7 +456,7 @@ function MemberSheet({
                 </label>
               )}
 
-              {approved && state !== "blocked" && caps.includes("work_status") && (
+              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
                 <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
                   <span className="min-w-0 flex-1">
                     <span className="block text-[15px] font-semibold">Не показывать в распределении</span>
@@ -454,6 +466,20 @@ function MemberSheet({
                   </span>
                   {busy === "assign-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
                   <Switch checked={!!user.assign_exempt} disabled={!!busy} onCheckedChange={(v) => setAssignExempt(v)} />
+                </label>
+              )}
+
+              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
+                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold">Не учитывать в рейтинге</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Человек не попадает в рейтинг LADDER («Карьера → Рейтинг»). Статус, LP и история остаются.
+                      Скрытые из команды исключены из рейтинга автоматически.
+                    </span>
+                  </span>
+                  {busy === "rating-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                  <Switch checked={!!user.rating_exempt} disabled={!!busy} onCheckedChange={(v) => setRatingExempt(v)} />
                 </label>
               )}
 

@@ -441,6 +441,31 @@ def set_assign_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> di
     return get_user(conn, user_id)
 
 
+def set_rating_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> dict:
+    """09.12: «Не учитывать в рейтинге» — the person is out of the LADDER leaderboard and rank snapshots.
+    Their status, LP and history stay untouched. A superior switches it (work_status right); a staff member
+    may also switch it for themselves. Hidden members are out of the rating regardless of this flag."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        target = get_user(conn, user_id)
+        if target is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        if _seen(conn, key):
+            return target
+        if target["status"] != "approved":
+            raise ServiceError("Сначала примите заявку", 409, "not_approved")
+        # себе — можно: владелец убирает себя из рейтинга сам
+        scope = None if target["id"] == actor["id"] else target
+        if not perms.can(actor, "work_status", scope):
+            raise ServiceError("Убирает из рейтинга только тот, кто стоит над сотрудником", 403, "forbidden")
+        if bool(target["rating_exempt"]) != on:
+            conn.execute("UPDATE users SET rating_exempt = ? WHERE id = ?", (int(on), user_id))
+            log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="RATING_EXEMPT_SET",
+                      key=key, old={"rating_exempt": bool(target["rating_exempt"])}, new={"rating_exempt": on})
+    return get_user(conn, user_id)
+
+
 def status_days(user: dict, today: date | None = None) -> int | None:
     """How many days the person has had their current work status (since work_status_at)."""
     since = user.get("work_status_at") or user.get("decided_at") or user.get("created_at")

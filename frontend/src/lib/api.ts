@@ -53,6 +53,8 @@ export interface User {
   schedule_exempt?: boolean;
   /** 09.12: «не показывать в распределении» — человек вне «Смены → Распределение» у всех, включая себя */
   assign_exempt?: boolean;
+  /** 09.12: «не учитывать в рейтинге» — человек вне рейтинга LADDER и снапшотов мест */
+  rating_exempt?: boolean;
   /** owners only («Команда», 18.11): the accumulated «налог на лень» pool, pieces */
   lazy_pool?: number;
   /** owners only: a trainer's or an instructor's own rate per piece of their people (null — the ladder / common) */
@@ -2021,6 +2023,8 @@ export const api = {
       post<{ user: User; cleared: number }>(`/api/admin/team/${userId}/schedule-exempt`, { on, idempotency_key: key }),
     setAssignExempt: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/assign-exempt`, { on, idempotency_key: key }),
+    setRatingExempt: (userId: number, on: boolean, key: string) =>
+      post<{ user: User }>(`/api/admin/team/${userId}/rating-exempt`, { on, idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
       post<GroupsBoard>("/api/admin/groups/mode", { user_id, mode, idempotency_key: key }),
     notNewbie: (user_id: number, value: boolean, key: string) =>

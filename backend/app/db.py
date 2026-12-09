@@ -2008,3 +2008,12 @@ def _assign_exempt(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_assign_exempt)
+
+
+def _rating_exempt(conn: sqlite3.Connection) -> None:
+    """Migration 64 — 09.12: «Не учитывать в рейтинге» — человек не попадает в рейтинг LADDER и снапшоты мест.
+    Скрытые из команды исключены из рейтинга и без тумблера, статус и LP человека не затрагиваются."""
+    _run_script(conn, "ALTER TABLE users ADD COLUMN rating_exempt INTEGER NOT NULL DEFAULT 0;")
+
+
+MIGRATIONS.append(_rating_exempt)

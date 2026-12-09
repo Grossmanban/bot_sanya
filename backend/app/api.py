@@ -916,6 +916,7 @@ def public_user(user: dict) -> dict:
         "hidden": bool(user.get("hidden_at")),
         "schedule_exempt": bool(user.get("schedule_exempt")),
         "assign_exempt": bool(user.get("assign_exempt")),
+        "rating_exempt": bool(user.get("rating_exempt")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
         "is_owner": svc.is_owner(user),
@@ -1950,6 +1951,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_set_assign_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
         """09.12: «Не показывать в распределении» — out of the assign list for everyone, self included."""
         user = svc.set_assign_exempt(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user)}
+
+    @api.post("/admin/team/{user_id}/rating-exempt")
+    async def admin_set_rating_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
+        """09.12: «Не учитывать в рейтинге» — out of the LADDER leaderboard and rank snapshots."""
+        user = svc.set_rating_exempt(conn, admin, user_id, body.on, body.idempotency_key)
         return {"user": public_user(user)}
 
     @api.post("/admin/team/{user_id}/hide")

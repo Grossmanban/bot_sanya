@@ -198,6 +198,7 @@ def weekly_job(conn: sqlite3.Connection, today: date | None = None) -> list[dict
 def _ranked(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute(
         f"""SELECT u.* FROM users u WHERE u.status = 'approved' AND u.account_state != 'blocked' AND u.hidden_at IS NULL
+            AND u.rating_exempt = 0
             ORDER BY u.lp_total DESC, CASE u.ladder_status {' '.join(f"WHEN '{s}' THEN {i}" for i, s in enumerate(STATUSES))}
             END DESC, u.id ASC""")]
 
@@ -467,7 +468,7 @@ def overview(conn: sqlite3.Connection, actor: dict) -> list[dict]:
     ws = week_start(today)
     out = []
     for user in svc.list_users(conn):
-        if user["account_state"] == "blocked":
+        if user["account_state"] == "blocked" or user.get("hidden_at"):
             continue
         if not (perms.sees_everyone(actor) or perms.manages(actor, user) or user["id"] == actor["id"]):
             continue

@@ -1,7 +1,7 @@
 # LADDER — статусы, LP, лидерборд, достижения
 
-**Обновлено:** 2026-12-08 · **Исходники:** `backend/app/ladder.py`, `backend/app/lp.py`, `backend/app/permissions.py`,
-`backend/app/api.py`, `backend/app/jobs.py`, `backend/app/notify.py`, `backend/app/bot.py`, миграция 58 (`db.py`)
+**Обновлено:** 2026-12-09 · **Исходники:** `backend/app/ladder.py`, `backend/app/lp.py`, `backend/app/permissions.py`,
+`backend/app/api.py`, `backend/app/jobs.py`, `backend/app/notify.py`, `backend/app/bot.py`, миграции 58, 64 (`db.py`)
 **ТЗ:** `docs/tz-ladder.md` (утверждено владельцем 01.12). Этап 1 (данные и ядро) выложен; UI сотрудника/админа,
 лидерборд, достижения и теги групп — этапы 2–5 (впереди, помечены ниже).
 
@@ -157,7 +157,9 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
   `/_next/static/` — immutable).
 - **Лидерборд** (`ladder.leaderboard`, `GET /api/ladder/leaderboard`): сортировка `lp_total DESC, ранг статуса DESC, id`;
   пересчёт на каждый запрос (без кэша); `week_delta` из снапшота прошлой недели; недельные начислено/списано/итог;
-  `inactive` = paused или not_working; blocked и hidden исключены; BROKE/0 видны. **Защита**: при любом включённом
+  `inactive` = paused или not_working; blocked, hidden и `rating_exempt` исключены (09.12: тумблер «Не учитывать
+  в рейтинге» в «Команде», `users.rating_exempt` — миграция 64, право `work_status`, себе — можно; скрытые из команды
+  исключены автоматически и из админ-обзора `ladder.overview`); BROKE/0 видны. **Защита**: при любом включённом
   тумблере не-стаффу не отдаются `user_id`/`telegram_id`/`username`; при `ladder_hide_names` имя → «Сотрудник №N»
   (`users.ladder_anon_no`, случайный уникальный, присваивается при регистрации `svc.fresh_anon_no` и в миграции 58).
   **08.12:** имя в рейтинге — «Имя Ф.» (`svc.short_name`) для всех смотрящих, включая стафф (это экран сотрудника,
@@ -227,3 +229,5 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
   эмблемы с разными силуэтами; имя в лидерборде — «Имя Ф.» для всех (защита и анонимизация прежние).
 - 2026-12-08 — эмблемы заменены графикой заказчика (PNG `frontend/public/ladder/`, исходники `art/ladder/`);
   `StatusEmblem` рендерит картинку, блик маскируется альфой PNG.
+- 2026-12-09 — «Не учитывать в рейтинге» (`users.rating_exempt`, миграция 64): тумблер в «Команде» убирает человека
+  из лидерборда и снапшотов мест (статус и LP целы); скрытые из команды исключены из рейтинга и админ-обзора автоматически.
