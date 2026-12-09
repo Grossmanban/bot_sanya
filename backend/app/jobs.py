@@ -16,6 +16,7 @@ from pathlib import Path
 from aiogram.types import InlineKeyboardMarkup
 
 from . import alice, app_settings, broadcasts, digest, events, export, goals, groups, notify, products, recruiting, reports, violations
+from . import backup as backup_kit
 from . import services as svc
 from .config import settings
 from .db import transaction
@@ -417,14 +418,27 @@ async def unmarked_check(conn, notifier: Notifier, day: date) -> int:
 
 
 async def backup(conn, notifier: Notifier) -> None:
+    """04:00: one archive a day to the owners — the database, the code of the deployed version, the manual and
+    the restore tool (09.12, app/backup.py); a copy stays in <data>/backups (the newest 7) for `deploy/restore.sh
+    latest`. Until a deploy through install.sh has left the code archive — the plain database file, as before."""
     if settings.db_path == ":memory:" or not settings.admin_ids:
         return
+    backups = Path(settings.db_path).parent / "backups"
+    now = now_local()
     with tempfile.TemporaryDirectory() as tmp:
-        target = Path(tmp) / f"bot-{now_local():%Y%m%d}.db"
+        target = Path(tmp) / f"bot-{now:%Y%m%d}.db"
         dst = sqlite3.connect(target)
         with dst:
             conn.backup(dst)
         dst.close()
         data = target.read_bytes()
+        bundle = await asyncio.to_thread(backup_kit.load_code, backups)
+        if bundle is None:
+            name, caption = target.name, "💾 Резервная копия базы. Храните этот файл в надёжном месте."
+        else:
+            code, commit = bundle
+            host = backup_kit.host_of(settings.webapp_url)
+            data, name = await asyncio.to_thread(backup_kit.build, data, code, commit, host, now, backups)
+            caption = backup_kit.caption(name, commit, host, f"{now:%d.%m.%Y}")
     for owner in sorted(settings.admin_ids):
-        await notifier.send_document(owner, data, target.name, "💾 Резервная копия базы. Храните этот файл в надёжном месте.")
+        await notifier.send_document(owner, data, name, caption)

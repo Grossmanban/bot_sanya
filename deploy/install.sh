@@ -51,7 +51,15 @@ if [ ! -f /etc/docker/daemon.json ]; then
   echo '{ "registry-mirrors": ["https://mirror.gcr.io"] }' > /etc/docker/daemon.json
 fi
 systemctl enable --now docker >/dev/null
-systemctl restart docker
+# 09.12: Docker is restarted only when daemon.json has just been written or changed. Since the first installer
+# (14.10) the restart ran on every launch and stopped the neighbour project's containers (Wakeup) at each deploy.
+# The checksum file remembers the content the daemon was last restarted for; its first run here restarts once.
+DAEMON_SUM=/etc/docker/daemon.json.sum
+daemon_sum() { sha256sum /etc/docker/daemon.json | cut -d' ' -f1; }
+if [ "$(daemon_sum)" != "$(cat "$DAEMON_SUM" 2>/dev/null)" ]; then
+  daemon_sum > "$DAEMON_SUM"
+  systemctl restart docker
+fi
 
 say "Скачиваю проект"
 if [ -d "$DIR/.git" ]; then
@@ -109,10 +117,29 @@ echo "0 4 * * * root cd $DIR && docker compose exec -T app python scripts/backup
 say "Жду HTTPS-сертификат"
 for _ in $(seq 1 30); do
   if curl -s -m 5 -o /dev/null "https://$DOMAIN/healthz"; then
-    # 30.11: не даём диску забиваться остатками сборки — убираем «висячие» образы и кэш сборки старше суток.
-    # Тегованные образы (в т.ч. rollback-* и образы соседнего проекта) не трогаем; чистка не должна ронять деплой.
-    docker image prune -f >/dev/null 2>&1 || true
-    docker builder prune -af --filter until=24h >/dev/null 2>&1 || true
+    # 30.11 + 09.12: disk hygiene after a successful deploy — it must keep the disk from filling up and must
+    # never break the deploy (every line survives a failure). The images of the neighbour project are not touched.
+    say "Чищу диск"
+    docker image prune -f >/dev/null 2>&1 || true                 # images that lost their tag at a rebuild
+    # Build cache is capped at 1.5 GB (the stalest goes first): «older than a day» did not help — a day of
+    # deploys left 6 GB, and every deploy adds a few hundred megabytes of its own build.
+    docker builder prune -af --keep-storage 1500MB >/dev/null 2>&1 || true
+    # Safety images of this bot: the three newest are enough (older ones cannot roll back to — the database
+    # has moved on; deploy/restore.sh and the daily backup archive replace them).
+    docker images bot_sanya-app --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$2 ~ /^rollback-/' \
+      | sort -r | tail -n +4 | cut -d'|' -f2 \
+      | while read -r tag; do docker rmi "bot_sanya-app:$tag" >/dev/null 2>&1 || true; done || true
+    journalctl --vacuum-time=14d --vacuum-size=300M >/dev/null 2>&1 || true
+    apt-get clean >/dev/null 2>&1 || true
+
+    # The code of the deployed version — for the daily archive to the owners (app/backup.py reads it at 04:00)
+    say "Архив кода для резервной копии"
+    mkdir -p data/backups
+    if git archive --format=tar.gz -o data/backups/code-latest.tar.gz HEAD && git rev-parse HEAD > data/backups/code-latest.sha; then
+      echo "data/backups/code-latest.tar.gz готов"
+    else
+      echo "Архив кода не создан — резервная копия уйдёт без кода"
+    fi
     printf '\n\033[1;32mГотово!\033[0m Mini App: https://%s\nНапишите боту /start.\n' "$DOMAIN"
     exit 0
   fi
