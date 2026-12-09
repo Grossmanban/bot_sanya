@@ -80,9 +80,9 @@ if [ ! -f /etc/docker/daemon.json ]; then
   echo '{ "registry-mirrors": ["https://mirror.gcr.io"] }' > /etc/docker/daemon.json
 fi
 systemctl enable --now docker >/dev/null
-# 09.12: docker.io 29 comes without buildx. `docker builder prune` then cleans the legacy builder only, while compose
-# builds with BuildKit — that cache grew by hundreds of megabytes per deploy and no prune touched it (7 GB on 09.12).
-# The plugin is small, depends on docker.io alone and is needed for `docker buildx prune` below.
+# 09.12: docker.io 29 comes without buildx. With `docker builder prune` alone (every deploy since 30.11) the build
+# cache grew by hundreds of megabytes per deploy and each prune returned 0 B (9 GB on 09.12). The plugin is small,
+# depends on docker.io alone and is needed for `docker buildx prune` below.
 apt-get install -y -qq docker-buildx >/dev/null 2>&1 || apt-get install -y -qq docker-buildx-plugin >/dev/null 2>&1 || true
 # 09.12: Docker is restarted only when daemon.json has just been written or changed. Since the first installer
 # (14.10) the restart ran on every launch — five times on 09.12 alone. A planned restart stops every container of
@@ -156,9 +156,9 @@ for _ in $(seq 1 30); do
     say "Чищу диск"
     docker image prune -f >/dev/null 2>&1 || true                 # images that lost their tag at a rebuild
     # Build cache: buildx prunes what it can (max-used-space since buildx 0.30; keep-storage is deprecated there).
-    # Honest limit, checked on the server 09.12: a prune removes only records nothing else references. The stale
-    # «shared» build snapshots (about 6 GB that day: six copies of the npm ci layer and old build outputs) are not
-    # removed by any prune of docker.io 29.1.3 — an open question for the owner, see the infra page of the docs.
+    # Honest limit, checked on the server 09.12: every prune option returned 0 B while `docker system df` showed
+    # 9 GB of unused cache (six copies of the npm ci layer and a build output per deploy). The cause is not known;
+    # manual edits of Docker's storage are forbidden — an open question for the owner, see the infra page of the docs.
     if docker buildx version >/dev/null 2>&1; then
       docker buildx prune -f --max-used-space 1500MB >/dev/null 2>&1 || true
     fi

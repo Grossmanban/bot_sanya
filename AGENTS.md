@@ -59,10 +59,11 @@ cd frontend && npm ci && npm run lint && npm run build
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/backend python:3.13-slim sh -c \
   "pip install -q -r requirements.txt pytest httpx; python -m pytest tests -q"
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/frontend node:22 sh -c "npm ci && npm run lint && npm run build"
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/frontend node:22-alpine sh -c "npm ci && npm run lint && npm run build"
 ```
 Docker — только для проверок в рабочей копии: `docker build -t bot_sanya-dev .` и одноразовые контейнеры
-(`python:3.13-slim` для pytest, `node:22` для lint), потому что на сервере Python 3.14 и нет Node.
+(`python:3.13-slim` для pytest, `node:22-alpine` для фронта — тот же образ, что первая стадия `Dockerfile`; тяжёлый
+`node:22` на 1,6 ГБ больше не нужен), потому что на сервере Python 3.14 и нет Node.
 `docker compose` не запускать вообще, чужие контейнеры и образы не трогать.
 Новая логика — новые тесты в backend/tests (по образцу соседних файлов).
 
@@ -80,8 +81,8 @@ Dev-сессия работает под двумя подписками (main/f
 ## Интерфейс и развитие — решения заказчика (09.12)
 
 Подробности и порядок работ — `docs/obsidian/26 - Дорожная карта и решения.md`, полное ТЗ — `docs/tz-09.12-uluchsheniya.md`.
-- Стиль остаётся строгий тёмный, яркое — только эмблемы статусов. Шрифты меняются на более современные и красивые;
-  вариант выбирает заказчик по снимкам.
+- Стиль остаётся строгий тёмный, яркое — только эмблемы статусов. Шрифты остаются нынешние (Onest + Unbounded):
+  заказчик выбрал «как сейчас» из шести вариантов 09.12.
 - Основное устройство — телефон: каждый экран проверяется на ширине 390 px, в тёмной и светлой теме.
 - Интерфейс переделывается по разделам, с выкладкой после каждого. Названия статусов BROKE…PRIME не меняются.
 - Обмен сменами между сотрудниками не делаем; командные лимиты остаются по заявленному объёму.
