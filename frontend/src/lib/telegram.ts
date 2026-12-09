@@ -21,6 +21,7 @@ interface TelegramWebApp {
   checkHomeScreenStatus?: (cb: (status: "unsupported" | "unknown" | "added" | "missed") => void) => void;
   ready(): void;
   expand(): void;
+  close?(): void;
   isVersionAtLeast(version: string): boolean;
   setHeaderColor(color: string): void;
   setBackgroundColor(color: string): void;

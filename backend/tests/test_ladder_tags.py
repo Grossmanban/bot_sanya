@@ -1,7 +1,10 @@
 """01.12 LADDER (docs/tz-ladder.md §14.5): статусные теги в Telegram-группах через setChatMemberTag
-(сырой вызов сессией aiogram). Тег = текущий статус, у заблокированного — пустой; выключено — ничего не шлётся;
-нет права can_manage_tags — однократное предупреждение админам, остальное не ломается."""
+(метод Bot API 10.x, объявленный вручную поверх aiogram 3.17). Тег = текущий статус, у заблокированного — пустой;
+выключено — ничего не шлётся; нет права can_manage_tags — однократное предупреждение админам, остальное не ломается.
+09.12: вызов идёт через `await bot(метод)`, как все методы aiogram, — и проверен на настоящем Bot без сети."""
 
+from aiogram import Bot
+from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest
 
 from app import app_settings, groups
@@ -11,19 +14,50 @@ from .test_features import FakeNotifier, run
 
 
 class FakeBot:
+    """Same contract as aiogram's Bot: `await bot(method)` returns the method's result."""
+
     def __init__(self, fail=False):
         self.calls = []
         self.token = "t"
         self.id = 1
         self.fail = fail
 
-        async def session(token, method, params=None, **kw):
-            self.calls.append((method, params))
-            if self.fail:
-                raise TelegramBadRequest(method="setChatMemberTag", message="not enough rights")
+    async def __call__(self, method):
+        self.calls.append((method.__api_method__, method.model_dump(warnings=False)))
+        if self.fail:
+            raise TelegramBadRequest(method=method, message="not enough rights")
+        return True
+
+
+def test_method_goes_through_real_aiogram():
+    """The bug of 01.12–09.12: a session is called as `session(bot, method)`, and the method must be a
+    TelegramMethod. A real Bot with a recording session must accept ours and hand it over with a full body."""
+    seen = []
+
+    class RecordingSession(BaseSession):
+        async def close(self):
+            pass
+
+        async def make_request(self, bot, method, timeout=None):
+            seen.append(method)
             return True
 
-        self.session = session
+        async def stream_content(self, *args, **kwargs):
+            pass
+
+        async def download_file(self, *args, **kwargs):
+            pass
+
+    async def scenario():
+        bot = Bot(token="1:t", session=RecordingSession())
+        assert await groups.set_member_tag(bot, -1001, 42, "PRIME") is True
+        assert await groups.set_member_tag(bot, -1001, 42, "") is True
+
+    run(scenario())
+    assert [m.__api_method__ for m in seen] == ["setChatMemberTag", "setChatMemberTag"]
+    assert seen[0].model_dump(warnings=False) == {"chat_id": -1001, "user_id": 42, "tag": "PRIME"}
+    assert seen[1].model_dump(warnings=False)["tag"] == ""          # an empty tag clears it and must be sent
+    assert seen[0].__returning__ is bool
 
 
 def setup(conn, make_user, tags=True):

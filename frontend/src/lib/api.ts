@@ -1728,11 +1728,24 @@ export const newKey = () =>
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** 09.12: a call must not hang forever on a poor mobile connection — 20 s for everything, 60 s for a file,
+ * 120 s for the payout photo (the model behind the server may think for up to 90 s). */
+const TIMEOUT_MS = { call: 20_000, upload: 60_000, photo: 120_000 } as const;
+
+let authLost: (() => void) | null = null;
+/** 09.12: the shell subscribes to swap the whole app for the «обновите приложение» screen once the signature is stale. */
+export function onAuthLost(listener: (() => void) | null) {
+  authLost = listener;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs: number = TIMEOUT_MS.call): Promise<T> {
   let res: Response;
+  const guard = new AbortController();
+  const timer = setTimeout(() => guard.abort(), timeoutMs);
   try {
     res = await fetch(path, {
       ...init,
+      signal: guard.signal,
       headers: {
         "Content-Type": "application/json",
         "X-Telegram-Init-Data": initData(),
@@ -1740,19 +1753,26 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       },
     });
   } catch {
+    if (guard.signal.aborted) throw new ApiError(0, "timeout", "Сервер долго не отвечает. Проверьте связь и повторите ещё раз.");
     throw new ApiError(0, "network", "Нет связи с сервером. Проверьте интернет.");
+  } finally {
+    clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const code = data.code ?? "error";
+    // 09.12: the Mini App was opened more than a day ago — Telegram does not refresh the signature inside the page
+    if (res.status === 401 && code === "init_data_expired") authLost?.();
     const detail = typeof data.detail === "string" ? data.detail : "Что-то пошло не так";
-    throw new ApiError(res.status, data.code ?? "error", detail);
+    throw new ApiError(res.status, code, detail);
   }
   return data as T;
 }
 
 /** Raw file body (a compressed screenshot); parameters go in the query string. */
-const upload = <T>(path: string, file: Blob | null) =>
-  request<T>(path, { method: "POST", body: file ?? undefined, headers: { "Content-Type": file?.type || "application/octet-stream" } });
+const upload = <T>(path: string, file: Blob | null, timeoutMs: number = TIMEOUT_MS.upload) =>
+  request<T>(path, { method: "POST", body: file ?? undefined, headers: { "Content-Type": file?.type || "application/octet-stream" } },
+    timeoutMs);
 
 const post = <T>(path: string, body: object) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
 const patch = <T>(path: string, body: object) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
@@ -2130,7 +2150,8 @@ export const api = {
     resetLazyPool: (key: string) =>
       post<{ since: string }>("/api/admin/lazy-pool/reset", { idempotency_key: key }),
     parsePayoutPhoto: (photo: Blob, networkId: number | null) =>
-      upload<ParsedReport>(`/api/admin/payouts/parse-photo${networkId != null ? `?network_id=${networkId}` : ""}`, photo),
+      upload<ParsedReport>(`/api/admin/payouts/parse-photo${networkId != null ? `?network_id=${networkId}` : ""}`, photo,
+        TIMEOUT_MS.photo),
     setInstructor: (userId: number, instructorId: number | null, key: string) =>
       post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/instructor`, { instructor_id: instructorId, idempotency_key: key }),
     setUserRates: (userId: number, body: { personal_rate?: number | null; clear_personal_rate?: boolean; lazy_exempt?: boolean;

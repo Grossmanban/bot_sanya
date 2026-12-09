@@ -1,3 +1,4 @@
+import time
 import uuid
 from datetime import timedelta
 
@@ -49,6 +50,18 @@ def test_init_data_signature():
 def test_forged_init_data_is_401(client):
     r = client.get("/api/me", headers={"X-Telegram-Init-Data": "user=%7B%22id%22%3A1%7D&hash=abc&auth_date=1"})
     assert r.status_code == 401
+    assert r.json()["code"] == "unauthorized"
+
+
+def test_expired_init_data_has_its_own_code(client):
+    """09.12: an app left open for over a day — the client asks to reopen it instead of a generic error."""
+    stale = int(time.time()) - settings.init_data_max_age - 60
+    old = sign_init_data({"id": 1, "first_name": "Иван"}, TOKEN, auth_date=stale)
+    r = client.get("/api/me", headers={"X-Telegram-Init-Data": old})
+    assert r.status_code == 401 and r.json()["code"] == "init_data_expired"
+    # a forged string with the same old date is still the generic refusal: the signature is checked first
+    assert client.get("/api/me", headers={"X-Telegram-Init-Data": f"user=%7B%7D&hash=abc&auth_date={stale}"}).json()[
+        "code"] == "unauthorized"
 
 
 def test_access_by_registration_status(client, conn):

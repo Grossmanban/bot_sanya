@@ -12,16 +12,22 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
   const [loading, setLoading] = useState(true);
   const fnRef = useRef(fn);
   fnRef.current = fn;
+  const seq = useRef(0);
 
   const reload = useCallback(async () => {
+    // 09.12: only the newest request may write — a slow outdated answer must not overwrite a fresh one
+    const mine = ++seq.current;
     setLoading(true);
     try {
-      setData(await fnRef.current());
+      const loaded = await fnRef.current();
+      if (mine !== seq.current) return;
+      setData(loaded);
       setError(null);
     } catch (e) {
+      if (mine !== seq.current) return;
       setError(e instanceof ApiError ? e : new ApiError(0, "error", String(e)));
     } finally {
-      setLoading(false);
+      if (mine === seq.current) setLoading(false);
     }
   }, []);
 

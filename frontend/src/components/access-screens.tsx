@@ -1,11 +1,11 @@
 "use client";
 
-import { Ban, Clock3, LoaderCircle, Lock, Send, TriangleAlert, UserPlus } from "lucide-react";
+import { Ban, Clock3, LoaderCircle, Lock, RefreshCw, Send, TriangleAlert, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { webApp } from "@/lib/telegram";
 import { Wordmark } from "./wordmark";
 
-type Kind = "outside" | "unregistered" | "invited" | "stale" | "pending" | "rejected" | "blocked" | "error";
+type Kind = "outside" | "unregistered" | "invited" | "stale" | "pending" | "rejected" | "blocked" | "error" | "expired";
 
 const COPY: Record<Kind, { icon: typeof Clock3; title: string; text: string }> = {
   outside: {
@@ -37,6 +37,12 @@ const COPY: Record<Kind, { icon: typeof Clock3; title: string; text: string }> =
     text: "Обратитесь к администратору.",
   },
   error: { icon: TriangleAlert, title: "Не удалось загрузить", text: "" },
+  // 09.12: Telegram signs the app for a day; one left open longer has to be reopened
+  expired: {
+    icon: RefreshCw,
+    title: "Обновите приложение",
+    text: "Приложение открыто слишком давно, и его подпись устарела. Нажмите «Обновить». Если не помогло — закройте приложение и откройте снова из чата с ботом.",
+  },
 };
 
 export function AccessScreen({
@@ -71,6 +77,14 @@ export function AccessScreen({
         <Button className="mt-8 h-12 w-full max-w-xs rounded-2xl text-base" variant="secondary" onClick={onRetry}>
           Повторить
         </Button>
+      )}
+      {kind === "expired" && (
+        <div className="mt-8 flex w-full max-w-xs flex-col gap-2">
+          <Button className="h-12 rounded-2xl text-base" onClick={() => window.location.reload()}>Обновить</Button>
+          <Button className="h-12 rounded-2xl text-base" variant="secondary" onClick={() => webApp()?.close?.()}>
+            Закрыть приложение
+          </Button>
+        </div>
       )}
     </div>
   );

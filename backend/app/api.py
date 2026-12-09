@@ -955,6 +955,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         try:
             return validate_init_data(x_telegram_init_data, settings.bot_token, settings.init_data_max_age)
         except InitDataError as exc:
+            if exc.reason == "init data expired":
+                # 09.12: the Mini App was opened more than a day ago — the client asks to reopen it
+                raise svc.ServiceError("Приложение открыто слишком давно — обновите его", 401, "init_data_expired") from exc
             raise svc.ServiceError("Откройте приложение из Telegram", 401, "unauthorized") from exc
 
     async def current_user(tg: dict = Depends(tg_user)) -> dict:

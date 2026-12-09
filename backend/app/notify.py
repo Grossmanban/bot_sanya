@@ -502,10 +502,17 @@ class Notifier:
         self._photo_cache: dict[str, tuple[bytes, str]] = {}
 
     def spawn(self, coro) -> None:
-        """Fire-and-forget: API responses never wait on Telegram."""
+        """Fire-and-forget: API responses never wait on Telegram. A crash inside goes to the log at once
+        (until 09.12 it was lost: the task was only dropped from the set)."""
+
+        def _done(task: asyncio.Task) -> None:
+            self._tasks.discard(task)
+            if not task.cancelled() and task.exception() is not None:
+                log.error("фоновая задача не выполнена", exc_info=task.exception())
+
         task = asyncio.create_task(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(_done)
 
     @staticmethod
     async def _retry(call, attempts: int = 3):

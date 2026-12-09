@@ -11,7 +11,11 @@ from urllib.parse import parse_qsl
 
 
 class InitDataError(Exception):
-    pass
+    """`reason` lets the API tell an expired signature (the app was left open — reopen it) from a forged one."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def validate_init_data(init_data: str, bot_token: str, max_age: int, now: float | None = None) -> dict:

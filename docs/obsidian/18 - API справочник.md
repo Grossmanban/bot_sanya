@@ -5,7 +5,8 @@
 ## Общие правила
 
 - Префикс `/api`. Документация (`/docs`) отключена.
-- Авторизация: заголовок `X-Telegram-Init-Data` (подпись Telegram, проверяется на каждом запросе, см. [[01 - Архитектура и стек]]). Ошибки: 401 `unauthorized`, 403 `not_registered`/статус/`blocked`/`forbidden`.
+- Авторизация: заголовок `X-Telegram-Init-Data` (подпись Telegram, проверяется на каждом запросе, см. [[01 - Архитектура и стек]]). Ошибки: 401 `unauthorized` (подписи нет или она поддельная), 401 `init_data_expired` (подпись старше
+`init_data_max_age` = суток — приложение открыто слишком давно; клиент показывает экран «Обновите приложение», 09.12), 403 `not_registered`/статус/`blocked`/`forbidden`.
 - Мутации требуют `idempotency_key` (повтор запроса безопасен). Ошибки домена: `{"detail": "...", "code": "..."}` c HTTP 4xx/409.
 - Права: зависимость `staff(capability)` + `require(actor, capability, user_id)` для действий над конкретным человеком ([[03 - Роли и права]]).
 - Медиа-GET (фото отчётов, призов, «Алисы», аватаров, картинок методичек) — открытые, но по подписанным ссылкам с `exp`/`sig`.
@@ -206,6 +207,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 ## История изменений
 
 - 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person|series|team|bounds` (право `analytics`), `POST /api/admin/analytics/quality|export` (качество по неделям; Excel-экспорт анализа), series — динамика, team — команда/дни недели/проблемные, bounds — первые дни хранения — [[25 - Аналитика сотрудников]].
+- 2026-12-09 — у устаревшей подписи свой код: 401 `init_data_expired` (`InitDataError.reason`), остальное — как прежде, 401 `unauthorized`.
+- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person` (право `analytics`), `POST /api/admin/analytics/quality` (качество по неделям) — [[25 - Аналитика сотрудников]].
 - 2026-12-09 — `POST /api/admin/shifts/{id}/review-fine` — штраф при проверке без закрытия отчёта (source `review_fine`).
 - 2026-12-09 — `POST /api/admin/payouts`: `notify`/`notify_all`; `POST /api/admin/broadcasts/{id}/retry` — повтор недоставленных.
 - 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,

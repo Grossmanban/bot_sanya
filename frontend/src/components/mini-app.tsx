@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Briefcase, CalendarDays, Crown, ExternalLink, GraduationCap, ShieldCheck, Trophy, UserRound } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
-import { api, isStaff, ROLE_TITLES, type Me, type User } from "@/lib/api";
+import { api, isStaff, onAuthLost, ROLE_TITLES, type Me, type User } from "@/lib/api";
 import { getThemePref, initData, openTelegramLinkSafe, setBotUsername, setThemePref, setupWebApp, tapHaptic, type ThemePref } from "@/lib/telegram";
 import { ThemeContext } from "@/lib/theme";
 import { usePending } from "@/lib/pending";
@@ -131,6 +131,12 @@ export function MiniApp() {
     return cleanup;
   }, [loadMe]);
 
+  // 09.12: a stale Telegram signature (the app was left open for over a day) — the whole app gives way to the screen
+  useEffect(() => {
+    onAuthLost(() => setFatal("expired"));
+    return () => onAuthLost(null);
+  }, []);
+
   // iOS ignores user-scalable=no: block pinch zoom so the app never ends up zoomed in and cut off
   useEffect(() => {
     const stop = (e: Event) => e.preventDefault();
@@ -154,6 +160,8 @@ export function MiniApp() {
   let body: React.ReactNode;
   if (fatal === "outside") {
     body = <AccessScreen kind="outside" />;
+  } else if (fatal === "expired") {
+    body = <AccessScreen kind="expired" />;
   } else if (fatal) {
     body = <AccessScreen kind="error" message={fatal} onRetry={loadMe} />;
   } else if (!me) {

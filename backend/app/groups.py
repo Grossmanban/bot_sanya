@@ -20,6 +20,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from aiogram.exceptions import TelegramAPIError
+from aiogram.methods.base import TelegramMethod
 
 from . import app_settings
 from . import permissions as perms
@@ -248,11 +249,21 @@ async def bot_rights(bot, chat_id: int) -> dict:
             "error": None}
 
 
-async def set_member_tag(bot, chat_id: int, telegram_id: int, tag: str):
-    """01.12 LADDER: a status tag for a regular member. aiogram 3.17 predates setChatMemberTag (Bot API 10.x),
-    so the call goes raw through the existing session. The bot needs the can_manage_tags admin right (§14.5)."""
-    return await bot.session(bot.token, "setChatMemberTag",
-                             {"chat_id": chat_id, "user_id": telegram_id, "tag": tag})
+class SetChatMemberTag(TelegramMethod[bool]):
+    """01.12 LADDER: Bot API 10.x setChatMemberTag, newer than aiogram 3.17 — declared by hand, like the library's
+    own methods: the session takes the URL name from __api_method__ and the request body from the fields.
+    Until 09.12 the call went to `bot.session` with made-up arguments and never reached Telegram."""
+    __returning__ = bool
+    __api_method__ = "setChatMemberTag"
+    chat_id: int
+    user_id: int
+    tag: str
+
+
+async def set_member_tag(bot, chat_id: int, telegram_id: int, tag: str) -> bool:
+    """01.12 LADDER: a status tag for a regular member (an empty tag removes it).
+    The bot needs the can_manage_tags admin right (§14.5)."""
+    return await bot(SetChatMemberTag(chat_id=chat_id, user_id=telegram_id, tag=tag))
 
 
 async def sync_tags(conn: sqlite3.Connection, bot, notifier, user: dict | None = None) -> int:
