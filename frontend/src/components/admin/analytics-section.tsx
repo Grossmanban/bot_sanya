@@ -1,12 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { LoaderCircle, Search } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { api, type AnalyticsCard, type AnalyticsPersonRow } from "@/lib/api";
-import { addDays, dayMonth, parseDay, plural, rub } from "@/lib/format";
-import { moscowToday, useLoad } from "@/lib/hooks";
+import { addDays, dayMonth, parseDay, plural, rub, weekRange } from "@/lib/format";
+import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 
@@ -88,7 +89,7 @@ export function AnalyticsSection() {
       ) : !card.data ? (
         <Skeleton className="h-72 rounded-3xl" />
       ) : (
-        <AnalyticsCardView card={card.data} />
+        <AnalyticsCardView card={card.data} onChanged={() => void card.reload()} />
       )}
     </div>
   );
@@ -137,7 +138,7 @@ function PersonPicker({ people, value, onChange }: { people: AnalyticsPersonRow[
   );
 }
 
-function AnalyticsCardView({ card }: { card: AnalyticsCard }) {
+function AnalyticsCardView({ card, onChanged }: { card: AnalyticsCard; onChanged: () => void }) {
   const v = card.volumes;
   const p = card.productivity;
   const f = card.fines;
@@ -218,7 +219,86 @@ function AnalyticsCardView({ card }: { card: AnalyticsCard }) {
         )}
         {f.count === 0 && <p className="mt-2 text-sm text-muted-foreground">Штрафов за период нет.</p>}
       </section>
+
+      <QualityBlock userId={card.user.id} quality={card.quality} onChanged={onChanged} />
     </div>
+  );
+}
+
+const stamp = (iso: string) => `${iso.slice(11, 16)} ${dayMonth(iso.slice(0, 10))}`;
+
+function QualityBlock({ userId, quality, onChanged }: { userId: number; quality: AnalyticsCard["quality"]; onChanged: () => void }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [history, setHistory] = useState<string | null>(null);
+  const [pct, setPct] = useState("");
+  const [comment, setComment] = useState("");
+  const { busy, run } = useAction();
+  const weeks = useMemo(() => [...quality.weeks].reverse(), [quality.weeks]);
+  return (
+    <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <h3 className="font-semibold">Качество по неделям</h3>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Оценка вручную за календарную неделю. Нет оценки — «нет оценки», а не 100%. История изменений (кто/когда) сохраняется.
+      </p>
+      {quality.truncated && <p className="mt-1 text-xs text-muted-foreground">Показаны последние 52 недели периода.</p>}
+      <ul className="mt-3 divide-y border-t">
+        {weeks.map((w) => (
+          <li key={w.week_start} className="py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm text-muted-foreground">{weekRange(w.week_start, addDays(w.week_start, 6))}</span>
+              <span className="flex items-center gap-2">
+                <span className={cn("font-semibold tabular", w.pct == null ? "text-muted-foreground" : w.pct >= 80 ? "text-go" : w.pct >= 50 ? "text-foreground" : "text-cancel")}>
+                  {w.pct == null ? "нет оценки" : `${w.pct}%`}
+                </span>
+                <button className="press rounded-lg bg-muted px-2.5 py-1 text-xs font-semibold"
+                        onClick={() => { tapHaptic(); setEditing(editing === w.week_start ? null : w.week_start); setPct(w.pct == null ? "" : String(w.pct)); setComment(""); }}>
+                  {w.pct == null ? "Оценить" : "Изменить"}
+                </button>
+                {w.marks > 0 && (
+                  <button className="text-xs text-muted-foreground underline-offset-2 hover:underline"
+                          onClick={() => setHistory(history === w.week_start ? null : w.week_start)}>
+                    история{w.marks > 1 ? ` (${w.marks})` : ""}
+                  </button>
+                )}
+              </span>
+            </div>
+            {w.pct != null && w.set_by && <p className="mt-0.5 text-xs text-muted-foreground">{w.set_by} · {w.set_at ? stamp(w.set_at) : ""}</p>}
+            {history === w.week_start && w.history.length > 0 && (
+              <ul className="mt-2 space-y-1 rounded-xl bg-muted px-3 py-2">
+                {w.history.map((h, i) => (
+                  <li key={i} className="text-xs text-muted-foreground">
+                    <b className="text-foreground">{h.pct}%</b> · {h.set_by} · {stamp(h.set_at)}{h.comment ? ` — ${h.comment}` : ""}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {editing === w.week_start && (
+              <div className="row-in mt-2 space-y-2 rounded-xl border p-3">
+                <label className="flex items-center gap-2">
+                  <span className="text-sm font-semibold">Качество, %</span>
+                  <input inputMode="numeric" value={pct} onChange={(e) => setPct(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                         className="h-10 w-24 rounded-xl border-0 bg-muted px-3 text-center font-semibold tabular outline-none focus:ring-2 focus:ring-ring/25" />
+                </label>
+                <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value.slice(0, 500))} placeholder="Комментарий (необязательно)"
+                          className="w-full resize-none rounded-xl border-0 bg-muted px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring/25" />
+                <Button className="press h-10 w-full rounded-xl font-semibold" disabled={!!busy || pct === "" || Number(pct) > 100}
+                        onClick={async () => {
+                          try {
+                            await run(`quality-${w.week_start}`, (k) => api.admin.setQuality(userId, w.week_start, Number(pct), comment.trim(), k), "Качество сохранено");
+                            setEditing(null);
+                            onChanged();
+                          } catch {
+                            /* toast shown */
+                          }
+                        }}>
+                  {busy && <LoaderCircle className="animate-spin" />} Сохранить оценку
+                </Button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

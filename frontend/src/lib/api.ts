@@ -1261,11 +1261,22 @@ export interface AnalyticsProdItem {
   invalid?: "no_start" | "no_report" | "before_start" | "non_positive" | "manual";
 }
 
-/** 09.12: индивидуальная карточка аналитики (качество по неделям — этап 3b) */
+/** 09.12: качество за календарную неделю — последняя оценка или null («нет оценки»), история кто/когда */
+export interface AnalyticsQualityWeek {
+  week_start: string;
+  pct: number | null;
+  marks: number;
+  set_by: string | null;
+  set_at: string | null;
+  history: { pct: number; comment: string | null; set_by: string; set_at: string }[];
+}
+
+/** 09.12: индивидуальная карточка аналитики */
 export interface AnalyticsCard {
   user: { id: number; name: string; username: string | null; telegram_id: number; blocked: boolean };
   from: string;
   to: string;
+  quality: { weeks: AnalyticsQualityWeek[]; truncated: boolean };
   volumes: {
     requested: number; done: number; pct: number | null;
     confirmed_shifts: number; active_shifts: number; shifts: number; cancelled: number;
@@ -2248,6 +2259,10 @@ export const api = {
       request<{ items: AnalyticsPersonRow[] }>(`/api/admin/analytics/people?show_blocked=${showBlocked}`),
     analyticsPerson: (userId: number, from: string, to: string) =>
       request<AnalyticsCard>(`/api/admin/analytics/person?user_id=${userId}&from=${from}&to=${to}`),
+    setQuality: (userId: number, weekStart: string, pct: number, comment: string, key: string) =>
+      post<{ mark: { id: number; week_start: string; pct: number } | null; changed: boolean }>(
+        "/api/admin/analytics/quality",
+        { user_id: userId, week_start: weekStart, pct, comment: comment || null, idempotency_key: key }),
     penalties: (params: { userId?: number; from?: string; to?: string }) => {
       const q = new URLSearchParams();
       if (params.userId) q.set("user_id", String(params.userId));

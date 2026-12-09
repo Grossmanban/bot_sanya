@@ -663,6 +663,15 @@ class ReviewFineBody(BaseModel):
     idempotency_key: str
 
 
+class QualityBody(BaseModel):
+    """09.12: качество вручную за календарную неделю (аналитика)."""
+    user_id: int
+    week_start: str
+    pct: int
+    comment: str | None = None
+    idempotency_key: str
+
+
 class NotifyBody(BaseModel):
     enabled: bool
 
@@ -2271,6 +2280,14 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         require(admin, "analytics", user_id)
         tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
         return analytics.person(conn, user_id, svc.parse_date(date_from), svc.parse_date(date_to), tolerance)
+
+    @api.post("/admin/analytics/quality")
+    async def analytics_quality(body: QualityBody, admin: dict = Depends(staff("analytics"))):
+        """09.12: оценка качества за неделю — дописывается в журнал (история кто/когда), текущая — последняя."""
+        require(admin, "analytics", body.user_id)
+        mark, changed = analytics.set_quality(conn, admin, body.user_id, svc.parse_date(body.week_start),
+                                              body.pct, body.comment, body.idempotency_key)
+        return {"mark": mark, "changed": changed}
 
     @api.get("/admin/penalties")
     async def admin_penalties(user_id: int | None = None, date_from: str | None = Query(None, alias="from"),

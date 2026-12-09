@@ -6,12 +6,14 @@
 """
 
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from . import finance, reports
 from . import services as svc
 from .config import settings
-from .services import ACTIVE, LIVE, ServiceError
+from .db import transaction
+from .services import ACTIVE, LIVE, ServiceError, _check_key, _seen, log_event
+from .timeutil import now_iso, week_start
 
 # «всё время» — история с первого дня хранения; диапазон не бесконечный, но покрывает всю историю проекта
 MAX_DAYS = 3700
@@ -90,8 +92,84 @@ def _productivity(conn: sqlite3.Connection, s: dict, tolerance: float, skipped: 
             "units_per_hour": round(s["fact_volume"] / net, 2)}
 
 
+MAX_QUALITY_WEEKS = 52
+
+
+def _week_marks(conn: sqlite3.Connection, user_id: int, week: date) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM quality_marks WHERE user_id = ? AND week_start = ? ORDER BY id DESC",
+        (user_id, week.isoformat()))]
+
+
+def set_quality(conn: sqlite3.Connection, actor: dict, user_id: int, week: date, pct: int,
+                comment: str | None, key: str) -> tuple[dict | None, bool]:
+    """09.12: качество вручную за календарную неделю. Журнал дописывается — история кто/когда сохраняется;
+    текущее значение недели — последняя оценка. Повтор с тем же ключом не двоит."""
+    _check_key(key)
+    if isinstance(pct, bool) or not isinstance(pct, int) or not 0 <= pct <= 100:
+        raise ServiceError("Качество — целое число процентов от 0 до 100", 422, "bad_pct")
+    week = week_start(week)
+    comment = (comment or "").strip()[:500] or None
+    with transaction(conn):
+        if _seen(conn, key):
+            marks = _week_marks(conn, user_id, week)
+            return (marks[0] if marks else None), False
+        if svc.get_user(conn, user_id) is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        prev = _week_marks(conn, user_id, week)
+        cur = conn.execute(
+            "INSERT INTO quality_marks (user_id, week_start, pct, comment, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, week.isoformat(), pct, comment, actor["telegram_id"], now_iso()))
+        mark = dict(conn.execute("SELECT * FROM quality_marks WHERE id = ?", (cur.lastrowid,)).fetchone())
+        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="QUALITY_SET", key=key,
+                  old={"pct": prev[0]["pct"] if prev else None},
+                  new={"week_start": week.isoformat(), "pct": pct}, description=comment)
+    return mark, True
+
+
+def quality(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date) -> dict:
+    """Качество по календарным неделям периода: последняя оценка недели или None («нет оценки», не 100%),
+    история изменений кто/когда. Длинный период — последние 52 недели (truncated)."""
+    first, last = week_start(date_from), week_start(date_to)
+    weeks, w = [], first
+    while w <= last:
+        weeks.append(w)
+        w += timedelta(days=7)
+    truncated = len(weeks) > MAX_QUALITY_WEEKS
+    if truncated:
+        weeks = weeks[-MAX_QUALITY_WEEKS:]
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM quality_marks WHERE user_id = ? AND week_start BETWEEN ? AND ? ORDER BY week_start, id",
+        (user_id, weeks[0].isoformat(), weeks[-1].isoformat()))]
+    names: dict[int, str] = {}
+
+    def who(tg: int) -> str:
+        if tg not in names:
+            u = svc.get_user_by_tg(conn, tg)
+            names[tg] = svc.full_name(u) if u else str(tg)
+        return names[tg]
+
+    by_week: dict[str, list[dict]] = {}
+    for r in rows:
+        by_week.setdefault(r["week_start"], []).append(r)
+    out = []
+    for w in weeks:
+        marks = by_week.get(w.isoformat(), [])
+        latest = marks[-1] if marks else None
+        out.append({
+            "week_start": w.isoformat(),
+            "pct": latest["pct"] if latest else None,
+            "marks": len(marks),
+            "set_by": who(latest["set_by"]) if latest else None,
+            "set_at": latest["set_at"] if latest else None,
+            "history": [{"pct": m["pct"], "comment": m["comment"], "set_by": who(m["set_by"]), "set_at": m["set_at"]}
+                        for m in reversed(marks)],
+        })
+    return {"weeks": out, "truncated": truncated}
+
+
 def person(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date, tolerance: float) -> dict:
-    """Индивидуальная карточка: объёмы (запрос/факт/%), штрафы, производительность. Качество — отдельно (этап 3b)."""
+    """Индивидуальная карточка: объёмы (запрос/факт/%), штрафы, производительность, качество по неделям."""
     _check_range(date_from, date_to)
     user = svc.get_user(conn, user_id)
     if user is None:
@@ -134,4 +212,5 @@ def person(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: dat
                          "tolerance_hours": tolerance, "counted_shifts": counted,
                          "sum_fact": sum_fact, "sum_hours": round(sum_hours, 2),
                          "skipped": skipped, "items": prod},
+        "quality": quality(conn, user_id, date_from, date_to),
     }

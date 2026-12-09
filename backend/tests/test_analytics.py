@@ -1,7 +1,7 @@
 """09.12: аналитика сотрудников — объёмы (% = сумма факт / сумма запрос), штрафы, производительность ед/час
 с погрешностью и защитами; доступ по гранту analytics, тренер — своя сеть, заблокированные по тумблеру."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +10,7 @@ from app import analytics, app_settings, finance, reports
 from app import services as svc
 from app.api import create_app
 from app.notify import Notifier
+from app.timeutil import week_start
 
 from .test_api import headers, key
 from .test_features import P, THU, TODAY, _staff, approved, at
@@ -215,3 +216,99 @@ def test_tolerance_setting_and_card(client, conn, make_user):
     p = client.get(f"/api/admin/analytics/person?user_id={u['id']}&from={THU}&to={THU}", headers=h).json()["productivity"]
     assert p["tolerance_hours"] == 1.5 and p["items"][0]["hours"] == 2.0  # 3.5 − 1.5
     assert client.patch("/api/admin/settings", json={"analytics_tolerance_hours": 99}, headers=h).status_code == 422
+
+
+# ---------------------------------------------------------------- качество по неделям (этап 3b)
+
+
+def qweek(card, day=THU):
+    ws = week_start(day).isoformat()
+    return next(w for w in card["quality"]["weeks"] if w["week_start"] == ws)
+
+
+def test_quality_set_and_card(conn, make_user):
+    o = owner(conn)
+    u = make_user()
+    mark, changed = analytics.set_quality(conn, o, u["id"], THU, 80, "Хорошо", key())
+    assert changed and mark["pct"] == 80 and mark["week_start"] == week_start(THU).isoformat()
+    w = qweek(analytics.person(conn, u["id"], THU, THU, 0))
+    assert w["pct"] == 80 and w["marks"] == 1 and "Саня" in w["set_by"] and w["set_at"]
+    assert w["history"][0]["pct"] == 80 and w["history"][0]["comment"] == "Хорошо"
+
+
+def test_quality_no_marks_is_none(conn, make_user):
+    owner(conn)
+    u = make_user()
+    w = qweek(analytics.person(conn, u["id"], THU, THU, 0))
+    assert w["pct"] is None and w["marks"] == 0 and w["history"] == []  # нет оценки — не 100%
+
+
+def test_quality_history_and_replace(conn, make_user):
+    o = owner(conn)
+    u = make_user()
+    analytics.set_quality(conn, o, u["id"], THU, 80, None, key())
+    analytics.set_quality(conn, o, u["id"], THU, 60, "Исправлено", key())
+    w = qweek(analytics.person(conn, u["id"], THU, THU, 0))
+    assert w["pct"] == 60 and w["marks"] == 2
+    assert [h["pct"] for h in w["history"]] == [60, 80]  # новые первыми, история сохранена
+
+
+def test_quality_repeat_key_no_duplicate(conn, make_user):
+    o = owner(conn)
+    u = make_user()
+    k = key()
+    analytics.set_quality(conn, o, u["id"], THU, 80, None, k)
+    again, changed = analytics.set_quality(conn, o, u["id"], THU, 80, None, k)
+    assert not changed and again["pct"] == 80
+    assert qweek(analytics.person(conn, u["id"], THU, THU, 0))["marks"] == 1
+
+
+def test_quality_week_normalized_to_monday(conn, make_user):
+    o = owner(conn)
+    u = make_user()
+    mark, _ = analytics.set_quality(conn, o, u["id"], THU, 70, None, key())  # четверг
+    assert mark["week_start"] == date(2026, 10, 12).isoformat()  # понедельник той недели
+
+
+def test_quality_bad_pct(conn, make_user):
+    o = owner(conn)
+    u = make_user()
+    for bad in (101, -1, True):
+        with pytest.raises(svc.ServiceError) as e:
+            analytics.set_quality(conn, o, u["id"], THU, bad, None, key())
+        assert e.value.code == "bad_pct"
+
+
+def test_quality_truncated_long_period(conn, make_user):
+    owner(conn)
+    u = make_user()
+    q = analytics.person(conn, u["id"], date(2020, 1, 1), THU, 0)["quality"]
+    assert q["truncated"] and len(q["weeks"]) == 52
+
+
+def test_quality_http_access(client, conn, make_user):
+    h = headers(999, "Саня", "Владелец", "boss")
+    client.get("/api/me", headers=h)
+    owner(conn)
+    u = make_user()
+    body = {"user_id": u["id"], "week_start": str(THU), "pct": 90, "comment": "Отлично", "idempotency_key": key()}
+    r = client.post("/api/admin/analytics/quality", json=body, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["changed"] and r.json()["mark"]["pct"] == 90
+    # сотрудник не может оценивать сам себя
+    assert client.post("/api/admin/analytics/quality", json={**body, "idempotency_key": key()},
+                       headers=headers(u["telegram_id"])).status_code == 403
+    # тренер — только своя сеть
+    trainer = _staff(conn, make_user, "trainer", "Тренер", network=1)
+    inside = make_user(first="Внутри")
+    conn.execute("UPDATE users SET network_id = 1 WHERE id = ?", (inside["id"],))
+    outside = make_user(first="Снаружи")
+    conn.execute("UPDATE users SET network_id = 2 WHERE id = ?", (outside["id"],))
+    th = headers(trainer["telegram_id"], "Тренер")
+    client.get("/api/me", headers=th)
+    assert client.post("/api/admin/analytics/quality",
+                       json={"user_id": inside["id"], "week_start": str(THU), "pct": 50, "idempotency_key": key()},
+                       headers=th).status_code == 200
+    assert client.post("/api/admin/analytics/quality",
+                       json={"user_id": outside["id"], "week_start": str(THU), "pct": 50, "idempotency_key": key()},
+                       headers=th).status_code == 403

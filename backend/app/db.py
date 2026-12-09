@@ -1976,3 +1976,19 @@ def _review_fine_source(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_review_fine_source)
+
+
+# 09.12: аналитика — качество вручную за календарную неделю; журнал дописывается (история кто/когда),
+# текущее значение недели — последняя запись; нет записей — оценки нет (не фиктивные 100%)
+MIGRATIONS.append("""
+CREATE TABLE quality_marks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    week_start TEXT NOT NULL,
+    pct        INTEGER NOT NULL CHECK (pct >= 0 AND pct <= 100),
+    comment    TEXT,
+    set_by     INTEGER NOT NULL,
+    set_at     TEXT NOT NULL
+);
+CREATE INDEX ix_quality_marks_user_week ON quality_marks (user_id, week_start);
+""")
