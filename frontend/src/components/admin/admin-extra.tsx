@@ -767,6 +767,19 @@ export function SettingsSection() {
             .map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
       </section>
+      <section className="flex items-center justify-between gap-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <span className="min-w-0">
+          <span className="block font-medium">Аналитика: погрешность времени</span>
+          <span className="block text-sm text-muted-foreground">
+            Сколько часов вычитать из времени сдачи отчёта при расчёте производительности (ед/час) — на оформление и отправку.
+            0 — погрешность выключена.
+          </span>
+        </span>
+        <select aria-label="Погрешность, часов" className="h-10 shrink-0 rounded-xl border-0 bg-muted px-3 outline-none"
+                value={cfg.analytics_tolerance_hours ?? 0} onChange={(e) => set({ analytics_tolerance_hours: Number(e.target.value) })}>
+          {[0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4].map((h) => <option key={h} value={h}>{h === 0 ? "выключена" : `${h} ч`}</option>)}
+        </select>
+      </section>
       <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!dirty || !!busy} onClick={save}>
         {busy && <LoaderCircle className="animate-spin" />} {dirty ? "Сохранить настройки" : "Всё сохранено"}
       </Button>

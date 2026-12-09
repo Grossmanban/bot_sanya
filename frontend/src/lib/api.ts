@@ -80,7 +80,7 @@ export type Capability =
   | "bonus" | "pause" | "review" | "schedule" | "broadcast_all" | "broadcast_network" | "settings" | "points"
   | "registrations" | "export" | "raspred" | "all_people" | "forgive_fines" | "invites" | "access_log" | "groups"
   | "products" | "alice" | "profiles" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
-  | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage";
+  | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage" | "analytics";
 
 /** ТЗ 27.10 §28: «Работа» — products a person has access to */
 export type Product = "alice" | "plus";
@@ -1241,6 +1241,47 @@ export interface Stats {
   };
 }
 
+/** 09.12: аналитика — человек в списке (заблокированные по тумблеру) */
+export interface AnalyticsPersonRow {
+  user_id: number;
+  name: string;
+  username: string | null;
+  telegram_id: number;
+  blocked: boolean;
+  network_id: number | null;
+}
+
+export interface AnalyticsProdItem {
+  shift_id: number;
+  date: string;
+  fact: number | null;
+  elapsed_hours?: number;
+  hours?: number;
+  units_per_hour?: number;
+  invalid?: "no_start" | "no_report" | "before_start" | "non_positive" | "manual";
+}
+
+/** 09.12: индивидуальная карточка аналитики (качество по неделям — этап 3b) */
+export interface AnalyticsCard {
+  user: { id: number; name: string; username: string | null; telegram_id: number; blocked: boolean };
+  from: string;
+  to: string;
+  volumes: {
+    requested: number; done: number; pct: number | null;
+    confirmed_shifts: number; active_shifts: number; shifts: number; cancelled: number;
+  };
+  fines: {
+    total: number; units: number; count: number;
+    by_source: Record<string, number>; by_status: Record<string, number>;
+  };
+  productivity: {
+    units_per_hour: number | null; tolerance_hours: number; counted_shifts: number;
+    sum_fact: number; sum_hours: number;
+    skipped: { no_start: number; no_report: number; before_start: number; non_positive: number; manual: number };
+    items: AnalyticsProdItem[];
+  };
+}
+
 export interface PenaltyRow {
   shift_id: number;
   kind: "final_cancel" | "report" | "no_show" | "manual" | "payout" | "attendance";
@@ -1272,6 +1313,8 @@ export interface ScheduleSettings {
   ladder_hide_names: boolean;
   ladder_block_profiles: boolean;
   ladder_group_tags: boolean;
+  /** 09.12: аналитика — погрешность (часы), вычитаемая из времени сдачи отчёта при расчёте ед/час; 0 — выключена */
+  analytics_tolerance_hours: number;
   /** ТЗ №22: finished goals and events move to «Архив» after this many days */
   feed_hide_after_days: number;
   /** recruiting: units of the internship and of the second stage (the referrer's bonuses) */
@@ -2201,6 +2244,10 @@ export const api = {
       request<AdminDay>(`/api/admin/day?day=${day}`),
     stats: (userId: number, from: string, to: string) =>
       request<Stats>(`/api/admin/stats?user_id=${userId}&from=${from}&to=${to}`),
+    analyticsPeople: (showBlocked = false) =>
+      request<{ items: AnalyticsPersonRow[] }>(`/api/admin/analytics/people?show_blocked=${showBlocked}`),
+    analyticsPerson: (userId: number, from: string, to: string) =>
+      request<AnalyticsCard>(`/api/admin/analytics/person?user_id=${userId}&from=${from}&to=${to}`),
     penalties: (params: { userId?: number; from?: string; to?: string }) => {
       const q = new URLSearchParams();
       if (params.userId) q.set("user_id", String(params.userId));

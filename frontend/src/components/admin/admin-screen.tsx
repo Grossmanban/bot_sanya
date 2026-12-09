@@ -30,6 +30,7 @@ import { AdminShiftSheet, type EditableShift } from "./admin-shift-sheet";
 import { TeamSection } from "./team-section";
 import { PlanFactBar } from "./shortfall";
 import { ReportsSection } from "./reports";
+import { AnalyticsSection } from "./analytics-section";
 import { DayActualSection } from "./day-actual-section";
 import { FinanceSection } from "../finance/finance-section";
 import { NetworksSection } from "./networks-section";
@@ -50,7 +51,7 @@ import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
 
-type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -65,6 +66,7 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "achievements", label: "Достижения", need: "achievement_confirm" },
   { id: "onboarding", label: "Онбординг", need: "registrations" },
   { id: "reports", label: "Отчёты", need: "review" },
+  { id: "analytics", label: "Аналитика", need: "analytics" },
   { id: "discipline", label: "Дисциплина", need: "review" },
   { id: "actual", label: "Факт дня", need: "global_actual" },
   { id: "day", label: "День", need: "schedule" },
@@ -90,7 +92,7 @@ type Group = "decisions" | "people" | "shifts" | "money" | "career" | "products"
 const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
   { id: "people", label: "Люди", sections: ["team", "onboarding", "groups", "access"] },
-  { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats"] },
+  { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts"] },
   { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
   { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events"] },
@@ -212,6 +214,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
         {section === "achievements" && <AchievementsSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
         {section === "onboarding" && <OnboardingSection me={me} />}
         {section === "reports" && <ReportsSection onChanged={() => setVersion((v) => v + 1)} />}
+        {section === "analytics" && <AnalyticsSection />}
         {section === "discipline" && <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />}
         {section === "actual" && <DayActualSection onChanged={() => setVersion((v) => v + 1)} />}
         {section === "day" && <DaySection version={version} onEdit={setEditing} />}

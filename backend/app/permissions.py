@@ -72,6 +72,7 @@ CAN = {
     "pause": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
     "work_status": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 18.11: «Работаю» переключают только начальники — manages(actor, target)
     "review": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
+    "analytics": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 09.12: показатели сотрудников; тренер/инструктор — своя сеть
     "schedule": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
     "broadcast_all": {OWNER, ADMIN},
     "broadcast_network": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # an instructor — only the people assigned to them
@@ -127,6 +128,7 @@ GRANT_CATALOG = {
     "raspred": ("Распред", "Списки смен для рабочего чата по всей команде", "Смены и график"),
     "assign_points": ("Распределение по точкам", "Ставить любого сотрудника на любую точку, вне сети", "Смены и график"),
     "review": ("Отчёты и журнал", "Отчёты, дисциплина и журнал финансов по всей команде", "Смены и график"),
+    "analytics": ("Аналитика", "Показатели сотрудников: объёмы, штрафы, производительность и качество", "Смены и график"),
     "work_status": ("Статус работы", "Переключать «Работаю / Не работаю» любому сотруднику", "Смены и график"),
     "pause": ("Пауза", "Ставить и снимать паузу любому сотруднику", "Смены и график"),
     "global_actual": ("Факт дня", "Глобальный факт дня и массовое аннулирование штрафов за день", "Смены и график"),

@@ -105,6 +105,9 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "ladder_hide_names": ("0", "bool"),
     "ladder_block_profiles": ("0", "bool"),
     "ladder_group_tags": ("0", "bool"),
+    # 09.12: аналитика — административная погрешность (часы) вычитается из времени сдачи отчёта при расчёте ед/час;
+    # 0 — погрешность выключена (ничего не вычитается)
+    "analytics_tolerance_hours": ("0", "hours"),
 }
 
 
@@ -113,6 +116,8 @@ def _parse(kind: str, raw: str):
         return raw == "1"
     if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit"):
         return int(raw)
+    if kind == "hours":
+        return float(raw)
     if kind == "json":
         import json
 
@@ -163,6 +168,10 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
         elif kind == "team_limit":
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100_000:
                 raise ServiceError("Лимит — число от 1 до 100000", 422, "bad_setting")
+            raw = str(value)
+        elif kind == "hours":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 48:
+                raise ServiceError("Погрешность — число часов от 0 до 48", 422, "bad_setting")
             raw = str(value)
         elif kind == "json":
             import json

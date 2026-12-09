@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import achievements, assign, ladder, limits, lp, recruiting
+from . import achievements, analytics, assign, ladder, limits, lp, recruiting
 from . import alice, manuals, notify, ocr, pending, products, profiles, reports, templates, training, violations
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -2258,6 +2258,19 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                     admin: dict = Depends(admin_user)):
         require(admin, "review", user_id)
         return svc.stats(conn, user_id, svc.parse_date(date_from), svc.parse_date(date_to))
+
+    @api.get("/admin/analytics/people")
+    async def analytics_people(show_blocked: bool = False, admin: dict = Depends(staff("analytics"))):
+        """09.12: люди в сфере аналитики; заблокированные — только по тумблеру, скрытые исключены всегда."""
+        return {"items": analytics.people(conn, visible_ids(admin, "analytics"), show_blocked)}
+
+    @api.get("/admin/analytics/person")
+    async def analytics_person(user_id: int, date_from: str = Query(..., alias="from"),
+                               date_to: str = Query(..., alias="to"), admin: dict = Depends(staff("analytics"))):
+        """09.12: индивидуальная карточка — объёмы, штрафы, производительность (ед/час с погрешностью)."""
+        require(admin, "analytics", user_id)
+        tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
+        return analytics.person(conn, user_id, svc.parse_date(date_from), svc.parse_date(date_to), tolerance)
 
     @api.get("/admin/penalties")
     async def admin_penalties(user_id: int | None = None, date_from: str | None = Query(None, alias="from"),

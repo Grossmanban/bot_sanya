@@ -76,6 +76,7 @@
 
 `GET /api/admin/raspred(/today|/tomorrow)` · `GET /api/admin/day` · `POST /api/admin/day/{day}/mark|remind|fine` ·
 `GET /api/admin/reports(/counts)` · `GET /api/admin/stats` · `GET /api/admin/penalties` · `PATCH /api/admin/shifts/{id}` ·
+аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` ·
 `POST /api/admin/shifts/{id}/review|review-fine|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
 `POST /api/admin/violations/{id}/fine|waive` · `GET /api/media/violation/{id}/{index}` ·
 факт дня `GET /api/admin/day-actuals`, `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
@@ -84,6 +85,12 @@ idempotency_key}`) — штраф в единицах, отчёт НЕ закр�
 после). Ответ `{tx, changed}`; `source=review_fine` (один живой на смену, повтор заменяет), принятие/ручной результат его
 не снимают. Отказы: 409 `no_report` (нет отчёта), 409 `shortfall_fine_blocked` (недобор ждёт факт дня). Тренер/инструктор —
 заявка `pending_admin_approval`. См. [[05 - Отчёты и факт дня]].
+**Аналитика (09.12, право `analytics`)**: `GET /api/admin/analytics/people?show_blocked=` → `{items: [{user_id, name,
+username, telegram_id, blocked, network_id}]}` (заблокированные — только по тумблеру, скрытые исключены всегда);
+`GET /api/admin/analytics/person?user_id=&from=&to=` → `{user, from, to, volumes, fines, productivity}` — объёмы
+(% = сумма факт / сумма запрос), штрафы (разбивка по источникам), ед/час с погрешностью `analytics_tolerance_hours`
+и защитами. Сфера — `visible_ids(admin, "analytics")` / `require(admin, "analytics", user_id)`; грант открывает всех.
+Отказы: 422 `bad_range`, 404 `not_found`, 403 `forbidden`. См. [[25 - Аналитика сотрудников]].
 точки `GET/POST /api/admin/points`, `PATCH /api/admin/points/{id}` (право `points`; тело `{name?, capacity?, clear_capacity?,
 active?, bonus?}`, `bonus: {tiers: [{from, amount}], days}` — до 5 ступеней, `null` снимает надбавку, без ключа не трогает;
 422 `bad_bonus` по неверной надбавке).
@@ -185,6 +192,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
+- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person` (право `analytics`) — [[25 - Аналитика сотрудников]].
 - 2026-12-09 — `POST /api/admin/shifts/{id}/review-fine` — штраф при проверке без закрытия отчёта (source `review_fine`).
 - 2026-12-09 — `POST /api/admin/payouts`: `notify`/`notify_all`; `POST /api/admin/broadcasts/{id}/retry` — повтор недоставленных.
 - 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,
