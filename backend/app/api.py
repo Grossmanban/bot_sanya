@@ -672,6 +672,16 @@ class QualityBody(BaseModel):
     idempotency_key: str
 
 
+class AnalyticsExportBody(BaseModel):
+    """09.12: «Экспорт анализа» в Excel (сфера актёра или один человек, опционально сравнение)."""
+    date_from: str
+    date_to: str
+    show_blocked: bool = False
+    user_id: int | None = None
+    compare_from: str | None = None
+    compare_to: str | None = None
+
+
 class NotifyBody(BaseModel):
     enabled: bool
 
@@ -2310,6 +2320,29 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def analytics_bounds(admin: dict = Depends(staff("analytics"))):
         """09.12: первые дни хранения данных в сфере актёра — для «всё время» и честных границ."""
         return analytics.bounds(conn, visible_ids(admin, "analytics"))
+
+    @api.post("/admin/analytics/export")
+    async def analytics_export(body: AnalyticsExportBody, admin: dict = Depends(staff("analytics"))):
+        """09.12: «Экспорт анализа» — Excel с листами (команда/сотрудники/дни/штрафы/качество/производительность/
+        сравнение), исходные+расчётные; файл уходит в бот. Сфера как в аналитике."""
+        if body.user_id is not None:
+            require(admin, "analytics", body.user_id)
+            only = {body.user_id}
+        else:
+            only = visible_ids(admin, "analytics")
+        date_from, date_to = svc.parse_date(body.date_from), svc.parse_date(body.date_to)
+        compare = None
+        if body.compare_from and body.compare_to:
+            compare = (svc.parse_date(body.compare_from), svc.parse_date(body.compare_to))
+        if notifier.bot is None:
+            raise svc.ServiceError("Бот не запущен: файл некуда отправить", 503, "no_bot")
+        tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
+        data = export.analytics_xlsx(conn, only, date_from, date_to, tolerance, body.show_blocked, compare)
+        ok = await notifier.send_document(admin["telegram_id"], data, export.analytics_filename(date_from, date_to),
+                                          "Экспорт анализа: команда, сотрудники, дни, штрафы, качество, производительность")
+        if not ok:
+            raise svc.ServiceError("Не удалось отправить файл. Напишите боту /start и попробуйте снова", 502, "send_failed")
+        return {"ok": True}
 
     @api.get("/admin/penalties")
     async def admin_penalties(user_id: int | None = None, date_from: str | None = Query(None, alias="from"),

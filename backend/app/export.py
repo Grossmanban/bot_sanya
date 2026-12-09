@@ -171,6 +171,126 @@ def export_filename(date_from: date, date_to: date) -> str:
     return f"grafik_{date_from:%d.%m}-{date_to:%d.%m.%Y}.xlsx"
 
 
+def analytics_filename(date_from: date, date_to: date) -> str:
+    return f"analiz_{date_from:%d.%m}-{date_to:%d.%m.%Y}.xlsx"
+
+
+def analytics_xlsx(conn: sqlite3.Connection, only: set[int] | None, date_from: date, date_to: date,
+                   tolerance: float, show_blocked: bool = False, compare: tuple[date, date] | None = None) -> bytes:
+    """09.12: «Экспорт анализа» — листы для загрузки в нейросеть: исходные значения рядом с расчётными.
+    Сфера актёра (only), заблокированные по тумблеру; compare — второй период для листа «Сравнение»."""
+    from . import analytics
+    from .timeutil import week_start
+
+    t = analytics.team(conn, only, date_from, date_to, tolerance, show_blocked)
+    ids = sorted(only) if only is not None else None
+    marks = ",".join("?" * len(ids)) if ids else "NULL"
+    scope = f" AND user_id IN ({marks})" if ids is not None else ""
+    lo, hi = date_from.isoformat(), date_to.isoformat()
+    nd = lambda v: "нет данных" if v is None else v  # noqa: E731 — null не подменяем нулём
+
+    wb = Workbook()
+    tot = t["totals"]
+    _sheet(wb, "Команда", ["Показатель", "Значение"], [
+        ["Период с", lo], ["Период по", hi], ["Погрешность, ч", tolerance],
+        ["Людей", tot["people"]], ["Запрос (план), шт.", tot["requested"]], ["Сделано (факт), шт.", tot["done"]],
+        ["Выполнение, %", nd(tot["pct"])], ["Штрафы, ₽", tot["fines"]], ["ед/час", nd(tot["units_per_hour"])],
+        ["Подтверждено смен", tot["confirmed_shifts"]], ["Выходов", tot["active_shifts"]],
+        [], ["День недели", "Выходов", "Запрос, шт.", "Сделано, шт.", "%", "Штрафы, ₽", "ед/час"],
+        *[[analytics.WEEKDAY_RU[w["weekday"]], w["shifts"], w["requested"], w["done"], nd(w["pct"]),
+           w["fines"], nd(w["units_per_hour"])] for w in t["weekdays"]],
+    ], [26, 16, 14, 14, 10, 12, 10], first=True)
+
+    _sheet(wb, "Сотрудники",
+           ["ФИО", "Username", "Заблокирован", "Запрос, шт.", "Сделано, шт.", "Выполнение, %", "Штрафы, ₽",
+            "ед/час", "Подтв. смен", "Выходов"],
+           [[p["name"], p["username"] or "", "да" if p["blocked"] else "нет", p["requested"], p["done"],
+             nd(p["pct"]), p["fines"], nd(p["units_per_hour"]), p["confirmed_shifts"], p["active_shifts"]] for p in t["people"]],
+           [24, 16, 13, 12, 12, 13, 11, 9, 12, 9])
+
+    # смены + последние отчёты подтверждённых (массово) — для листов «Дни» и «Производительность»
+    sp = [lo, hi] + (ids or [])
+    shifts = [dict(r) for r in conn.execute(
+        f"SELECT s.*, u.first_name, u.last_name FROM shifts s JOIN users u ON u.id = s.user_id "
+        f"WHERE s.shift_date BETWEEN ? AND ? AND s.status NOT IN ('withdrawn','removed'){scope.replace('user_id', 's.user_id')} "
+        f"ORDER BY s.shift_date, s.user_id", sp)]
+    csids = [s["id"] for s in shifts if s["status"] in ACTIVE and s["report_state"] == "approved" and s["fact_volume"] is not None]
+    reps: dict[int, dict] = {}
+    if csids:
+        cm = ",".join("?" * len(csids))
+        for r in conn.execute(f"SELECT * FROM reports WHERE shift_id IN ({cm}) ORDER BY shift_id, attempt", csids):
+            reps[r["shift_id"]] = dict(r)
+    skipped = {"no_start": 0, "no_report": 0, "before_start": 0, "non_positive": 0, "manual": 0}
+    days: dict[str, dict] = {}
+    prod_rows = []
+    for s in shifts:
+        if s["status"] not in ACTIVE:
+            continue
+        d = days.setdefault(s["shift_date"], {"requested": 0, "done": 0, "confirmed": 0, "fines": 0, "sf": 0, "sh": 0.0})
+        d["requested"] += s["volume"] or 0
+        if s["report_state"] == "approved" and s["fact_volume"] is not None:
+            d["done"] += s["fact_volume"]
+            d["confirmed"] += 1
+            rep = reps.get(s["id"])
+            p = analytics._productivity(conn, s, tolerance, skipped, rep)
+            if p.get("units_per_hour") is not None:
+                d["sf"] += s["fact_volume"]
+                d["sh"] += p["hours"]
+            prod_rows.append([s["shift_date"], full_name(s), s["fact_volume"], s["start_time"] or "нет времени",
+                              (rep or {}).get("submitted_at", "")[:16].replace("T", " "),
+                              p.get("elapsed_hours", "—"), tolerance, p.get("hours", "—"),
+                              p.get("units_per_hour", "—"), analytics.SKIP_RU.get(p.get("invalid"), "") if p.get("invalid") else ""])
+    # штрафы: журнал (все статусы) + по дням для листа «Дни»
+    fp = [lo, hi] + (ids or [])
+    fine_rows = []
+    for f in conn.execute(
+            f"SELECT t.*, u.first_name, u.last_name FROM financial_transactions t JOIN users u ON u.id = t.user_id "
+            f"WHERE t.type = 'fine' AND t.event_date BETWEEN ? AND ?{scope.replace('user_id', 't.user_id')} "
+            f"ORDER BY t.event_date, t.id", fp):
+        f = dict(f)
+        fine_rows.append([f["event_date"], full_name(f), analytics.SOURCE_RU.get(f["source"], f["source"]),
+                          f["amount"] or 0, f["pieces"] or "—", analytics.STATUS_RU.get(f["status"], f["status"]), f["reason"] or ""])
+        if f["status"] in finance.HAPPENED and f["event_date"] in days:
+            days[f["event_date"]]["fines"] += f["amount"] or 0
+    _sheet(wb, "Дни", ["Дата", "Запрос, шт.", "Сделано, шт.", "Выполнение, %", "Штрафы, ₽", "Подтв. смен", "ед/час"],
+           [[d, v["requested"], v["done"], round(v["done"] / v["requested"] * 100, 1) if v["requested"] else "нет данных",
+             v["fines"], v["confirmed"], round(v["sf"] / v["sh"], 2) if v["sh"] > 0 else "нет данных"]
+            for d, v in sorted(days.items())], [12, 12, 12, 13, 11, 12, 9])
+    _sheet(wb, "Штрафы", ["Дата", "ФИО", "Источник", "Сумма, ₽", "Единицы", "Статус", "Причина"],
+           fine_rows, [12, 24, 16, 11, 9, 20, 40])
+
+    # качество — журнал оценок (история кто/когда)
+    qp = [week_start(date_from).isoformat(), week_start(date_to).isoformat()] + (ids or [])
+    qnames = {r["telegram_id"]: full_name(dict(r)) for r in conn.execute("SELECT telegram_id, first_name, last_name FROM users")}
+    q_rows = [[q["week_start"], full_name(dict(q)), q["pct"], qnames.get(q["set_by"], str(q["set_by"])),
+               q["set_at"][:16].replace("T", " "), q["comment"] or ""]
+              for q in conn.execute(
+                  f"SELECT q.*, u.first_name, u.last_name FROM quality_marks q JOIN users u ON u.id = q.user_id "
+                  f"WHERE q.week_start BETWEEN ? AND ?{scope.replace('user_id', 'q.user_id')} ORDER BY q.week_start, q.id", qp)]
+    _sheet(wb, "Качество", ["Неделя (пн)", "ФИО", "Качество, %", "Кто оценил", "Когда", "Комментарий"],
+           q_rows, [13, 24, 12, 22, 18, 40])
+    _sheet(wb, "Производительность",
+           ["Дата", "ФИО", "Факт, шт.", "Начало смены", "Сдача отчёта", "Прошло, ч", "Погрешность, ч", "Расчёт, ч", "ед/час", "Не учтено"],
+           prod_rows, [12, 24, 10, 13, 18, 10, 13, 10, 9, 22])
+
+    if compare:
+        t2 = analytics.team(conn, only, compare[0], compare[1], tolerance, show_blocked)
+        a, b = t["totals"], t2["totals"]
+        cmp_rows = []
+        for label, key, is_pct in [("Запрос, шт.", "requested", False), ("Сделано, шт.", "done", False),
+                                   ("Выполнение, %", "pct", True), ("Штрафы, ₽", "fines", False),
+                                   ("ед/час", "units_per_hour", True), ("Подтв. смен", "confirmed_shifts", False)]:
+            av, bv = a[key], b[key]
+            delta = round(bv - av, 1) if av is not None and bv is not None else "нет данных"
+            cmp_rows.append([label, nd(av), nd(bv), delta])
+        _sheet(wb, "Сравнение", ["Показатель", f"А ({lo}–{hi})", f"Б ({compare[0]:%d.%m}–{compare[1]:%d.%m})", "Δ (Б−А)"],
+               cmp_rows, [22, 22, 22, 12])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 ROLE_RU = {"owner": "Владелец", "admin": "Администратор", "trainer": "Тренер", "instructor": "Инструктор",
            "employee": "Сотрудник"}
 

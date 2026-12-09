@@ -1,12 +1,14 @@
 """09.12: аналитика сотрудников — объёмы (% = сумма факт / сумма запрос), штрафы, производительность ед/час
 с погрешностью и защитами; доступ по гранту analytics, тренер — своя сеть, заблокированные по тумблеру."""
 
+import io
 from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
-from app import analytics, app_settings, finance, reports
+from app import analytics, app_settings, export, finance, reports
 from app import services as svc
 from app.api import create_app
 from app.notify import Notifier
@@ -497,3 +499,44 @@ def test_bounds_http_access(client, conn, make_user):
     assert r.status_code == 200, r.text
     assert r.json()["first_date"] == str(THU)
     assert client.get("/api/admin/analytics/bounds", headers=headers(u["telegram_id"])).status_code == 403
+
+
+# ---------------------------------------------------------------- Excel-экспорт (этап 7)
+
+
+def test_analytics_xlsx_sheets(conn, make_user):
+    o = owner(conn)
+    u = make_user(first="Иван")
+    confirmed(conn, u, THU, 20, "19:30")
+    finance.create(conn, o, u["id"], "fine", None, "Норма", key(), units=2, event_date=THU)
+    analytics.set_quality(conn, o, u["id"], THU, 80, "Хорошо", key())
+    wb = load_workbook(io.BytesIO(export.analytics_xlsx(conn, None, THU, THU, 0, compare=(THU, THU))))
+    assert {"Команда", "Сотрудники", "Дни", "Штрафы", "Качество", "Производительность", "Сравнение"} <= set(wb.sheetnames)
+    rows = list(wb["Сотрудники"].values)
+    ivan = next(r for r in rows[1:] if r[0] == "Петров Иван")
+    assert ivan[3] == 25 and ivan[4] == 20 and ivan[5] == 80.0  # запрос/факт/% (расчётный рядом с исходными)
+    assert any(r[2] == 80 for r in list(wb["Качество"].values)[1:])
+    assert any(r[8] == 5.71 for r in list(wb["Производительность"].values)[1:])
+    assert any(r[3] == 240 for r in list(wb["Штрафы"].values)[1:])  # 2 ед. × 120
+
+
+def test_analytics_xlsx_scope(conn, make_user):
+    owner(conn)
+    inside = make_user(first="Внутри")
+    outside = make_user(first="Снаружи")
+    confirmed(conn, inside, THU, 20, "19:30")
+    confirmed(conn, outside, THU, 20, "19:30")
+    wb = load_workbook(io.BytesIO(export.analytics_xlsx(conn, {inside["id"]}, THU, THU, 0)))
+    names = [r[0] for r in list(wb["Сотрудники"].values)[1:]]
+    assert "Петров Внутри" in names and "Петров Снаружи" not in names
+
+
+def test_analytics_export_http_access(client, conn, make_user):
+    h = headers(999, "Саня", "Владелец", "boss")
+    client.get("/api/me", headers=h)
+    owner(conn)
+    u = make_user()
+    body = {"date_from": str(THU), "date_to": str(THU)}
+    # бот не запущен в тестовом клиенте — 503 (файл некуда отправить), но право проверено
+    assert client.post("/api/admin/analytics/export", json=body, headers=h).status_code == 503
+    assert client.post("/api/admin/analytics/export", json=body, headers=headers(u["telegram_id"])).status_code == 403

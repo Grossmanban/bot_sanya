@@ -13,10 +13,18 @@ from . import services as svc
 from .config import settings
 from .db import transaction
 from .services import ACTIVE, LIVE, ServiceError, _check_key, _seen, log_event
-from .timeutil import now_iso, week_start
+from .timeutil import WEEKDAY_RU, now_iso, week_start
 
 # «всё время» — история с первого дня хранения; диапазон не бесконечный, но покрывает всю историю проекта
 MAX_DAYS = 3700
+
+# Русские метки для экспорта/причин (исходные коды остаются в данных)
+SOURCE_RU = {"manual": "Вручную", "final_cancel": "Отмена смены", "report": "Отчёт", "no_show": "Неявка",
+             "payout": "Выплата", "attendance": "Дисциплина", "broadcast": "Рассылка", "review_fine": "При проверке"}
+STATUS_RU = {"active": "Действует", "paid": "Оплачен", "offset": "Погашен", "cancelled": "Аннулирован",
+             "pending_admin_approval": "На согласовании", "draft": "Черновик", "rejected": "Отклонён"}
+SKIP_RU = {"no_start": "нет времени начала", "no_report": "нет отчёта", "before_start": "отчёт раньше начала",
+           "non_positive": "≤0 после погрешности", "manual": "внесён вручную"}
 
 
 def _check_range(date_from: date, date_to: date) -> None:

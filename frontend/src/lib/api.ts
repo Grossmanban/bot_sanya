@@ -2312,6 +2312,8 @@ export const api = {
     analyticsTeam: (from: string, to: string, showBlocked = false) =>
       request<AnalyticsTeam>(`/api/admin/analytics/team?from=${from}&to=${to}&show_blocked=${showBlocked}`),
     analyticsBounds: () => request<AnalyticsBounds>("/api/admin/analytics/bounds"),
+    analyticsExport: (body: { date_from: string; date_to: string; show_blocked?: boolean; user_id?: number;
+      compare_from?: string; compare_to?: string }) => post<{ ok: boolean }>("/api/admin/analytics/export", body),
     setQuality: (userId: number, weekStart: string, pct: number, comment: string, key: string) =>
       post<{ mark: { id: number; week_start: string; pct: number } | null; changed: boolean }>(
         "/api/admin/analytics/quality",

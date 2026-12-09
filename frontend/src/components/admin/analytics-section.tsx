@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { LoaderCircle, Search } from "lucide-react";
+import { Download, LoaderCircle, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -62,6 +62,19 @@ export function AnalyticsSection() {
     () => (view === "team" ? api.admin.analyticsTeam(range.from, range.to, showBlocked) : Promise.resolve(null)),
     [view, range.from, range.to, showBlocked],
   );
+  const { busy: exportBusy, run: runExport } = useAction();
+  const doExport = async () => {
+    try {
+      await runExport("export", () => api.admin.analyticsExport({
+        date_from: range.from, date_to: range.to, show_blocked: showBlocked,
+        user_id: view === "person" && user ? user.user_id : undefined,
+        compare_from: view === "person" && compare ? range2.from : undefined,
+        compare_to: view === "person" && compare ? range2.to : undefined,
+      }), "Экспорт анализа отправлен в бот");
+    } catch {
+      /* toast shown */
+    }
+  };
 
   const pickPerson = (p: AnalyticsTeamPerson) => {
     tapHaptic();
@@ -127,6 +140,11 @@ export function AnalyticsSection() {
           </>
         )}
       </section>
+
+      <Button variant="secondary" className="press h-11 w-full rounded-xl font-semibold"
+              disabled={!!exportBusy || (view === "person" && !user)} onClick={doExport}>
+        {exportBusy ? <LoaderCircle className="animate-spin" /> : <Download />} Экспорт анализа (Excel)
+      </Button>
 
       {view === "team" ? (
         team.error ? <p className="text-sm text-destructive">{team.error.message}</p>
