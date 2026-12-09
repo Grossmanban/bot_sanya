@@ -17,6 +17,13 @@ DIR="/opt/bot_sanya"
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mОшибка: %s\033[0m\n' "$*" >&2; exit 1; }
 
+# 09.12: one deploy at a time. Two agents (the server session and the Windows machine) launch this script over SSH;
+# started together, they both recreated bot_sanya-app-1 and one died on a container name conflict. A second launch
+# waits for the first for up to 30 minutes and then makes its own run.
+mkdir -p /var/lock
+exec 9>/var/lock/bot_sanya_deploy.lock
+flock -w 1800 9 || die "другая выкладка идёт дольше 30 минут — попробуйте позже"
+
 [ "$(id -u)" -eq 0 ] || die "запустите от root (sudo -i)"
 command -v apt-get >/dev/null || die "нужна Ubuntu/Debian"
 
