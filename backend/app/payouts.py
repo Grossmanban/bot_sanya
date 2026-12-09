@@ -765,3 +765,26 @@ def bank_text(b: dict) -> str:
             out += ["", it["recipient"] or it["name"], it["phone"] or "нет телефона", f"{it['total']} ₽"]
     out += ["", f"Всего к выплате: {b['total']} ₽"]
     return "\n".join(out)
+
+
+def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):
+    """08.12: «Сообщение от администратора» после успешной фиксации выплаты — обычная рассылка
+    (квитанции и повтор неотправленных работают как у всех). Автор — владелец: текст от администрации,
+    держатель гранта `money` без права рассылки всё равно уведомляет всю команду."""
+    from . import notify
+    from .config import settings
+
+    if not notify_all and not batch["items"]:
+        return None
+    owner = svc.get_user_by_tg(conn, min(settings.admin_ids)) if settings.admin_ids else None
+    author = owner if owner is not None and owner["status"] == "approved" else actor
+    d1 = f"{batch['period_from'][8:10]}.{batch['period_from'][5:7]}"
+    d2 = f"{batch['period_to'][8:10]}.{batch['period_to'][5:7]}"
+    html = f"‼️ За период с {d1}–{d2} выплатил за вычетом стажировочных, штрафов, вычетов и налогов на лень!"
+    row, recipients = svc.create_broadcast(
+        conn, author, "all" if notify_all else [], html,
+        user_ids=None if notify_all else [it["user_id"] for it in batch["items"]],
+        signature=notify.ADMIN_SIGNATURE)
+    conn.execute("UPDATE payout_batches SET notify_broadcast_id = ?, notify_all = ? WHERE id = ?",
+                 (row["id"], int(notify_all), batch["id"]))
+    return row, recipients

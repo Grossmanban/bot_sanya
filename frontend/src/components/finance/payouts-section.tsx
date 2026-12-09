@@ -9,6 +9,7 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { api, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
@@ -147,6 +148,9 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   const photoInput = useRef<HTMLInputElement>(null);
   const [proof, setProof] = useState<string[]>([]);
   const [dedProof, setDedProof] = useState<string[]>([]);
+  // 08.12: уведомление о выплате — оба переключателя по умолчанию включены
+  const [notify, setNotify] = useState(true);
+  const [notifyAll, setNotifyAll] = useState(true);
   const { busy, run } = useAction();
 
   const entered = useMemo(() => Object.fromEntries(
@@ -201,7 +205,7 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
         title, date_from: from, date_to: to, network_id: network, rates,
         choices: rows.map((r) => ({ user_id: r.user_id, include: !!include[r.user_id],
           base_override: null, amount: amounts[r.user_id] ? Number(amounts[r.user_id]) : null })),
-        proof, deduction_proof: dedProof,
+        proof, deduction_proof: dedProof, notify, notify_all: notifyAll,
       }, k), "Выплата зафиксирована");
       if (res) onClose(res.batch.id);
     } catch {
@@ -371,6 +375,29 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
             <p className="font-semibold">{title}</p>
             <p className="text-muted-foreground">{picked.length} {plural(picked.length, "человек", "человека", "человек")}, к выплате {rub(total)}</p>
             <p className="mt-1 text-muted-foreground">Штрафы, бонусы и вычеты в выплате получат статус «учтён в выплате». Реестр Excel и список для банка придут вам в бот, сводка — в архив.</p>
+          </div>
+          {/* 08.12: уведомление сотрудникам после успешной фиксации */}
+          <div className="space-y-3 rounded-2xl bg-muted/60 p-4">
+            <label className="flex cursor-pointer items-start gap-3">
+              <span className="flex-1">
+                <span className="block text-sm font-medium">Отправить уведомление о выплате</span>
+                <span className="block text-xs text-muted-foreground">
+                  После фиксации сотрудники получат сообщение от администратора с периодом выплаты.
+                </span>
+              </span>
+              <Switch checked={notify} onCheckedChange={setNotify} />
+            </label>
+            {notify && (
+              <label className="flex cursor-pointer items-start gap-3">
+                <span className="flex-1">
+                  <span className="block text-sm font-medium">Отправить всем сотрудникам</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Выключено — уведомление получат только участники этой выплаты.
+                  </span>
+                </span>
+                <Switch checked={notifyAll} onCheckedChange={setNotifyAll} />
+              </label>
+            )}
           </div>
           <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy} onClick={commit}>
             {busy === "commit" ? <LoaderCircle className="animate-spin" /> : <Check />} Зафиксировать выплату

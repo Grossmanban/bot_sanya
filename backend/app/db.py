@@ -1957,3 +1957,11 @@ CREATE TABLE ladder_rank_snapshots (
 
 
 MIGRATIONS.append(_ladder)
+
+
+# 08.12: уведомление о выплате — рассылка, созданная при фиксации (NULL — не отправляли), и выбор «всем»
+MIGRATIONS.append("""
+ALTER TABLE payout_batches ADD COLUMN notify_broadcast_id INTEGER;
+ALTER TABLE payout_batches ADD COLUMN notify_all INTEGER;
+""")
+

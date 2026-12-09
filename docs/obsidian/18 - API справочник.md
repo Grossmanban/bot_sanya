@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-08 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-09 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -107,7 +107,10 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 24.11: каждая строка несёт `open_debts [{id, type, amount, pieces, event_date}]` — активные вычеты и штрафы человека
 старыми первыми, мастер вычитает их из вписанной суммы живьём; 30.11: `show_blocked: bool` — показать заблокированных
 в списке, по умолчанию `false`; строка несёт `blocked: bool`), `POST /api/admin/payouts` (choices с `amount`; отмеченный
-заблокированный принимается — сервер включает заблокированных в расчёт фиксации, в выплату идут только отмеченные),
+заблокированный принимается — сервер включает заблокированных в расчёт фиксации, в выплату идут только отмеченные;
+08.12: `notify`/`notify_all` (оба по умолчанию `true`) — после успешной фиксации создаётся рассылка-уведомление
+с подписью «от администратора» и периодом выплаты, `payout_batches.notify_broadcast_id`; повтор с тем же ключом
+уведомление не дублирует),
 `GET /api/admin/payouts(/{id})` (в списке — флаг `ocr`),
 `POST /api/admin/payouts/{id}/edit|annul|excel` · `POST /api/admin/lazy-pool/reset` (18.11: обнулить копилки налога на лень) ·
 `POST /api/admin/payouts/parse-photo?network_id=` (18.11: raw-картинка ведомости → строки с сопоставлением; 409 `ocr_not_configured`) ·
@@ -140,7 +143,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `shift_today`/`shift_tomorrow` валидны и в `POST`; 19.11: в POST — `ack_deadline_min` (5 мин…30 дней, включает
 `require_ack`) и `ack_fine_units` (1…1000, None — без штрафа); в списке — `ack_deadline_at`, `fined`),
 `GET /api/admin/broadcasts/{id}` (в `items` — `fined_at`), `GET /api/media/broadcast/{id}`,
-`POST …/{id}/remind`, `POST /api/admin/broadcasts/test`, шаблоны `/api/admin/broadcast-templates` (24.11: `?kind=broadcast|assign`
+`POST …/{id}/remind`, `POST …/{id}/retry` (08.12: исходный текст только недоставленным, без дублей доставленным),
+`POST /api/admin/broadcasts/test`, шаблоны `/api/admin/broadcast-templates` (24.11: `?kind=broadcast|assign`
 и `kind` в теле POST — тексты рассылок или тексты «Отправить график»; право по виду — `broadcast_network` / `assign_points`).
 Настройки: `GET/PATCH /api/admin/settings` · `GET/POST/PATCH /api/admin/reasons(/{id})` · `GET/PUT /api/admin/texts/{key}` ·
 `GET/PUT/DELETE /api/admin/header-title` · `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
@@ -176,6 +180,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
+- 2026-12-09 — `POST /api/admin/payouts`: `notify`/`notify_all`; `POST /api/admin/broadcasts/{id}/retry` — повтор недоставленных.
 - 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,
   `ladder_status`/`lp_total` в user — [[24 - LADDER (статусы, LP, достижения)]].
 - 2026-11-17 — страница создана по всем маршрутам коммита `78c73da`.

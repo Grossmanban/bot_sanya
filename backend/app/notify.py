@@ -621,7 +621,10 @@ class Notifier:
             delivered += ok
             self.conn.execute(
                 """INSERT INTO broadcast_deliveries (broadcast_id, user_id, message_id, delivered, sent_at)
-                   VALUES (?, ?, ?, ?, ?) ON CONFLICT(broadcast_id, user_id) DO NOTHING""",
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(broadcast_id, user_id) DO UPDATE SET
+                       message_id = excluded.message_id, delivered = 1, sent_at = excluded.sent_at
+                   WHERE excluded.delivered = 1""",
                 (broadcast_id, user["id"], message_id, int(ok), svc.now_iso()))
             if i % 10 == 9:
                 self.conn.execute("UPDATE broadcasts SET delivered = ? WHERE id = ?", (delivered, broadcast_id))
@@ -673,6 +676,29 @@ class Notifier:
             self.conn.execute("UPDATE broadcast_deliveries SET reminded_at = ?, reminders = reminders + 1 WHERE id = ?",
                               (svc.now_iso(), r["id"]))
             await asyncio.sleep(0.05)
+        return sent
+
+    async def broadcast_retry(self, broadcast_id: int) -> int:
+        """08.12: повтор исходного сообщения только недоставленным (delivered=0) — доставленные дубль не получают."""
+        b = self.conn.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
+        if b is None:
+            return 0
+        rows = [r for r in svc.broadcast_deliveries(self.conn, broadcast_id) if not r["delivered"]]
+        body = self.broadcast_body(b["html"] or escape(b["text"]), broadcast_signature_of(dict(b)))
+        sent = 0
+        for r in rows:
+            message_id = await self._deliver(r["telegram_id"], body, b["media_file_id"],
+                                             broadcast_keyboard(broadcast_id, bool(b["require_ack"]), bool(b["allow_reply"])),
+                                             b["media_kind"])
+            if message_id is not None:
+                sent += 1
+                self.conn.execute("UPDATE broadcast_deliveries SET delivered = 1, message_id = ?, sent_at = ? WHERE id = ?",
+                                  (message_id, svc.now_iso(), r["id"]))
+            await asyncio.sleep(0.05)
+        self.conn.execute(
+            """UPDATE broadcasts SET delivered =
+               (SELECT COUNT(*) FROM broadcast_deliveries WHERE broadcast_id = ? AND delivered = 1) WHERE id = ?""",
+            (broadcast_id, broadcast_id))
         return sent
 
     async def send_photo(self, chat_id: int | str, photo: str, caption: str, markup=None) -> bool:

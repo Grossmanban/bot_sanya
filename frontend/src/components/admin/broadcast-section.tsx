@@ -485,6 +485,16 @@ function Receipts({ id, ack, replies }: { id: number; ack: boolean; replies: boo
   if (!data) return <Skeleton className="mt-3 h-20 rounded-2xl" />;
   const unread = data.items.filter((r) => !r.read_at);
   const read = data.items.filter((r) => r.read_at);
+  const undelivered = data.items.filter((r) => !r.delivered);
+  const retry = async () => {
+    try {
+      const res = await run("retry", () => api.admin.retryBroadcast(id));
+      if (res) toast.success(`Повторно отправлено: ${res.sent}`);
+      await reload();
+    } catch {
+      /* toast shown */
+    }
+  };
   const remind = async (ids: number[] | null, name: string) => {
     try {
       const res = await run(name, () => api.admin.remind(id, ids));
@@ -498,6 +508,15 @@ function Receipts({ id, ack, replies }: { id: number; ack: boolean; replies: boo
   const silent = data.items.filter((r) => r.replies.length === 0);
   return (
     <div className="row-in mt-3 space-y-3 rounded-2xl bg-muted/50 p-3">
+      {/* 08.12: безопасный повтор — исходное сообщение только недоставленным, доставленные дубль не получают */}
+      {undelivered.length > 0 && (
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm font-semibold text-cancel">Не доставлено: {undelivered.length}</p>
+          <Button size="sm" variant="secondary" className="press h-8 rounded-lg" disabled={!!busy} onClick={retry}>
+            {busy === "retry" ? <LoaderCircle className="animate-spin" /> : <Send />} Повторить неотправленные
+          </Button>
+        </div>
+      )}
       {replies && (
         <div className="space-y-2">
           <p className="text-sm font-semibold">Ответили: {answered.length}</p>

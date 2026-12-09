@@ -339,6 +339,9 @@ class PayoutCommit(PayoutPreview):
     proof: list[str] = []
     deduction_proof: list[str] = []
     idempotency_key: str
+    # 08.12: уведомление о выплате после фиксации (оба по умолчанию включены)
+    notify: bool = True
+    notify_all: bool = True
 
 
 class EventBody(BaseModel):
@@ -2073,6 +2076,20 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         sent = await notifier.broadcast_remind(broadcast_id, body.user_ids)
         return {"sent": sent}
 
+    @api.post("/admin/broadcasts/{broadcast_id}/retry")
+    async def admin_broadcast_retry(broadcast_id: int, admin: dict = Depends(admin_user)):
+        """08.12: повторить исходное сообщение только тем, кому оно не доставлено (без дублей доставленным).
+        Уведомление о выплате может повторить и держатель гранта `money`."""
+        row = conn.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
+        payout_notice = row is not None and perms.can(admin, "money") and conn.execute(
+            "SELECT 1 FROM payout_batches WHERE notify_broadcast_id = ?", (broadcast_id,)).fetchone() is not None
+        if row is None or not (perms.can(admin, "broadcast_all") or row["author_id"] == admin["telegram_id"]
+                               or payout_notice):
+            raise svc.ServiceError("Рассылка не найдена", 404, "not_found")
+        if notifier.bot is None:
+            raise svc.ServiceError("Бот не запущен", 503, "no_bot")
+        return {"sent": await notifier.broadcast_retry(broadcast_id)}
+
     @api.post("/admin/broadcasts/test")
     async def admin_broadcast_test(body: BroadcastTest, admin: dict = Depends(staff("broadcast_network"))):
         if notifier.bot is None:
@@ -3273,6 +3290,13 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                body.idempotency_key)
         if not batch.get("repeated"):  # a repeated tap gets the same payout and sends nothing again
             notifier.spawn(notifier.payout_committed(batch, owner))
+            if body.notify:  # 08.12: «Сообщение от администратора» — обычная рассылка с квитанциями
+                notice = payouts.commit_notice(conn, owner, batch, body.notify_all)
+                if notice:
+                    row, recipients = notice
+                    notifier.spawn(notifier.broadcast(row["id"], recipients, row["html"], row["signature"],
+                                                      row["media_file_id"], bool(row["require_ack"]), row["media_kind"],
+                                                      bool(row["allow_reply"]), row["ack_deadline_min"], row["ack_fine_units"]))
         for a in batch.get("internship_closed") or []:  # 18.11: the goal paid up — the trainee is in the team
             notifier.spawn(notifier.stage_confirmed(a, 1, None))
             notifier.spawn(notifier.team_accepted(a, owner))

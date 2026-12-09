@@ -1915,6 +1915,8 @@ export const api = {
     receipts: (id: number) => request<{ broadcast: Broadcast; items: Receipt[] }>(`/api/admin/broadcasts/${id}`),
     remind: (id: number, userIds: number[] | null) =>
       post<{ sent: number }>(`/api/admin/broadcasts/${id}/remind`, { user_ids: userIds }),
+    /** 08.12: повтор исходного сообщения только недоставленным — без дублей доставленным */
+    retryBroadcast: (id: number) => post<{ sent: number }>(`/api/admin/broadcasts/${id}/retry`, {}),
     exportXlsx: (date_from: string, date_to: string, user_id?: number) =>
       post<{ ok: boolean }>("/api/admin/export", { date_from, date_to, user_id }),
     reports: (kind: QueueKind, day?: string) =>
@@ -2046,6 +2048,9 @@ export const api = {
         choices: { user_id: number; include: boolean; base_override: number | null; amount?: number | null }[];
         proof: string[];
         deduction_proof: string[];
+        /** 08.12: уведомление о выплате после фиксации (оба по умолчанию включены) */
+        notify?: boolean;
+        notify_all?: boolean;
       },
       key: string,
     ) => post<{ batch: PayoutBatch; bank_text: string }>("/api/admin/payouts", { ...body, idempotency_key: key }),
