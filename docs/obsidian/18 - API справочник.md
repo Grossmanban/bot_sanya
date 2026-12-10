@@ -41,6 +41,28 @@
 Запросы исключения: `POST /api/limit-requests` `{date, volume, comment?, idempotency_key}` (409 `already_pending`,
 409 `limits_off`), `POST /api/limit-requests/{id}/cancel` (своя, только pending), `GET /api/limit-requests/mine`.
 
+## Контакты для связи и «Обзвон» (10.12)
+
+Сотрудник — `GET /api/me/contacts` · `POST /api/me/contacts` `{contacts: [{phone, label?}], idempotency_key}`: заявка на номера
+(первый — основной, всего 1–5; 422 `required` / `too_many` / `duplicate_phone` / `bad_phone` / `no_changes`, 409 `pending` —
+предыдущая ещё на рассмотрении). Российские номера нормализуются к `+7…`, номер другой страны остаётся со своим кодом.
+Руководителю (модули `backend/app/contacts.py`, `backend/app/calllist.py`):
+
+| Метод и путь | Что |
+|---|---|
+| `GET /api/admin/users/{uid}/contacts` | номера человека, состояние заявки, журнал; `can_edit` — право `contacts` на этого человека. Видит тот, кто видит карточку человека или его в «Обзвоне» |
+| `PUT /api/admin/users/{uid}/contacts` | вписать номера сразу (право `contacts`): ожидавшая и отклонённая заявки гасятся как `stale` |
+| `GET /api/admin/call-list?day=ГГГГ-ММ-ДД` | список на день (без дня — завтра). Право `schedule`, сфера как в «Команде» без себя. Каждый человек: `contacts`, `shift` (запись этого дня), `call` (последняя строка дня: `result` NULL — звонок начат, итог не отмечен), `attempts` |
+| `POST /api/admin/call-list/{uid}/call` | `{day, contact_id?}` — нажатие на номер: попытка записывается сразу, после возврата карточка спрашивает итог |
+| `POST /api/admin/call-list/{uid}/result` | `{day, result, note?, contact_id?}`, `result` = `yes` / `no` / `later` / `no_answer` / `wrong`. Открытая попытка получает итог, иначе пишется новая строка. `wrong` требует `contact_id` (422 `contact_required`): номер снимается, человек получает просьбу указать верный; у звонящего без права `contacts` номер остаётся, итог сохраняется |
+| `POST /api/admin/call-list/{uid}/schedule` | `{day, start_time, end_time, volume, location?}` — «В график»: новой смены нет — создаётся активная (точка может быть назначена позже); выходной, отмена или отклонённая срочная запись уступают место (старая строка — `withdrawn`); существующая смена — правится время, точка, объём; окончательная отмена со штрафом возвращается как «Вернуть в график». Сотрудник получает сообщение |
+| `GET /api/admin/call-list/{uid}/history` | журнал звонков человека, новые сверху |
+| `POST /api/admin/call-list/{uid}/ask-number` | `{idempotency_key}` — «Попросить номер» на карточке без номера: право `remind_profiles` (та же сфера — своим людям). Человек получает в боте личное сообщение (текст `contacts_reminder` из «Настройки → Тексты сообщений»). Только без подтверждённого номера (409 `has_contacts`), одному человеку не чаще раза в 10 минут (409 `asked_recently`); повтор того же запроса ничего не шлёт. В журнале — событие `CONTACTS_ASKED` |
+
+Прошедший день в «Обзвоне» — только просмотр (409 `past_date` на `call`/`result`/`schedule`). Заявки на номера решаются
+теми же `GET /api/admin/profile-requests` и `POST /api/admin/profile-requests/{id}/decide` (вид `contacts`; тренер и
+инструктор видят и решают только заявки своих людей — [[03 - Роли и права]]).
+
 ## Цели и события (сотрудник)
 
 `GET /api/events` · `GET /api/events/{id}` · `POST /api/events/{id}/entries` (заявка: число+фото) ·
@@ -221,6 +243,10 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
+- 2026-12-10 (вторая машина, контакты и «Обзвон») — новые маршруты `GET/POST /api/me/contacts`, `GET/PUT /api/admin/users/{uid}/contacts`,
+  `GET /api/admin/call-list`, `POST /api/admin/call-list/{uid}/call|result|schedule|ask-number`, `GET /api/admin/call-list/{uid}/history`;
+  `GET /api/admin/team` читает состояния, анкеты и доступ к обучению одним проходом по команде; `GET /api/admin/profile-requests`
+  доступен и держателю `contacts`.
 - 2026-12-10 (ночь) — `GET /api/me`: поле `festive_theme` — включён ли «новогодний» тумблер владельца (настройка
   `festive_theme`, снег поверх экранов приложения).
 - 2026-12-10 (ночь) — `GET /api/ladder/leaderboard`: в каждой строке поле `mine` (строка самого смотрящего).

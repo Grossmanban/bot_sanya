@@ -33,8 +33,9 @@ export interface User {
   is_owner?: boolean;
   /** pending with an open questionnaire: decided in «Онбординг» (team listing) */
   candidate?: boolean;
-  /** ТЗ 28.10 §7 (team listing): the profile's and the payment details' review state */
-  profile_state?: { profile: { status: ProfileStatus; reason: string | null }; payment: { status: ProfileStatus; reason: string | null } };
+  /** ТЗ 28.10 §7 (team listing): the profile's and the payment details' review state; 10.12 — the contacts for calls too */
+  profile_state?: { profile: { status: ProfileStatus; reason: string | null }; payment: { status: ProfileStatus; reason: string | null };
+    contacts?: { status: ProfileStatus; reason: string | null } };
   /** ТЗ 28.10 §3 (team listing): «Обучение» granted by an admin, and how many candidates are assigned */
   training?: { granted: boolean; assigned: number };
   created_at?: string;
@@ -83,7 +84,7 @@ export type Capability =
   | "money" | "block" | "roles" | "global_actual" | "networks" | "fine_direct" | "approve_fines" | "fine_request"
   | "bonus" | "pause" | "review" | "schedule" | "broadcast_all" | "broadcast_network" | "settings" | "points"
   | "registrations" | "export" | "raspred" | "all_people" | "forgive_fines" | "invites" | "access_log" | "groups"
-  | "products" | "alice" | "profiles" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
+  | "products" | "alice" | "profiles" | "contacts" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
   | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage" | "analytics";
 
 /** ТЗ 27.10 §28: «Работа» — products a person has access to */
@@ -802,6 +803,7 @@ export type ReportCounts = {
   ladder_demotions?: number;
   achievement_claims?: number;
   profile_changes?: number;
+  contact_changes?: number;
   payment_changes?: number;
   unmarked?: number;
   events_pending?: number;
@@ -1518,7 +1520,7 @@ export type ProfileStatus = "complete" | "incomplete" | "pending" | "rejected";
 
 export interface ProfileRequest {
   id: number;
-  kind: "profile" | "payment";
+  kind: "profile" | "payment" | "contacts";
   user_id: number;
   name: string;
   username: string | null;
@@ -1549,6 +1551,67 @@ export interface PaymentView {
   banks: string[];
   pending: ProfileRequest | null;
   rejected: ProfileRequest | null;
+}
+
+/** 10.12: contacts for calls — the numbers a superior confirmed after calling them */
+export interface Contact {
+  id: number;
+  phone: string;
+  /** +7 900 123-45-67 — as it is read */
+  pretty: string;
+  /** «Запасной», «Жена» — the person's note for the caller */
+  label: string | null;
+  /** the first of the list — rung first */
+  primary: boolean;
+  /** tel:+7… — the call link */
+  tel: string;
+}
+
+export interface ContactInput {
+  phone: string;
+  label?: string | null;
+}
+
+export type ContactsData = { contacts: (ContactInput & { pretty?: string })[] };
+
+export interface ContactsView {
+  contacts: Contact[];
+  state: { status: ProfileStatus; reason: string | null };
+  pending: (Omit<ProfileRequest, "data" | "old"> & { data: ContactsData; old: ContactsData | null }) | null;
+  rejected: (Omit<ProfileRequest, "data" | "old"> & { data: ContactsData; old: ContactsData | null }) | null;
+  max?: number;
+  /** the manager's card: the numbers may be written at once */
+  can_edit?: boolean;
+  history?: { at: string; by: string; how: string | null; old: { contacts: string[] } | null; new: { contacts: string[] } | null }[];
+}
+
+/** 10.12: «Обзвон» — how the call ended; null — the call has started, the result is not marked yet */
+export type CallResult = "yes" | "no" | "later" | "no_answer" | "wrong";
+
+export interface CallLine {
+  id: number;
+  result: CallResult | null;
+  note: string | null;
+  started_at: string;
+  decided_at: string | null;
+  contact_id: number | null;
+  caller: string | null;
+}
+
+export interface CallPerson extends User {
+  network?: string;
+  contacts: Contact[];
+  /** the person's record of the day being called about */
+  shift: Shift | null;
+  call: CallLine | null;
+  attempts: number;
+}
+
+export interface CallList {
+  day: string;
+  today: string;
+  items: CallPerson[];
+  results: Record<CallResult, string>;
 }
 
 export interface PayoutRates {
@@ -1853,6 +1916,10 @@ export const api = {
   paymentProfile: () => request<PaymentView>("/api/me/payment-profile"),
   myProfile: () => request<ProfileView>("/api/me/profile"),
   submitProfile: (body: PersonData, key: string) => post<ProfileView>("/api/me/profile", { ...body, idempotency_key: key }),
+  /** 10.12: the numbers for calls go to the managers for a confirmation after a call */
+  myContacts: () => request<ContactsView>("/api/me/contacts"),
+  saveContacts: (contacts: ContactInput[], key: string) =>
+    post<ContactsView>("/api/me/contacts", { contacts, idempotency_key: key }),
   savePaymentProfile: (body: { phone: string; bank: string; recipient: string; bank_name?: string | null }, key: string) =>
     request<PaymentView>("/api/me/payment-profile", {
       method: "PUT",
@@ -2192,6 +2259,21 @@ export const api = {
     sendReminder: (key: string) => post<{ sent: number; count: number }>("/api/admin/profile-reminder", { idempotency_key: key }),
     userPaymentProfile: (userId: number) =>
       request<{ profile: PaymentProfile | null; full: boolean; banks: string[] }>(`/api/admin/users/${userId}/payment-profile`),
+    // 10.12: contacts for calls and «Обзвон»
+    userContacts: (userId: number) => request<ContactsView>(`/api/admin/users/${userId}/contacts`),
+    saveUserContacts: (userId: number, contacts: ContactInput[], key: string) =>
+      request<ContactsView>(`/api/admin/users/${userId}/contacts`, { method: "PUT", body: JSON.stringify({ contacts, idempotency_key: key }) }),
+    callList: (day?: string) => request<CallList>(`/api/admin/call-list${day ? `?day=${day}` : ""}`),
+    callStart: (userId: number, day: string, contactId: number | null, key: string) =>
+      post<{ call: CallLine | null }>(`/api/admin/call-list/${userId}/call`, { day, contact_id: contactId, idempotency_key: key }),
+    callResult: (userId: number, day: string, result: CallResult, contactId: number | null, note: string | null, key: string) =>
+      post<{ call: CallLine | null; removed: Contact | null; contacts: Contact[] }>(`/api/admin/call-list/${userId}/result`,
+        { day, result, contact_id: contactId, note, idempotency_key: key }),
+    callSchedule: (userId: number, body: { day: string; start_time: string; end_time: string; volume: number; location?: string | null }, key: string) =>
+      post<{ shift: Shift | null; created: boolean }>(`/api/admin/call-list/${userId}/schedule`, { ...body, idempotency_key: key }),
+    callHistory: (userId: number) => request<{ items: CallLine[] }>(`/api/admin/call-list/${userId}/history`),
+    callAskNumber: (userId: number, key: string) =>
+      post<{ sent: boolean }>(`/api/admin/call-list/${userId}/ask-number`, { idempotency_key: key }),
     uploadMedia: (file: Blob) => upload<{ file_id: string }>("/api/admin/media", file),
     payouts: () => request<{ items: { id: number; title: string; period_from: string; period_to: string; total: number; people: number;
       created_at: string; product?: Product | null; status?: "processed" | "annulled"; version?: number; annul_reason?: string | null }[];

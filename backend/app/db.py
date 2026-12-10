@@ -2078,3 +2078,47 @@ MIGRATIONS.append("""ALTER TABLE ladder_weeks ADD COLUMN src_published INTEGER;
 ALTER TABLE ladder_weeks ADD COLUMN src_quality REAL;
 ALTER TABLE ladder_weeks ADD COLUMN src_at TEXT;
 ALTER TABLE ladder_weeks ADD COLUMN src_by INTEGER""")
+
+
+def _contacts(conn: sqlite3.Connection) -> None:
+    """69 (10.12): контакты для связи — номера телефона человека, которые руководитель подтвердил после звонка.
+    Заявка сотрудника ложится в те же profile_requests (вид «contacts», CHECK пересозданием таблицы); сам список
+    номеров — user_contacts (первый по порядку — основной). «Обзвон»: журнал звонков call_log — по строке на
+    попытку, результат отмечается после разговора."""
+    _widen_check(conn, "profile_requests", "('profile','payment')", "('profile','payment','contacts')")
+    conn.execute("CREATE INDEX ix_profile_requests_user ON profile_requests (user_id, kind)")
+    conn.execute("""CREATE TABLE user_contacts (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id     INTEGER NOT NULL REFERENCES users(id),
+        phone       TEXT NOT NULL,
+        label       TEXT,
+        position    INTEGER NOT NULL DEFAULT 0,
+        created_at  TEXT NOT NULL,
+        created_by  INTEGER
+    )""")
+    conn.execute("CREATE INDEX ix_user_contacts_user ON user_contacts (user_id, position)")
+    conn.execute("""CREATE TABLE call_log (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id     INTEGER NOT NULL REFERENCES users(id),
+        caller_id   INTEGER REFERENCES users(id),
+        call_date   TEXT NOT NULL,
+        contact_id  INTEGER,
+        started_at  TEXT NOT NULL,
+        result      TEXT CHECK (result IS NULL OR result IN ('yes','no','later','no_answer','wrong')),
+        note        TEXT,
+        decided_at  TEXT
+    )""")
+    conn.execute("CREATE INDEX ix_call_log_day ON call_log (call_date, user_id)")
+    conn.execute("CREATE INDEX ix_call_log_user ON call_log (user_id, id)")
+
+
+MIGRATIONS.append(_contacts)
+
+
+# 70 (10.12): индексы для счётчика «Ждут решения» (опрос каждые 30 секунд у каждого руководителя) и «Обзвона» —
+# до этого таблицы смен, штрафов, нарушений и заявок событий читались целиком ради нескольких открытых строк
+MIGRATIONS.append("""CREATE INDEX IF NOT EXISTS ix_shifts_report_state ON shifts (report_state);
+CREATE INDEX IF NOT EXISTS ix_event_entries_status ON event_entries (status);
+CREATE INDEX IF NOT EXISTS ix_fin_status ON financial_transactions (status);
+CREATE INDEX IF NOT EXISTS ix_violations_kind_week ON attendance_violations (kind, week_start_date);
+CREATE INDEX IF NOT EXISTS ix_call_log_caller ON call_log (caller_id)""")

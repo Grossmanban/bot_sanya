@@ -93,10 +93,14 @@ def test_team_states_and_the_reminder_goes_only_to_the_incomplete(conn, setup, m
     from app import payouts
 
     payouts.save_profile(conn, owner, done["id"], "+79001112233", "Сбербанк", "Готов Петров", svc.new_key())
+    from app import contacts
+
+    contacts.admin_save(conn, owner, done["id"], {"contacts": [{"phone": "+79001112234"}]}, svc.new_key())  # 10.12
     team = {x["id"]: x for x in client.get("/api/admin/team", headers=oh).json()["items"]}
     assert team[done["id"]]["profile_state"]["profile"]["status"] == "complete"
     assert team[u["id"]]["profile_state"] == {"profile": {"status": "incomplete", "reason": None},
-                                              "payment": {"status": "incomplete", "reason": None}}
+                                              "payment": {"status": "incomplete", "reason": None},
+                                              "contacts": {"status": "incomplete", "reason": None}}
     preview = client.get("/api/admin/profile-reminder", headers=oh).json()
     assert preview["count"] == 1 and preview["names"] == [svc.full_name(u)] and "Срочно заполните" in preview["text"]
     k = key()
@@ -109,4 +113,7 @@ def test_team_states_and_the_reminder_goes_only_to_the_incomplete(conn, setup, m
     networks.set_trainer(conn, owner, net["id"], trainer["id"], svc.new_key())
     th = headers(trainer["telegram_id"], "Вера", "Петров")
     assert client.get("/api/admin/profile-reminder", headers=th).json()["count"] == 0
-    assert client.get("/api/admin/profile-requests", headers=th).status_code == 403
+    # 10.12: a trainer sees only contacts requests of their own people — profile and payment details stay closed
+    assert client.get("/api/admin/profile-requests", headers=th).json()["items"] == []
+    client.post("/api/me/profile", json={**FORM, "idempotency_key": key()}, headers=h)
+    assert client.get("/api/admin/profile-requests", headers=th).json()["items"] == []

@@ -160,10 +160,13 @@ def listing(conn: sqlite3.Connection, viewer: dict, status: str = "pending", lim
 
 
 def pending_count(conn: sqlite3.Connection, viewer: dict) -> int:
-    rows = conn.execute("SELECT user_id FROM attendance_violations WHERE status = 'pending'").fetchall()
-    if perms.sees_everyone(viewer):
-        return len(rows)
-    return sum(perms.can(viewer, "review", svc.get_user(conn, r["user_id"])) for r in rows)
+    if perms.sees_everyone(viewer) or perms.has_grant(viewer, "review"):
+        return conn.execute("SELECT COUNT(*) FROM attendance_violations WHERE status = 'pending'").fetchone()[0]
+    # 10.12: the people's rows joined in one pass — it was a query per pending violation
+    rows = conn.execute("""SELECT v.user_id AS id, u.network_id, u.instructor_id
+                           FROM attendance_violations v JOIN users u ON u.id = v.user_id
+                           WHERE v.status = 'pending' AND u.id != ?""", (viewer["id"],))
+    return sum(perms.manages(viewer, dict(r)) for r in rows)
 
 
 # ---------------------------------------------------------------- detection

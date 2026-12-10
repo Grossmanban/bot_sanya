@@ -304,6 +304,16 @@ def is_candidate(conn, user_id: int) -> bool:
                         (user_id,)).fetchone() is not None
 
 
+def candidates(conn, user_ids) -> set[int]:
+    """is_candidate for many people at once («Команда»): who of them has an open questionnaire."""
+    ids = sorted(set(user_ids))
+    if not ids:
+        return set()
+    return {r[0] for r in conn.execute(
+        f"SELECT DISTINCT user_id FROM applications WHERE status IN ('new','scheduled') AND user_id IN ({','.join('?' * len(ids))})",
+        ids)}
+
+
 CANDIDATE = "Это кандидат с анкетой — решение принимается в «Онбординге»"
 
 
@@ -765,8 +775,10 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
         for table in ("shift_change_requests", "reports", "attendance_violations", "financial_transactions",
                       "payout_items", "payment_profile_log", "payment_profiles", "broadcast_deliveries",
                       "broadcast_replies", "event_entries", "product_access", "group_members", "group_invites",
-                      "training_access", "manual_access", "manual_progress", "profile_requests", "user_grants"):
+                      "training_access", "manual_access", "manual_progress", "profile_requests", "user_grants",
+                      "user_contacts", "call_log"):
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("UPDATE call_log SET caller_id = NULL WHERE caller_id = ?", (user_id,))  # his calls stay, without the name
         conn.execute("DELETE FROM alice_photos WHERE task_id IN (SELECT id FROM alice_tasks WHERE user_id = ?)", (user_id,))
         for table in ("alice_tasks", "alice_qr_assign", "alice_topics"):
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))

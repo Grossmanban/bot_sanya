@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from . import app_settings, finance, networks, pricing, products, recruiting
-from .rates import Book
+from .rates import Book, for_user
 from . import permissions as perms
 from . import services as svc
 from .db import transaction
@@ -301,7 +301,7 @@ def employee_view(conn: sqlite3.Connection, user_id: int, today: date) -> dict:
         f"""SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE user_id = ? AND status IN {ACTIVE}
             AND report_state = 'approved' AND training = 0 AND fact_volume IS NOT NULL AND shift_date > ?""",
         (user_id, paid_through)).fetchone()[0]
-    own = Book.load(conn).user_rates(user_id)
+    own = for_user(conn, user_id)  # one row — this is asked for every person of «Команда»
     return {"to_pay_pieces": pieces, "paid_through": paid_through or None,
             "lazy_units": lazy_pool(conn, user_id, own["lazy_threshold"], today)}
 

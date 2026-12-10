@@ -38,7 +38,7 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, limits, lp, networks, reports, training  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, limits, lp, networks, reports, training  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -171,6 +171,28 @@ def seed(conn) -> dict:
     # the header shows the person's network beside the wordmark — as it does for real people
     net = networks.create(conn, owner, "Москва", svc.new_key())
     conn.execute("UPDATE users SET network_id = ?", (net["id"],))
+
+    # 10.12: contacts for calls and «Обзвон». A second network gives the filter something to divide; the numbers
+    # are written directly (the owner's way — as after a call), one person has none yet, one request waits for
+    # a call; tomorrow's list is called through halfway
+    north = networks.create(conn, owner, "Питер", svc.new_key())
+    piters = [person(tg, first, last, username) for tg, first, last, username in
+              ((1007, "Никита", "Орлов", "nikita_o"), (1008, "Полина", "Захарова", "polina_z"), (1009, "Семён", "Волков", "semen_v"))]
+    # the three are here for the call list only — out of the rating, so its picture stays the same
+    conn.execute("UPDATE users SET network_id = ?, rating_exempt = 1 WHERE id IN (?, ?, ?)",
+                 (north["id"], *(u["id"] for u in piters)))
+    # the trainer has no number yet — her profile shows the request to add one
+    numbers = ((artem, "+7 900 123-45-67", "+7 902 765-43-21"), (pyotr, "+7 905 222-33-44", None),
+               (olga, "+7 906 111-22-33", None), (dmitry, "+7 909 333-44-55", None),
+               *zip(piters, ("+7 921 555-66-77", "+7 931 666-77-88", "+7 951 777-88-99"), (None, None, None)))
+    for who, main, spare in numbers:
+        extra = [{"phone": spare, "label": "Запасной"}] if spare else []
+        contacts.admin_save(conn, owner, who["id"], {"contacts": [{"phone": main}, *extra]}, svc.new_key())
+    contacts.submit(conn, dmitry, {"contacts": [{"phone": "+7 909 333-44-55"},
+                                                 {"phone": "+7 985 000-11-22", "label": "Новый"}]}, svc.new_key())
+    for who, result, note in ((artem, "yes", "Придёт к 09:45"), (maria, "no", "Заболел"), (pyotr, "later", "Перезвонить после 18:00"),
+                              (olga, "no_answer", None), (vera, "yes", None), (piters[0], "no_answer", "Занято")):
+        calllist.mark(conn, owner, who["id"], day(1), result, note, None, svc.new_key())
     conn.commit()
     return {"owner": owner, "trainer": vera, "employee": artem}
 

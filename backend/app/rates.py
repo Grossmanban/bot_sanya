@@ -98,12 +98,7 @@ class Book:
 
     def user_rates(self, user_id: int) -> dict:
         """Rates in pricing's shape for this person: pricing.expected_pay(volume, book.user_rates(id))."""
-        u = self.users.get(user_id) or {}
-        base = self.common["rate_base"]
-        if u.get("personal_rate") is not None:
-            base = u["personal_rate"]
-        return {"rate_base": base, "rate_lazy": self.common["rate_lazy"],
-                "lazy_threshold": 0 if u.get("lazy_exempt") else self.common["lazy_threshold"]}
+        return _user_rates(self.common, self.users.get(user_id) or {})
 
     def day_rate(self, user_id: int, volume: int) -> int:
         return pricing.calculate_rate(volume, self.user_rates(user_id))
@@ -264,9 +259,21 @@ class Book:
         return {"volume": volume, "step_rate": step, "rate": rate, "amount": int(round(volume * rate))}
 
 
+def _user_rates(common: dict, u: dict) -> dict:
+    """The common rates with the person's own over them: a personal rate, «не применять налог на лень»."""
+    base = common["rate_base"]
+    if u.get("personal_rate") is not None:
+        base = u["personal_rate"]
+    return {"rate_base": base, "rate_lazy": common["rate_lazy"],
+            "lazy_threshold": 0 if u.get("lazy_exempt") else common["lazy_threshold"]}
+
+
 def for_user(conn: sqlite3.Connection, user_id: int) -> dict:
-    """The person's effective rates in pricing's shape (cards, «план заработка», stats, Excel)."""
-    return Book.load(conn).user_rates(user_id)
+    """The person's effective rates in pricing's shape (cards, «план заработка», stats, Excel). One indexed row:
+    it is asked for every shift a screen shows, so the whole book must not be read here (10.12 — «День» read
+    all the people once per shift)."""
+    row = conn.execute("SELECT personal_rate, lazy_exempt FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _user_rates(dict(pricing.current()), dict(row) if row else {})
 
 
 def set_user_rates(conn: sqlite3.Connection, actor: dict, user_id: int, changes: dict, key: str) -> dict:

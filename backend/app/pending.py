@@ -16,7 +16,8 @@ from . import services as svc
 from .timeutil import today_local
 
 KEYS = ("review", "no_show", "actual_missing", "actual_overdue", "fines_pending", "fines_draft", "violations",
-        "registrations", "onboarding_new", "internship_review", "training_requests", "profile_changes", "payment_changes",
+        "registrations", "onboarding_new", "internship_review", "training_requests", "profile_changes", "contact_changes",
+        "payment_changes",
         "urgent", "unmarked", "events_pending", "no_network", "limit_requests",
         "ladder_promotions", "ladder_demotions", "achievement_claims",
         "alice_moderation", "alice_failed", "plus_moderation", "plus_failed")
@@ -48,7 +49,17 @@ def unmarked(conn: sqlite3.Connection, viewer: dict, day: date, with_violations:
 def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) -> dict[str, int]:
     today = today or today_local()
     out = {k: 0 for k in KEYS}
-    only = scope(conn, viewer, "review")
+    people: list[dict] | None = None  # the team is read once for all the scopes of this call (10.12: it was read anew for every capability)
+
+    def scope_of(capability: str) -> set[int] | None:
+        nonlocal people
+        if perms.sees_everyone(viewer) or perms.has_grant(viewer, capability):
+            return None
+        if people is None:
+            people = svc.list_users(conn)
+        return {u["id"] for u in people if u["id"] == viewer["id"] or perms.manages(viewer, u)}
+
+    only = scope_of("review")
 
     def mine(user_id: int) -> bool:
         return only is None or user_id in only
@@ -56,9 +67,11 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
     if perms.can(viewer, "review"):
         # the same rule as the lists: one's own report is checked by someone else (an owner may check their own)
         own = None if perms.is_owner(viewer) else viewer["id"]
+        # The state leads: with the index on report_state the count reads the open reports, not every shift
         for r in conn.execute(
-                """SELECT user_id, report_state FROM shifts WHERE status IN ('active','restored') AND start_time IS NOT NULL
-                   AND (report_state = 'pending_review' OR (report_state = 'no_show' AND shortfall_status IS NULL))"""):
+                """SELECT user_id, report_state FROM shifts WHERE report_state IN ('pending_review','no_show')
+                   AND status IN ('active','restored') AND start_time IS NOT NULL
+                   AND (report_state = 'pending_review' OR shortfall_status IS NULL)"""):
             if mine(r["user_id"]) and r["user_id"] != own:
                 out["review" if r["report_state"] == "pending_review" else "no_show"] += 1
         out["violations"] = violations.pending_count(conn, viewer)
@@ -90,6 +103,11 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
     if perms.can(viewer, "profiles"):  # §7: profile changes — owners and admins; payment details — owners (В20)
         out["profile_changes"] = conn.execute(
             "SELECT COUNT(*) FROM profile_requests WHERE kind = 'profile' AND status = 'pending'").fetchone()[0]
+    if perms.can(viewer, "contacts"):  # 10.12: contacts for calls — a trainer/instructor counts their own people's
+        cscope = scope_of("contacts")
+        out["contact_changes"] = sum(
+            1 for r in conn.execute("SELECT user_id FROM profile_requests WHERE kind = 'contacts' AND status = 'pending'")
+            if cscope is None or r["user_id"] in cscope)
     if perms.sees_everyone(viewer):
         # 18.11: a person of the system with no network is a decision — put them somewhere («Сети» → «Без сети»)
         out["no_network"] = conn.execute(
@@ -105,12 +123,12 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
         for r in conn.execute("SELECT kind FROM ladder_recommendations WHERE status = 'pending'"):
             out["ladder_promotions" if r["kind"] == "promote" else "ladder_demotions"] += 1
     if perms.can(viewer, "achievement_confirm"):  # 01.12 LADDER: achievement claims (a trainer — their network)
-        ascope = scope(conn, viewer, "achievement_confirm")
+        ascope = scope_of("achievement_confirm")
         out["achievement_claims"] = sum(
             1 for r in conn.execute("SELECT user_id FROM ladder_achievement_claims WHERE status = 'pending'")
             if ascope is None or r["user_id"] in ascope)
     if perms.can(viewer, "schedule"):
-        sched = scope(conn, viewer, "schedule")
+        sched = scope_of("schedule")
         out["urgent"] = sum(1 for r in conn.execute(
             "SELECT user_id FROM shifts WHERE status = 'awaiting_approval' AND shift_date = ?", (today.isoformat(),))
             if (sched is None or r["user_id"] in sched) and r["user_id"] != viewer["id"])
@@ -151,7 +169,7 @@ LABELS = {
     "events_pending": "🏁 Заявки в событиях", "fines_pending": "🧾 Штрафы тренеров на согласовании",
     "fines_draft": "💸 Штрафы без суммы", "registrations": "👤 Заявки на доступ", "onboarding_new": "🧑‍🎓 Новые анкеты",
     "internship_review": "🎯 Стажировки на проверку", "training_requests": "⏳ Обучение: ожидает согласования",
-    "profile_changes": "🪪 Изменения профилей", "payment_changes": "💳 Изменения реквизитов", "actual_missing": "📊 Дни без общего факта",
+    "profile_changes": "🪪 Изменения профилей", "contact_changes": "📞 Изменения контактов", "payment_changes": "💳 Изменения реквизитов", "actual_missing": "📊 Дни без общего факта",
     "no_network": "🌐 Не распределены по сети", "limit_requests": "🔓 Лимиты: запросы на дополнительный выход",
     "ladder_promotions": "🪜 LADDER: повышения на подтверждение", "ladder_demotions": "🪜 LADDER: понижения на пересмотр",
     "achievement_claims": "🏅 LADDER: достижения на выдачу",

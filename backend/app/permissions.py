@@ -80,6 +80,7 @@ CAN = {
     "points": {OWNER, ADMIN},
     "registrations": {OWNER, ADMIN},
     "profiles": {OWNER, ADMIN},
+    "contacts": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 10.12: contacts for calls — confirm the numbers; a trainer/instructor — their people
     "manuals": {OWNER, ADMIN},      # ТЗ 28.10 §12: create, upload, edit, give and take back manuals     # ТЗ 28.10 §7: approve, reject and edit employees' profiles (payment details — money)
     "remind_profiles": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # «📢 Напомнить о заполнении»: a trainer — their people
     "export": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
@@ -135,6 +136,7 @@ GRANT_CATALOG = {
     "export": ("Выгрузка", "Экспорт таблицы смен по всей команде", "Смены и график"),
     "registrations": ("Онбординг", "Анкеты, обучение и приём в команду — без согласования с админом", "Люди"),
     "profiles": ("Профили", "Правка данных сотрудников и решение заявок на изменения", "Люди"),
+    "contacts": ("Контакты для связи", "Подтверждать и править номера телефонов сотрудников после звонка", "Люди"),
     "remind_profiles": ("Напоминания о профиле", "«Напомнить о заполнении» по всей команде", "Люди"),
     "block": ("Блокировка", "Блокировать и разблокировать сотрудников, скрывать из команды", "Люди"),
     "delete_accounts": ("Удаление аккаунтов", "Полное удаление аккаунта сотрудника со всеми данными — безвозвратно", "Люди"),

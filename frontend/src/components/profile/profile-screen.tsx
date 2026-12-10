@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { Archive, Bell, Gift, ChevronLeft, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, ShieldCheck, Wallet } from "lucide-react";
+import { Archive, Bell, Gift, ChevronLeft, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, Phone, ShieldCheck, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -19,8 +19,9 @@ import { ThemeChoice } from "../theme-toggle";
 import { QuickAccess } from "./quick-access";
 import { ArchiveList } from "../archive";
 import { Referrals } from "./referrals";
+import { ContactsView } from "./contacts-view";
 import { PersonForm, STATUS_TEXT, StatusPill } from "./person-form";
-type View = "main" | "history" | "penalties" | "requisites" | "archive" | "referrals" | "person";
+type View = "main" | "history" | "penalties" | "requisites" | "contacts" | "archive" | "referrals" | "person";
 
 export function ProfileScreen({
   user,
@@ -38,6 +39,8 @@ export function ProfileScreen({
   const money = useLoad(() => api.myFinances(), []);
   const profile = useLoad(() => api.paymentProfile(), []);
   const person = useLoad(() => api.myProfile(), [view]);
+  const contacts = useLoad(() => api.myContacts(), [view]);
+  const contactState = contacts.data?.state.status;
 
   // 10.12: the tab stays in the page while another one is open — the back button belongs to the open screen only
   const active = usePaneActive();
@@ -46,6 +49,7 @@ export function ProfileScreen({
   if (view === "history") return <HistoryView onBack={() => setView("main")} />;
   if (view === "penalties") return <PenaltiesView onBack={() => setView("main")} />;
   if (view === "requisites") return <RequisitesView onBack={() => setView("main")} />;
+  if (view === "contacts") return <ContactsView onBack={() => setView("main")} />;
   if (view === "person") return <PersonView onBack={() => setView("main")} />;
   if (view === "referrals") {
     return (
@@ -66,6 +70,12 @@ export function ProfileScreen({
 
   const working = user.work_status === "working";
   const units = money.data?.summary.fine_units ?? 0;
+  // 10.12: the number for calls is a mandatory field — whoever has none is asked right on the profile
+  const needsContact = contactState === "incomplete" || contactState === "rejected";
+  const contactValue = !contacts.data ? undefined
+    : contactState === "pending" ? "на проверке"
+      : contactState === "rejected" ? "отклонены"
+        : contacts.data.contacts.length ? contacts.data.contacts[0].pretty : "не указаны";
 
   async function setStatus(next: User["work_status"]) {
     if (next === user.work_status || busy) return;
@@ -86,12 +96,31 @@ export function ProfileScreen({
             <h1 className="truncate font-display text-xl font-semibold">
               {user.short_name ?? user.name}
             </h1>
-            <p className="text-sm text-muted-foreground">
-              {user.username ? `@${user.username}` : "без username"}
-              <span className="text-muted-foreground/60">, ID {user.telegram_id}</span>
-            </p>
-          </div>
-        </section>
+          <p className="text-sm text-muted-foreground">
+            {user.username ? `@${user.username}` : "без username"}
+            <span className="text-muted-foreground/60">, ID {user.telegram_id}</span>
+          </p>
+        </div>
+      </section>
+
+      {needsContact && (
+        <button type="button" onClick={() => setView("contacts")} className="press row-in flex w-full items-center gap-4 rounded-3xl bg-wait-soft p-5 text-left md:p-6">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-wait/15">
+            <Phone className="size-5 text-wait" strokeWidth={1.8} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold">
+              {contactState === "rejected" ? "Контакты для связи отклонены" : "Укажите номер для связи"}
+            </span>
+            <span className="block text-sm text-muted-foreground">
+              {contactState === "rejected"
+                ? "Руководитель не подтвердил номера — проверьте и отправьте снова."
+                : "Обязательное поле: руководителю нужно иметь возможность дозвониться до вас."}
+            </span>
+          </span>
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+        </button>
+      )}
 
         <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
           <div className="flex items-center justify-between">
@@ -167,6 +196,8 @@ export function ProfileScreen({
         <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
           <MenuRow icon={IdCard} label="Мои данные" value={person.data ? STATUS_TEXT[person.data.state.status].label : undefined}
                    onClick={() => setView("person")} />
+          {/* 10.12: the numbers a manager calls by — a mandatory field, confirmed after a call */}
+          <MenuRow icon={Phone} label="Контакты для связи" value={contactValue} onClick={() => setView("contacts")} />
           <MenuRow icon={CreditCard} label="Реквизиты для выплат"
                    value={profile.data ? (profile.data.pending ? "на рассмотрении" : profile.data.rejected ? "отклонены" : profile.data.profile ? profile.data.profile.bank : "не указаны") : undefined}
                    onClick={() => setView("requisites")} />

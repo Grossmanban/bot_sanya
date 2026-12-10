@@ -3,8 +3,10 @@
 import { Snow } from "./festive/snow";
 
 import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { Briefcase, CalendarDays, Crown, ExternalLink, GraduationCap, ShieldCheck, Trophy, UserRound } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
+import { Skeleton } from "@/components/ui/skeleton";
 import { api, isStaff, onAuthLost, ROLE_TITLES, type Me, type User } from "@/lib/api";
 import { getThemePref, initData, openTelegramLinkSafe, setBotUsername, setThemePref, setupWebApp, tapHaptic, type ThemePref } from "@/lib/telegram";
 import { ThemeContext } from "@/lib/theme";
@@ -19,16 +21,21 @@ import { takeLink } from "@/lib/link";
 import { Pane } from "@/lib/panes";
 import { ScheduleScreen } from "./schedule/schedule-screen";
 import { ProfileScreen } from "./profile/profile-screen";
-import { AdminScreen } from "./admin/admin-screen";
-import { EventsScreen } from "./events/live";
-import { WorkScreen } from "./work/work-screen";
-import { TrainingScreen } from "./training/training-screen";
 import { Avatar } from "./avatar";
 import { ThemeButton, ThemeChoice } from "./theme-toggle";
 import { ProfileFallback } from "./profile-fallback";
 import { CareerScreen } from "./ladder/career-screen";
 import { StatusEmblem } from "./ladder/emblem";
 import { STATUS_META } from "./ladder/shared";
+
+// 10.12: the heavy tabs are loaded when first opened — an employee never downloads the admin panel, and the
+// first load of the app stays small. (Before: every tab's code, ~30 sections of the panel included, was in the
+// first bundle whoever opened the app.)
+const tabLoading = () => <Skeleton className="h-96 rounded-3xl" />;
+const AdminScreen = dynamic(() => import("./admin/admin-screen").then((m) => m.AdminScreen), { loading: tabLoading });
+const EventsScreen = dynamic(() => import("./events/live").then((m) => m.EventsScreen), { loading: tabLoading });
+const WorkScreen = dynamic(() => import("./work/work-screen").then((m) => m.WorkScreen), { loading: tabLoading });
+const TrainingScreen = dynamic(() => import("./training/training-screen").then((m) => m.TrainingScreen), { loading: tabLoading });
 
 type Tab = "schedule" | "work" | "training" | "events" | "career" | "profile" | "admin";
 
@@ -171,6 +178,15 @@ export function MiniApp() {
     onAuthLost(() => setFatal("expired"));
     return () => onAuthLost(null);
   }, []);
+
+  // 10.12: a manager opens the panel on nearly every visit — its code is fetched quietly a moment after the
+  // app is up, so the first tap on the tab does not show the skeleton
+  const staffMember = !!me?.user && isStaff(me.user);
+  useEffect(() => {
+    if (!staffMember) return;
+    const id = window.setTimeout(() => void import("./admin/admin-screen"), 1500);
+    return () => window.clearTimeout(id);
+  }, [staffMember]);
 
   // iOS ignores user-scalable=no: block pinch zoom so the app never ends up zoomed in and cut off
   useEffect(() => {

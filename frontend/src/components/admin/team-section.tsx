@@ -17,15 +17,18 @@ import { Button } from "@/components/ui/button";
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, ROLE_TITLES, type Capability, type GrantCatalogItem, type Role, type User } from "@/lib/api";
+import { api, ROLE_TITLES, type Capability, type GrantCatalogItem, type ProfileStatus, type Role, type User } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { dayMonth, offFor } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { openProfile } from "@/lib/telegram";
+import { TONE_CHIP } from "@/lib/tone";
 import { useWide } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import { Avatar } from "../avatar";
 import { ReasonChips } from "../reason-chips";
+import { PhonePill } from "../phone-pill";
+import { ContactRows, rowsBody, rowsProblem, toRows, type ContactRow } from "../profile/contact-rows";
 import { PersonForm, StatusPill } from "../profile/person-form";
 import { ReasonForm } from "../training/shared";
 import { TxForm } from "../finance/money";
@@ -84,7 +87,7 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
         </section>
       )}
 
-      {(caps.includes("profiles") || caps.includes("money")) && <ProfileRequests onDone={reload} />}
+      {(caps.includes("profiles") || caps.includes("money") || caps.includes("contacts")) && <ProfileRequests onDone={reload} />}
       {caps.includes("remind_profiles") && <Reminder />}
 
       {canDecide && candidates > 0 && (
@@ -174,15 +177,20 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
 }
 
 /** 09.12 (BUG-10): one line about what is not ready — «профиль и реквизиты не заполнены», «профиль на проверке».
- * Before, two pills with prefixes wrapped on a phone and squeezed the name to «Владе…». */
+ * Before, two pills with prefixes wrapped on a phone and squeezed the name to «Владе…». 10.12: the contacts
+ * for calls are mandatory too, so they are in the same line. */
 function notReady(u: User): string | null {
   const p = u.profile_state;
   if (!p || u.status !== "approved") return null;
-  const one = (status: string, what: string): string | null =>
-    status === "complete" ? null : status === "incomplete" ? `${what} не заполнен${what === "реквизиты" ? "ы" : ""}` : `${what} на проверке`;
-  const [profile, payment] = [one(p.profile.status, "профиль"), one(p.payment.status, "реквизиты")];
-  if (profile && payment && p.profile.status === "incomplete" && p.payment.status === "incomplete") return "профиль и реквизиты не заполнены";
-  return [profile, payment].filter(Boolean).join(" · ") || null;
+  // the questionnaire fields are an employee's business; for the staff only the numbers for calls are checked
+  const all: [string, string | undefined][] = u.role === "employee"
+    ? [["профиль", p.profile.status], ["реквизиты", p.payment.status], ["контакты", p.contacts?.status]]
+    : [["контакты", p.contacts?.status]];
+  const list = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} и ${words[words.length - 1]}` : words[0]);
+  const empty = all.filter(([, s]) => s === "incomplete").map(([w]) => w);
+  const plural_ = empty.length > 1 || empty[0] === "реквизиты" || empty[0] === "контакты";
+  const waiting = all.filter(([, s]) => s === "pending").map(([w]) => `${w} на проверке`);
+  return [empty.length ? `${list(empty)} не заполнен${plural_ ? "ы" : ""}` : "", ...waiting].filter(Boolean).join(" · ") || null;
 }
 
 function Group({
@@ -254,7 +262,7 @@ function Group({
 
 const ROLE_OPTIONS: Exclude<Role, "owner">[] = ["employee", "instructor", "trainer", "admin"];
 
-function MemberSheet({
+export function MemberSheet({
   user,
   me,
   caps,
@@ -516,6 +524,7 @@ function MemberSheet({
 
               {approved && <PersonData key={`d-${user.id}`} userId={user.id} />}
               {approved && <Requisites userId={user.id} />}
+              {approved && <ContactsBlock key={`c-${user.id}`} userId={user.id} />}
 
               {!isSelf && user.username && (
                 <Button variant="secondary" className="press mt-5 h-12 w-full rounded-2xl text-[15px] font-semibold"
@@ -838,8 +847,24 @@ function ProfileRequests({ onDone }: { onDone: () => void }) {
           <li key={r.id} className="space-y-2 rounded-2xl bg-card p-3">
             <p className="font-semibold">
               <button className="underline-offset-2 hover:underline" onClick={() => openProfile(r.username, r.telegram_id, r.name)}>{r.name}</button>
-              <span className="font-normal text-muted-foreground"> · {r.kind === "profile" ? "профиль" : "реквизиты"} · {r.created_at.slice(8, 10)}.{r.created_at.slice(5, 7)}</span>
+              <span className="font-normal text-muted-foreground"> · {r.kind === "profile" ? "профиль" : r.kind === "contacts" ? "контакты для связи" : "реквизиты"} · {r.created_at.slice(8, 10)}.{r.created_at.slice(5, 7)}</span>
             </p>
+            {r.kind === "contacts" ? (
+              // 10.12: the reviewer calls the number, makes sure it is that person — and confirms
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">Позвоните по номеру, убедитесь, что это нужный человек, и подтвердите.</p>
+                <div className="flex flex-wrap gap-2">
+                  {(r.data as { contacts: { phone: string; pretty?: string; label?: string | null }[] }).contacts.map((c, i) => (
+                    <PhonePill key={i} pretty={c.pretty ?? c.phone} tel={`tel:${c.phone}`} label={i === 0 ? "основной" : c.label ?? undefined} solid={i === 0} />
+                  ))}
+                </div>
+                {r.old && (r.old as { contacts: unknown[] }).contacts.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Сейчас: {(r.old as { contacts: { pretty?: string; phone: string }[] }).contacts.map((c) => c.pretty ?? c.phone).join(", ")}
+                  </p>
+                )}
+              </div>
+            ) : (
             <dl className="grid gap-1 text-sm">
               {Object.entries(r.data).map(([k, v]) => {
                 const old = r.old?.[k];
@@ -854,6 +879,7 @@ function ProfileRequests({ onDone }: { onDone: () => void }) {
                 );
               })}
             </dl>
+            )}
             <div className="flex gap-2">
               <Button size="sm" className="h-9 rounded-xl" disabled={!!busy} onClick={() => decide(r.id, true, null)}>Одобрить</Button>
               <Button size="sm" variant="secondary" className="h-9 rounded-xl" onClick={() => setRejecting(rejecting === r.id ? null : r.id)}>Отклонить</Button>
@@ -886,8 +912,8 @@ function Reminder() {
               {preview?.count ? `Отправить ${preview.count} ${preview.count % 10 === 1 && preview.count % 100 !== 11 ? "сотруднику" : "сотрудникам"}?` : "Некому напоминать"}
             </AlertDialogTitle>
             <AlertDialogDescription className="break-words">
-              {preview?.count ? `Только тем, у кого профиль или реквизиты не заполнены или отклонены: ${preview.names.join(", ")}${preview.count > preview.names.length ? "…" : ""}.`
-                : "У всех профили и реквизиты заполнены и одобрены."}
+              {preview?.count ? `Только тем, у кого профиль, реквизиты или контакты для связи не заполнены или отклонены: ${preview.names.join(", ")}${preview.count > preview.names.length ? "…" : ""}.`
+                : "У всех заполнены профиль, реквизиты и контакты для связи."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {!!preview?.count && <p className="max-h-40 overflow-y-auto rounded-xl bg-muted p-3 text-sm whitespace-pre-wrap">{preview.text}</p>}
@@ -956,6 +982,87 @@ function PersonData({ userId }: { userId: number }) {
             </li>
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+const CONTACT_STATE: Record<ProfileStatus, { label: string; tone: string }> = {
+  complete: { label: "подтверждены", tone: TONE_CHIP.ok },
+  incomplete: { label: "нет номера", tone: TONE_CHIP.wait },
+  pending: { label: "на проверке", tone: TONE_CHIP.wait },
+  rejected: { label: "отклонены", tone: TONE_CHIP.bad },
+};
+
+/** 10.12: the numbers the person is called by — right in the card. Whoever holds the right may write them at
+ * once (learned by phone, a slip of a finger corrected); the journal keeps who and when. */
+function ContactsBlock({ userId }: { userId: number }) {
+  const { data, setData } = useLoad(() => api.admin.userContacts(userId), [userId]);
+  const [editing, setEditing] = useState(false);
+  const [rows, setRows] = useState<ContactRow[]>([]);
+  const [log, setLog] = useState(false);
+  const { busy, run } = useAction();
+  if (!data) return null;
+  const s = CONTACT_STATE[data.state.status];
+  const problem = rowsProblem(rows);
+  return (
+    <div className="mt-4 space-y-2 rounded-2xl bg-muted/50 px-4 py-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[15px] font-semibold">Контакты для связи</span>
+        <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", s.tone)}>{s.label}</span>
+      </div>
+      {editing ? (
+        <div className="row-in space-y-3">
+          <ContactRows rows={rows} onChange={setRows} disabled={!!busy} />
+          {problem && <p className="text-xs text-muted-foreground">{problem}</p>}
+          <div className="flex gap-2">
+            <Button variant="ghost" className="press h-11 flex-1 rounded-2xl font-semibold" disabled={!!busy} onClick={() => setEditing(false)}>Отмена</Button>
+            <Button size="sm" className="press h-11 flex-1 rounded-2xl font-semibold" disabled={!!busy || !!problem}
+                    onClick={async () => {
+                      try {
+                        const res = await run("contacts", (k) => api.admin.saveUserContacts(userId, rowsBody(rows), k), "Номера сохранены");
+                        if (res) {
+                          setData(res);
+                          setEditing(false);
+                        }
+                      } catch {
+                        /* toast shown */
+                      }
+                    }}>
+              {busy === "contacts" && <LoaderCircle className="animate-spin" />} Сохранить
+            </Button>
+          </div>
+        </div>
+      ) : data.contacts.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {data.contacts.map((c) => (
+            <PhonePill key={c.id} pretty={c.pretty} tel={c.tel} label={c.primary ? "основной" : c.label} solid={c.primary} />
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Номера не указаны — дозвониться нельзя{data.state.status === "pending" ? ", заявка ждёт подтверждения" : ""}.
+        </p>
+      )}
+      {!editing && data.can_edit && (
+        <button className="text-xs font-semibold text-primary" onClick={() => { setRows(toRows(data.contacts)); setEditing(true); }}>
+          {data.contacts.length ? "Изменить номера" : "Добавить номер"}
+        </button>
+      )}
+      {!editing && (data.history?.length ?? 0) > 0 && (
+        <>
+          <button className="block text-xs font-semibold text-primary" onClick={() => setLog((x) => !x)}>{log ? "Скрыть журнал" : "Журнал номеров"}</button>
+          {log && (
+            <ul className="space-y-1.5 text-xs text-muted-foreground">
+              {data.history!.map((h, i) => (
+                <li key={i}>
+                  {h.at.slice(8, 10)}.{h.at.slice(5, 7)} {h.at.slice(11, 16)} · {h.by} · {h.how}
+                  {h.new?.contacts?.length ? <span className="block">{h.new.contacts.join(", ")}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );

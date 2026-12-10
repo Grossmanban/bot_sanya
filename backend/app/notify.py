@@ -1172,6 +1172,9 @@ class Notifier:
     async def profile_requested(self, req: dict) -> None:
         from . import digest
 
+        if req["kind"] == "contacts":  # 10.12: call contacts — the trainer and the instructor of the person decide too
+            await self.contacts_requested(req)
+            return
         what = "профиля" if req["kind"] == "profile" else "реквизитов для выплат"
         user = svc.get_user(self.conn, req["user_id"])
         name, place = who(user), "«Команда» → «Изменения профилей»"
@@ -1186,13 +1189,57 @@ class Notifier:
         await self.staff_notice(chats, f"📝 <b>Заявка на изменение {what}</b>\n{name}\n"
                                        f"Проверьте и одобрите или отклоните с причиной — {place}.", "staff", _open_app())
 
-    async def profile_decided(self, req: dict) -> None:
-        what = "Профиль" if req["kind"] == "profile" else "Реквизиты для выплат"
-        if req["status"] == "approved":
-            text = f"✅ {what}: изменения одобрены."
+    async def contacts_requested(self, req: dict) -> None:
+        """10.12: the person asks to add or change the numbers for calls — the reviewer is asked to call the
+        number, make sure it is that person and confirm («Команда» → «Изменения профилей»)."""
+        from . import digest, networks
+
+        user = svc.get_user(self.conn, req["user_id"])
+        leads = [l["telegram_id"] for l in (networks.trainer_of(self.conn, user), networks.instructor_of(self.conn, user))
+                 if l and l["telegram_id"] != user["telegram_id"]]
+        chats = sorted(set(svc.admin_telegram_ids(self.conn)) | svc.granted_telegram_ids(self.conn, "contacts") | set(leads))
+        name = who(user)
+        first = escape(req["data"]["contacts"][0]["pretty"])
+        if digest.on(self.conn):
+            await self.staff_notice(chats, f"📞 {name}: заявка на контакты для связи ({first}) — «Команда» → «Изменения профилей»", "staff")
+            return
+        await self.staff_notice(chats, f"📞 <b>Заявка на контакты для связи</b>\n{name}\n{first} — позвоните, убедитесь, что "
+                                       f"это нужный человек, и подтвердите («Команда» → «Изменения профилей»).", "staff", _open_app())
+
+    async def contact_removed(self, user: dict, contact: dict) -> None:
+        """«Обзвон», «Неверный номер»: the number is taken off — the person is asked for a working one."""
+        await self.send(user["telegram_id"],
+                        f"📞 Номер {escape(contact['pretty'])} отмечен как неверный и снят с вашего профиля.\n"
+                        "Укажите номер, по которому вам можно дозвониться: «Профиль» → «Контакты для связи».", _open_app())
+
+    async def call_scheduled(self, shift: dict, actor: dict, created: bool) -> None:
+        """«Обзвон» → «В график»: the person learns that the shift agreed by phone is in the schedule."""
+        user = svc.get_user(self.conn, shift["user_id"])
+        plan = escape(svc.shift_plan_text(shift))
+        who_by = f"{role_title(actor)} {escape(svc.given_name(actor))}"
+        if created:
+            text = f"📅 {ddmm_wd(_day(shift))}: вы в графике — {plan}.\nДоговорились по телефону с {who_by}. Подробности — в приложении."
+            line = "В график из «Обзвона»"
         else:
-            text = (f"❌ {what}: изменения отклонены.\nПричина: {escape(req['reason'] or '')}\n"
-                    "Исправьте данные в разделе «Профиль» и отправьте повторно.")
+            text = f"📅 {ddmm_wd(_day(shift))}: смену перенесли — теперь {plan}.\nДоговорились по телефону с {who_by}."
+            line = "Смена перенесена из «Обзвона»"
+        await self.send(user["telegram_id"], text, _open_schedule())
+        await self.archive(["график"], f"📅 {who(user)}: {ddmm_wd(_day(shift))} — {plan}\n{line}: {who(actor)}", user)
+
+    async def profile_decided(self, req: dict) -> None:
+        if req["kind"] == "contacts":
+            if req["status"] == "approved":
+                text = "📞 Контакты для связи: номера подтверждены — теперь по ним звонят руководители."
+            else:
+                text = (f"📞 Контакты для связи: заявка отклонена.\nПричина: {escape(req['reason'] or '')}\n"
+                        "Укажите верный номер в разделе «Профиль» → «Контакты для связи» и отправьте снова.")
+        else:
+            what = "Профиль" if req["kind"] == "profile" else "Реквизиты для выплат"
+            if req["status"] == "approved":
+                text = f"✅ {what}: изменения одобрены."
+            else:
+                text = (f"❌ {what}: изменения отклонены.\nПричина: {escape(req['reason'] or '')}\n"
+                        "Исправьте данные в разделе «Профиль» и отправьте повторно.")
         await self.send(req["telegram_id"], text, _open_app())
 
     async def profile_reminder(self, people: list[dict]) -> int:
@@ -1204,6 +1251,14 @@ class Notifier:
             sent += await self.send(u["telegram_id"], text, _open_app())
             await asyncio.sleep(0.05)
         return sent
+
+    async def contacts_reminder(self, person: dict) -> bool:
+        """«Попросить номер» from «Обзвона» (10.12): to someone the caller has no number for — about the number
+        alone, not the whole profile. Returns whether the message left."""
+        from . import templates
+
+        return await self.send(person["telegram_id"],
+                               templates.render(self.conn, "contacts_reminder", имя=escape(person["first_name"])), _open_app())
 
     async def finish_requested(self, app: dict) -> None:
         from . import digest

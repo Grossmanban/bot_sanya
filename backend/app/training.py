@@ -279,6 +279,22 @@ def granted(conn: sqlite3.Connection, user_id: int) -> bool:
     return conn.execute("SELECT 1 FROM training_access WHERE user_id = ? AND revoked_at IS NULL", (user_id,)).fetchone() is not None
 
 
+def access_of(conn: sqlite3.Connection, user_ids) -> dict[int, dict]:
+    """granted and assigned for many people at once («Команда»): two queries, not two per person."""
+    ids = sorted(set(user_ids))
+    out = {i: {"granted": False, "assigned": 0} for i in ids}
+    if not ids:
+        return out
+    marks = ",".join("?" * len(ids))
+    for r in conn.execute(f"SELECT user_id FROM training_access WHERE revoked_at IS NULL AND user_id IN ({marks})", ids):
+        out[r["user_id"]]["granted"] = True
+    for r in conn.execute(f"SELECT trainer_id, COUNT(*) AS n FROM applications WHERE status IN {ACTIVE} "
+                          f"AND trainer_id IN ({marks}) GROUP BY trainer_id", ids):
+        if r["trainer_id"] in out:
+            out[r["trainer_id"]]["assigned"] = r["n"]
+    return out
+
+
 def _grant(conn, user_id: int, actor_tg: int | None, auto: bool) -> None:
     if not granted(conn, user_id):
         conn.execute("INSERT INTO training_access (user_id, granted_at, granted_by, auto) VALUES (?, ?, ?, ?)",

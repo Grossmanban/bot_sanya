@@ -8,13 +8,16 @@ one can't be sent; an admin approves (the data become current, the name changes 
 
 Payment details (СБП): the employee's change is a request too — the old details stay in use until the owner approves
 (В20: only the owner sees and decides financial data). The first fill as well (В21): payouts need approved ones.
-"Мин. дней" is information for the admin, not the attendance norm (В17)."""
+"Мин. дней" is information for the admin, not the attendance norm (В17).
+
+Contacts for calls (10.12) ride the same requests with the kind «contacts» — the logic is in contacts.py, here only
+the shared parts: the states of «Команда», the reviewer's list and the decision."""
 
 import json
 import re
 import sqlite3
 
-from . import payouts, templates
+from . import contacts, payouts, templates
 from . import permissions as perms
 from . import services as svc
 from .db import transaction
@@ -90,23 +93,41 @@ def request_of(conn, user_id: int, kind: str) -> dict | None:
     return dict(row) if row else None
 
 
+def _status(filled: bool, last) -> dict:
+    """complete / incomplete / pending / rejected for one kind; `last` — the person's latest request of the kind
+    (status, reason) or None."""
+    if last is not None and last["status"] == "pending":
+        status = "pending"
+    elif last is not None and last["status"] == "rejected":
+        status = "rejected"
+    else:
+        status = "complete" if filled else "incomplete"
+    return {"status": status, "reason": last["reason"] if last is not None and last["status"] == "rejected" else None}
+
+
 def state(conn: sqlite3.Connection, user: dict) -> dict:
-    """§7: «Команда» shows complete / incomplete / waiting / rejected for the profile and the payment details."""
-    out = {}
-    for kind in ("profile", "payment"):
-        last = request_of(conn, user["id"], kind)
-        if kind == "profile":
-            filled = not missing(current(user))
-        else:
-            filled = payouts.get_profile(conn, user["id"]) is not None
-        if last and last["status"] == "pending":
-            status = "pending"
-        elif last and last["status"] == "rejected":
-            status = "rejected"
-        else:
-            status = "complete" if filled else "incomplete"
-        out[kind] = {"status": status, "reason": last["reason"] if last and last["status"] == "rejected" else None}
-    return out
+    """§7: «Команда» shows complete / incomplete / waiting / rejected for the profile, the payment details and
+    the contacts for calls (10.12)."""
+    return {
+        "profile": _status(not missing(current(user)), request_of(conn, user["id"], "profile")),
+        "payment": _status(payouts.get_profile(conn, user["id"]) is not None, request_of(conn, user["id"], "payment")),
+        "contacts": contacts.state(conn, user["id"]),
+    }
+
+
+def states(conn: sqlite3.Connection, users: list[dict]) -> dict[int, dict]:
+    """The same for many people at once («Команда»): four queries in all, whatever the team's size — 10.12, it
+    was five per person and the contacts made every row heavier."""
+    last: dict[tuple[int, str], object] = {}
+    for r in conn.execute("SELECT user_id, kind, status, reason FROM profile_requests ORDER BY id"):
+        last[(r["user_id"], r["kind"])] = r
+    paid = {r[0] for r in conn.execute("SELECT DISTINCT user_id FROM payment_profiles")}
+    with_contacts = contacts.has_any(conn, [u["id"] for u in users])
+    return {u["id"]: {
+        "profile": _status(not missing(current(u)), last.get((u["id"], "profile"))),
+        "payment": _status(u["id"] in paid, last.get((u["id"], "payment"))),
+        "contacts": _status(u["id"] in with_contacts, last.get((u["id"], "contacts"))),
+    } for u in users}
 
 
 def needs_reminder(conn: sqlite3.Connection, user: dict) -> bool:
@@ -123,8 +144,18 @@ def view(conn: sqlite3.Connection, user: dict) -> dict:
             "weekdays": WEEKDAYS, "titles": TITLES}
 
 
-def public_request(conn, r: dict, full: bool = True) -> dict:
+def request_head(conn, r: dict) -> dict:
+    """What every kind of request carries: whose, when, in what state."""
     user = svc.get_user(conn, r["user_id"])
+    return {"id": r["id"], "kind": r["kind"], "user_id": r["user_id"], "name": svc.full_name(user),
+            "username": user["username"], "telegram_id": user["telegram_id"], "status": r["status"],
+            "created_at": r["created_at"], "decided_at": r["decided_at"], "reason": r["reason"]}
+
+
+def public_request(conn, r: dict, full: bool = True) -> dict:
+    if r["kind"] == "contacts":  # 10.12: the numbers as they are read and dialled
+        data, old = contacts.request_data(r)
+        return {**request_head(conn, r), "data": data, "old": old}
     data, old = json.loads(r["data"]), json.loads(r["old"] or "null")
     if r["kind"] == "payment" and not full:
         data = {**data, "phone": payouts.mask_phone(data.get("phone")), "recipient": None}
@@ -132,9 +163,14 @@ def public_request(conn, r: dict, full: bool = True) -> dict:
     elif r["kind"] == "payment":
         data = {**data, "phone": payouts.pretty_phone(data["phone"])}
         old = old and {**old, "phone": payouts.pretty_phone(old["phone"])}
-    return {"id": r["id"], "kind": r["kind"], "user_id": r["user_id"], "name": svc.full_name(user),
-            "username": user["username"], "telegram_id": user["telegram_id"], "data": data, "old": old,
-            "status": r["status"], "created_at": r["created_at"], "decided_at": r["decided_at"], "reason": r["reason"]}
+    return {**request_head(conn, r), "data": data, "old": old}
+
+
+KIND_EVENTS = {"profile": ("PROFILE_REQUESTED", "PROFILE_REJECTED"), "payment": ("PAYMENT_REQUESTED", "PAYMENT_REJECTED"),
+               "contacts": ("CONTACTS_REQUESTED", "CONTACTS_REJECTED")}
+# who decides each kind: payment details — owners (В20); contacts — trainers and instructors too, for their people
+KIND_RIGHTS = {"payment": ("money", "Реквизиты одобряет владелец"),
+               "contacts": ("contacts", "Контакты подтверждают владелец, администратор, тренер и инструктор человека")}
 
 
 def _request(conn, user: dict, kind: str, data: dict, old: dict | None, key: str) -> tuple[dict, bool]:
@@ -149,8 +185,7 @@ def _request(conn, user: dict, kind: str, data: dict, old: dict | None, key: str
                            (user["id"], kind, json.dumps(data, ensure_ascii=False),
                             json.dumps(old, ensure_ascii=False) if old else None, now_iso()))
         log_event(conn, user_id=user["id"], actor_id=user["telegram_id"], key=key,
-                  event_type="PROFILE_REQUESTED" if kind == "profile" else "PAYMENT_REQUESTED",
-                  new={"request": cur.lastrowid})
+                  event_type=KIND_EVENTS[kind][0], new={"request": cur.lastrowid})
     return dict(conn.execute("SELECT * FROM profile_requests WHERE id = ?", (cur.lastrowid,)).fetchone()), True
 
 
@@ -173,8 +208,17 @@ def _apply_profile(conn, user_id: int, data: dict, actor_tg: int, method: str, k
               old=old, new=data, description=method)
 
 
+def _may_decide(conn, actor: dict, r: dict) -> bool:
+    """payment — owners (money); profile — owners and admins; contacts (10.12) — the right «contacts» checked
+    against the person: a trainer and an instructor decide for their own people."""
+    if r["kind"] == "contacts":
+        return perms.can(actor, "contacts", svc.get_user(conn, r["user_id"]))
+    return perms.can(actor, "money" if r["kind"] == "payment" else "profiles")
+
+
 def decide(conn: sqlite3.Connection, actor: dict, request_id: int, approve: bool, reason: str | None, key: str) -> tuple[dict, bool]:
-    """Profiles — owners and admins; payment details — owners only (В20). A refusal needs a reason."""
+    """Profiles — owners and admins; payment details — owners only (В20); contacts — also the trainer and the
+    instructor of the person (10.12). A refusal needs a reason."""
     if not approve:
         reason = templates.require_reason(reason, "Укажите причину отклонения")
     _check_key(key)
@@ -186,16 +230,18 @@ def decide(conn: sqlite3.Connection, actor: dict, request_id: int, approve: bool
         if _seen(conn, key) or r["status"] != "pending":
             return r, False
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "money" if r["kind"] == "payment" else "profiles"):
-            raise ServiceError("Реквизиты одобряет владелец" if r["kind"] == "payment" else "Недостаточно прав", 403, "forbidden")
+        if not _may_decide(conn, actor, r):
+            raise ServiceError(KIND_RIGHTS.get(r["kind"], (None, "Недостаточно прав"))[1], 403, "forbidden")
         conn.execute("UPDATE profile_requests SET status = ?, decided_by = ?, decided_at = ?, reason = ? WHERE id = ?",
                      ("approved" if approve else "rejected", actor["telegram_id"], now_iso(), reason, request_id))
         if approve and r["kind"] == "profile":
             _apply_profile(conn, r["user_id"], json.loads(r["data"]), actor["telegram_id"], "одобрена заявка сотрудника", key)
+        elif approve and r["kind"] == "contacts":
+            contacts._apply(conn, r["user_id"], json.loads(r["data"]), actor["telegram_id"],
+                            "номер подтверждён после звонка", key)
         elif not approve:
             log_event(conn, user_id=r["user_id"], actor_id=actor["telegram_id"], key=key,
-                      event_type="PROFILE_REJECTED" if r["kind"] == "profile" else "PAYMENT_REJECTED",
-                      new={"request": request_id}, description=reason)
+                      event_type=KIND_EVENTS[r["kind"]][1], new={"request": request_id}, description=reason)
     if approve and r["kind"] == "payment":
         d = json.loads(r["data"])
         payouts.save_profile(conn, actor, r["user_id"], d["phone"], d["bank"], d["recipient"], svc.new_key(),
@@ -222,21 +268,30 @@ def admin_edit(conn: sqlite3.Connection, actor: dict, user_id: int, form: dict, 
 
 
 def pending_list(conn: sqlite3.Connection, viewer: dict) -> list[dict]:
-    kinds = [k for k, cap in (("profile", "profiles"), ("payment", "money")) if perms.can(viewer, cap)]
-    if not kinds:
-        return []
-    rows = conn.execute(f"""SELECT * FROM profile_requests WHERE status = 'pending' AND kind IN ({','.join('?' * len(kinds))})
-                            ORDER BY id""", kinds)
-    return [public_request(conn, dict(r)) for r in rows]
+    """What the viewer may decide: each kind by its right, contacts (10.12) — only their own people's."""
+    out = []
+    for kind in ("profile", "payment", "contacts"):
+        if not perms.can(viewer, KIND_RIGHTS.get(kind, ("profiles",))[0]):
+            continue
+        for r in conn.execute("SELECT * FROM profile_requests WHERE status = 'pending' AND kind = ? ORDER BY id", (kind,)):
+            r = dict(r)
+            if _may_decide(conn, viewer, r):
+                out.append(public_request(conn, r))
+    return out
 
 
 def history(conn: sqlite3.Connection, user_id: int) -> list[dict]:
     """The log of profile changes: who, when, old → new, how."""
-    names = {r["telegram_id"]: svc.full_name(dict(r)) for r in conn.execute("SELECT telegram_id, first_name, last_name FROM users")}
+    rows = conn.execute("""SELECT * FROM event_logs WHERE user_id = ? AND event_type = 'PROFILE_CHANGED'
+                           ORDER BY id DESC LIMIT 30""", (user_id,)).fetchall()
+    actors = sorted({r["actor_id"] for r in rows if r["actor_id"] is not None})
+    names = {}  # only those who appear in the log (10.12: it was the whole team read to name a few)
+    if actors:
+        names = {r["telegram_id"]: svc.full_name(dict(r)) for r in conn.execute(
+            f"SELECT telegram_id, first_name, last_name, middle_name FROM users WHERE telegram_id IN ({','.join('?' * len(actors))})",
+            actors)}
     return [{"at": r["created_at"], "by": names.get(r["actor_id"], str(r["actor_id"])), "how": r["description"],
-             "old": json.loads(r["old_value"] or "null"), "new": json.loads(r["new_value"] or "null")}
-            for r in conn.execute("""SELECT * FROM event_logs WHERE user_id = ? AND event_type = 'PROFILE_CHANGED'
-                                     ORDER BY id DESC LIMIT 30""", (user_id,))]
+             "old": json.loads(r["old_value"] or "null"), "new": json.loads(r["new_value"] or "null")} for r in rows]
 
 
 # ---------------------------------------------------------------- payment details

@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_settings, ladder, limits, permissions as perms, reports
+from app import app_settings, calllist, ladder, limits, networks, permissions as perms, profiles, reports
 from app import services as svc
 from app.api import create_app
 from app.auth import validate_init_data
@@ -166,6 +166,33 @@ def test_demo_rating(conn):
     assert [r["place"] for r in rows if r["mine"]] == [5]
     # the moves against last week's snapshot (10.12): the owner passed two, Olga passed Artyom, he lost a place
     assert [r["week_delta"] for r in rows] == [2, -1, -1, 1, -1, 0, 0]
+    # the second network (10.12) is here for the call list only — out of the rating
+    assert {r["name"] for r in rows} == {"Саня В.", "Вера К.", "Артём С.", "Пётр И.", "Ольга М.", "Дмитрий К.", "Мария Л."}
+
+
+def test_demo_calls(conn):
+    """10.12: the stand has someone to call — numbers of most people, two without a number, one request waiting
+    for a call and tomorrow's list called through halfway (the «Обзвон» screens are checked against it)."""
+    people = stand.seed(conn)
+    tomorrow = svc.today_local() + DAY
+    view = calllist.day_view(conn, people["owner"], tomorrow)
+    names = {u["id"]: f"{u['first_name']} {u['last_name']}" for u in view["users"]}
+    assert len(view["users"]) == 9 and people["owner"]["id"] not in names          # everyone but the caller
+    called = {names[uid]: calllist.TITLES[c["result"]] for uid, c in view["calls"].items()}
+    assert called == {"Артём Соколов": "Выйдет", "Мария Лебедева": "Не выйдет", "Пётр Ильин": "Перезвонить",
+                      "Ольга Морозова": "Не берёт", "Вера Кузнецова": "Выйдет", "Никита Орлов": "Не берёт"}
+    with_number = {names[uid] for uid in view["contacts"]}
+    assert with_number == {"Артём Соколов", "Пётр Ильин", "Ольга Морозова", "Дмитрий Ковалёв", "Никита Орлов",
+                           "Полина Захарова", "Семён Волков"}
+    artem = next(uid for uid, n in names.items() if n == "Артём Соколов")
+    assert [(c["primary"], c["label"]) for c in view["contacts"][artem]] == [(True, None), (False, "Запасной")]
+    # Dmitry asks for a second number — the request waits in «Изменения профилей» until someone calls
+    waiting = profiles.pending_list(conn, people["owner"])
+    assert [(r["kind"], [c["phone"] for c in r["data"]["contacts"]]) for r in waiting if r["kind"] == "contacts"] == [
+        ("contacts", ["+79093334455", "+79850001122"])]
+    # networks give the filter something to divide: two networks in the list
+    nets = networks.names(conn)
+    assert sorted({nets[u["network_id"]] for u in view["users"]}) == ["Москва", "Питер"]
 
 
 async def page(scope, receive, send):

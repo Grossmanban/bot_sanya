@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import app_settings, export, media, pricing
 from . import permissions as perms
-from . import broadcasts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
+from . import broadcasts, calllist, contacts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
 from . import achievements, analytics, assign, ladder, limits, lp, recruiting
 from . import alice, manuals, notify, ocr, pending, products, profiles, reports, templates, training, violations
 from . import services as svc
@@ -325,6 +325,36 @@ class PersonBody(BaseModel):
 class ProfileDecision(BaseModel):
     approve: bool
     reason: str | None = None
+    idempotency_key: str
+
+
+class ContactItem(BaseModel):
+    phone: str
+    label: str | None = None  # «Запасной», «Секретарь» — a note for the caller (optional)
+
+
+class ContactsBody(BaseModel):
+    contacts: list[ContactItem]  # the first is the main one — rung first
+    idempotency_key: str
+
+
+class CallDay(BaseModel):
+    day: str
+    contact_id: int | None = None  # the number rung
+    idempotency_key: str
+
+
+class CallResult(CallDay):
+    result: str  # calllist.RESULTS
+    note: str | None = None
+
+
+class CallSchedule(BaseModel):
+    day: str
+    start_time: str
+    end_time: str
+    volume: int
+    location: str | None = None  # not chosen yet — the manager assigns the point later («Распределение по точкам»)
     idempotency_key: str
 
 
@@ -1588,6 +1618,19 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             notifier.spawn(notifier.profile_requested(profiles.public_request(conn, req)))
         return profiles.view(conn, svc.get_user(conn, user["id"]))
 
+    @api.get("/me/contacts")
+    async def my_contacts(user: dict = Depends(current_user)):
+        return contacts.view(conn, user)
+
+    @api.post("/me/contacts")
+    async def submit_my_contacts(body: ContactsBody, user: dict = Depends(current_user)):
+        """10.12: the numbers for calls are a request too — a superior calls, makes sure and confirms."""
+        raw = {"contacts": [c.model_dump() for c in body.contacts]}
+        req, created = contacts.submit(conn, user, raw, body.idempotency_key)
+        if created:
+            notifier.spawn(notifier.profile_requested(profiles.public_request(conn, req)))
+        return contacts.view(conn, svc.get_user(conn, user["id"]))
+
     @api.get("/events")
     async def my_events(user: dict = Depends(current_user)):
         return {"items": [events.view(conn, e, user) for e in events.visible(conn, user)]}
@@ -1981,13 +2024,18 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         # 18.11: the owner watches each person's «налог на лень» pool next to bonuses, fines and deductions
         book = rates.Book.load(conn) if money else None
         today = now_local().date()
+        # 10.12: the per-person lookups of «Команда» are read in one pass for the whole team
+        shown = visible(admin, people, perms.GRANTABLE)
+        states = profiles.states(conn, shown)
+        with_questionnaire = svc.candidates(conn, [u["id"] for u in shown])
+        access = training.access_of(conn, [u["id"] for u in shown])
         items = [{**public_user(u), "network": nets.get(u["network_id"]), **(money_fields(u) if money else {}),
                   **({"lazy_pool": payouts.lazy_pool(conn, u["id"], book.user_rates(u["id"])["lazy_threshold"], today)}
                      if money else {}),
-                  "profile_state": profiles.state(conn, u),
-                  "candidate": u["status"] == "pending" and svc.is_candidate(conn, u["id"]),
-                  "training": {"granted": training.granted(conn, u["id"]), "assigned": training.assigned(conn, u["id"])}}
-                 for u in visible(admin, people, perms.GRANTABLE)]
+                  "profile_state": states[u["id"]],
+                  "candidate": u["status"] == "pending" and u["id"] in with_questionnaire,
+                  "training": access[u["id"]]}
+                 for u in shown]
         return {"items": items, "bot_username": app.state.bot_username}
 
     @api.post("/admin/team/{user_id}/role")
@@ -2963,7 +3011,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/profile-requests")
     async def admin_profile_requests(admin: dict = Depends(admin_user)):
-        if not (perms.can(admin, "profiles") or perms.can(admin, "money")):
+        if not (perms.can(admin, "profiles") or perms.can(admin, "money") or perms.can(admin, "contacts")):
             raise svc.ServiceError("Недостаточно прав", 403, "forbidden")
         return {"items": profiles.pending_list(conn, admin)}
 
@@ -3011,6 +3059,102 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                           key=body.idempotency_key, new={"count": len(people)})
         sent = await notifier.profile_reminder(people)
         return {"sent": sent, "count": len(people)}
+
+    # ------------------------------------------------------------ contacts for calls and «Обзвон» (10.12)
+
+    def actor_names(ids: set[int]) -> dict[int, str]:
+        """users.id → «Фамилия Имя О.» for the journal lines, in one query."""
+        ids = sorted(i for i in ids if i)
+        if not ids:
+            return {}
+        rows = conn.execute(f"SELECT id, first_name, last_name, middle_name FROM users WHERE id IN ({','.join('?' * len(ids))})",
+                            ids)
+        return {r["id"]: svc.full_name(dict(r)) for r in rows}
+
+    @api.get("/admin/users/{user_id}/contacts")
+    async def admin_user_contacts(user_id: int, admin: dict = Depends(admin_user)):
+        # the same people as in «Команда»: a trainer — their network, an instructor — their people
+        target = svc.get_user(conn, user_id)
+        if target is None:
+            raise svc.ServiceError("Пользователь не найден", 404, "not_found")
+        if not (perms.sees_everyone(admin) or perms.has_grant(admin, "schedule") or perms.has_grant(admin, "contacts")
+                or perms.manages(admin, target)):
+            raise svc.ServiceError("Недостаточно прав", 403, "forbidden")
+        rows = conn.execute("""SELECT * FROM event_logs WHERE user_id = ? AND event_type IN ('CONTACTS_CHANGED','CONTACT_REMOVED')
+                               ORDER BY id DESC LIMIT 20""", (user_id,)).fetchall()
+        names = actor_names({r["actor_id"] for r in rows})
+        return {**contacts.view(conn, target), "can_edit": perms.can(admin, "contacts", target),
+                "history": [{"at": r["created_at"], "by": names.get(r["actor_id"], str(r["actor_id"])),
+                             "how": r["description"], "new": json.loads(r["new_value"] or "null"),
+                             "old": json.loads(r["old_value"] or "null")} for r in rows]}
+
+    @api.put("/admin/users/{user_id}/contacts")
+    async def admin_save_contacts(user_id: int, body: ContactsBody, admin: dict = Depends(admin_user)):
+        contacts.admin_save(conn, admin, user_id, {"contacts": [c.model_dump() for c in body.contacts]}, body.idempotency_key)
+        return await admin_user_contacts(user_id, admin)
+
+    def call_list_view(admin: dict, d: date) -> dict:
+        view = calllist.day_view(conn, admin, d)
+        nets = networks.names(conn)
+        names = actor_names({c["caller_id"] for c in view["calls"].values()})
+        items = [{**public_user(u), "network": nets.get(u["network_id"]),
+                  "contacts": view["contacts"].get(u["id"], []),
+                  "shift": shift_out(view["shifts"][u["id"]]) if u["id"] in view["shifts"] else None,
+                  "attempts": view["attempts"].get(u["id"], 0),
+                  "call": {**view["calls"][u["id"]], "caller": names.get(view["calls"][u["id"]]["caller_id"])}
+                  if u["id"] in view["calls"] else None}
+                 for u in view["users"]]
+        return {"day": d.isoformat(), "today": today_local().isoformat(), "items": items, "results": calllist.TITLES}
+
+    @api.get("/admin/call-list")
+    async def admin_call_list(day: str | None = None, admin: dict = Depends(staff("schedule"))):
+        """«Обзвон»: without a day — tomorrow; a past day can be looked through, not changed."""
+        return call_list_view(admin, svc.parse_date(day) if day else today_local() + timedelta(days=1))
+
+    def call_out(line: dict | None) -> dict | None:
+        return line and {**line, "caller": actor_names({line["caller_id"]}).get(line["caller_id"])}
+
+    @api.post("/admin/call-list/{user_id}/call")
+    async def admin_call_start(user_id: int, body: CallDay, admin: dict = Depends(staff("schedule"))):
+        """A tap on the number: the attempt is written at once, the app asks how the call went afterwards."""
+        return {"call": call_out(calllist.start(conn, admin, user_id, svc.parse_date(body.day), body.contact_id,
+                                                body.idempotency_key))}
+
+    @api.post("/admin/call-list/{user_id}/result")
+    async def admin_call_result(user_id: int, body: CallResult, admin: dict = Depends(staff("schedule"))):
+        line, removed = calllist.mark(conn, admin, user_id, svc.parse_date(body.day), body.result, body.note,
+                                      body.contact_id, body.idempotency_key)
+        if removed is not None:
+            notifier.spawn(notifier.contact_removed(svc.get_user(conn, user_id), removed))
+        return {"call": call_out(line), "removed": removed, "contacts": contacts.listing(conn, user_id)}
+
+    @api.post("/admin/call-list/{user_id}/schedule")
+    async def admin_call_schedule(user_id: int, body: CallSchedule, admin: dict = Depends(staff("schedule"))):
+        """«В график» right from the call: time, volume, point — the person gets a message about the shift."""
+        replay = svc._seen(conn, body.idempotency_key)
+        payload = body.model_dump(exclude={"day", "idempotency_key"})
+        shift, created = calllist.to_schedule(conn, admin, user_id, svc.parse_date(body.day), payload, body.idempotency_key)
+        if created and not replay:
+            notifier.spawn(notifier.call_scheduled(shift, admin, True))
+        return {"shift": shift_out(shift), "created": created}
+
+    @api.get("/admin/call-list/{user_id}/history")
+    async def admin_call_history(user_id: int, admin: dict = Depends(staff("schedule"))):
+        target = svc.get_user(conn, user_id)
+        if target is None:
+            raise svc.ServiceError("Сотрудник не найден", 404, "not_found")
+        if not perms.can(admin, "schedule", target):
+            raise svc.ServiceError("Нет прав на этого сотрудника", 403, "forbidden")
+        rows = calllist.history(conn, user_id)
+        names = actor_names({r["caller_id"] for r in rows})
+        return {"items": [{**r, "caller": names.get(r["caller_id"])} for r in rows]}
+
+    @api.post("/admin/call-list/{user_id}/ask-number")
+    async def admin_call_ask_number(user_id: int, body: KeyOnly, admin: dict = Depends(staff("remind_profiles"))):
+        """«Попросить номер» on a card without a number: a personal message in the bot (the text is edited in
+        «Настройки → Тексты сообщений»); to one person not oftener than once in ten minutes."""
+        target = calllist.ask_number(conn, admin, user_id, body.idempotency_key)
+        return {"sent": await notifier.contacts_reminder(target) if target else False}
 
     @api.post("/admin/media/video")
     async def admin_upload_video(request: Request, admin: dict = Depends(admin_user)):

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   CalendarCheck, CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
-  Lock, MapPin, Megaphone, RefreshCw, Search, Settings, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, type LucideIcon,
+  Lock, MapPin, Megaphone, PhoneCall, RefreshCw, Search, Settings, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { DayLanes, DayTrack, type Lane } from "../day-line";
 import { AdminShiftSheet, type EditableShift } from "./admin-shift-sheet";
 import { TeamSection } from "./team-section";
+import { CallListSection } from "./call-list-section";
 import { PlanFactBar } from "./shortfall";
 import { ReportsSection } from "./reports";
 import { AnalyticsSection } from "./analytics-section";
@@ -55,7 +56,7 @@ import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
 
-type Section = "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -79,6 +80,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "penalties", label: "Финансы", need: "review" },
   { id: "payouts", label: "Выплаты", need: "money" },
   { id: "team", label: "Команда", need: "pause" },
+  // 10.12: «Обзвон» — the team for a day with the numbers to call, the results and «В график»
+  { id: "calllist", label: "Обзвон", need: "schedule" },
   { id: "goals", label: "Цели", need: "review" },
   { id: "events", label: "События", need: "review" },
   { id: "networks", label: "Сети", need: "registrations" },
@@ -96,7 +99,7 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
 type Group = "decisions" | "people" | "shifts" | "money" | "career" | "products" | "comms";
 const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
-  { id: "people", label: "Люди", sections: ["team", "onboarding", "groups", "access"] },
+  { id: "people", label: "Люди", sections: ["team", "calllist", "onboarding", "groups", "access"] },
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts"] },
   { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
@@ -226,6 +229,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "stats": return <StatsSection version={version} onEdit={setEditing} />;
       case "penalties": return <FinanceSection onChanged={() => setVersion((v) => v + 1)} />;
       case "team": return <TeamSection me={me} caps={caps} network={network} />;
+      case "calllist": return <CallListSection me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
       case "networks": return <NetworksSection />;
       case "payouts": return <PayoutsSection />;
       case "goals": return <GoalsSection me={me} />;
@@ -347,12 +351,12 @@ function Count({ n, active, red }: { n: number; active: boolean; red: boolean })
 
 // 09.12: the icons of the sections on the manager's home — the waiting decisions and the short way to the main ones
 const SECTION_ICON: Partial<Record<Section, LucideIcon>> = {
-  team: Users, onboarding: GraduationCap, reports: FileText, discipline: TriangleAlert, day: CalendarDays,
+  team: Users, calllist: PhoneCall, onboarding: GraduationCap, reports: FileText, discipline: TriangleAlert, day: CalendarDays,
   actual: CalendarCheck, limits: Lock, payouts: Wallet, penalties: Wallet, events: Trophy, goals: Target,
   assign: MapPin, analytics: TrendingUp, broadcast: Megaphone, settings: Settings,
 };
 const SHORT: Partial<Record<Section, string>> = { assign: "Точки", analytics: "Аналитика", broadcast: "Рассылка", settings: "Настройки" };
-const HOME: Section[] = ["team", "assign", "day", "reports", "payouts", "analytics", "broadcast", "settings"];
+const HOME: Section[] = ["team", "calllist", "assign", "day", "reports", "payouts", "analytics", "broadcast", "settings"];
 const EMOJI = /^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+\s*/u;
 
 /** §27 «Решения»: everything that waits for this person's decision (the same counts and words as the bot's /pending).
@@ -414,7 +418,8 @@ function DecisionsSection({ counts, visible, onOpen, tabLabel }: {
       {quick.length > 0 && (
         <section className="space-y-3">
           <h2 className="font-display text-xl font-semibold">Перейти</h2>
-          <div className="grid grid-cols-4 gap-2">
+          {/* 10.12: nine tiles (with «Обзвон») make three even rows of three; eight — two rows of four */}
+          <div className={cn("grid gap-2", quick.length % 4 === 0 ? "grid-cols-4" : "grid-cols-3")}>
             {quick.map((id) => {
               const Icon = SECTION_ICON[id] ?? LayoutGrid;
               const n = sectionCount(counts, id);
@@ -578,9 +583,13 @@ function DaySection({ version, onEdit }: { version: number; onEdit: EditFn }) {
   // ТЗ 29.10 §5: today and tomorrow — the project's own dates from the server — each with its own list of the unmarked
   const [tick, setTick] = useState(0);
   const near = useLoad(async () => {
-    const first = await api.admin.day(today);
+    // 10.12: today and tomorrow go in one parallel pair; only past midnight (the server's date differs from the
+    // device's) costs a second request — before, the three came one after another
+    const [first, tomorrow] = await Promise.all([api.admin.day(today), api.admin.day(addDays(today, 1))]);
     const t = first.today && first.today !== first.date ? await api.admin.day(first.today) : first;
-    return [t, await api.admin.day(t.tomorrow ?? addDays(t.date, 1))] as const;
+    const want = t.tomorrow ?? addDays(t.date, 1);
+    const second = tomorrow.date !== want ? await api.admin.day(want) : tomorrow;
+    return [t, second] as const;
   }, [version, tick]);
   const refresh = () => {
     setTick((n) => n + 1);
