@@ -2,11 +2,12 @@
 FROM node:22-alpine AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# 10.12: node_modules живёт в кэш-маунте BuildKit, а не в слое — слой npm ci (≈968 МБ) пересоздавался
+# каждую выкладку и запирался в кэше навсегда (Docker 29/containerd не отдаёт его prune). Маунт один и переиспользуется.
+RUN --mount=type=cache,target=/web/node_modules,sharing=locked npm ci --no-audit --no-fund
 COPY frontend/ ./
-# 10.12: .next (~0,5 ГБ) оседал в слое сборки и копился в кэше Docker, который эта версия не отдаёт;
-# для финального образа нужен только out/ — кэш удаляем внутри того же слоя, слой остаётся ~3 МБ
-RUN npm run build && rm -rf .next
+# .next (~0,5 ГБ) не нужен в слое: для финального образа берётся только out/
+RUN --mount=type=cache,target=/web/node_modules,sharing=locked npm run build && rm -rf .next
 
 # 2) one Python process: Telegram bot + API + static Mini App
 FROM python:3.13-slim
