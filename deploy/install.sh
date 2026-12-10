@@ -46,6 +46,13 @@ die_if_disk_full() {  # argument: free MB on /
 }
 die_if_disk_full "$(df -Pm / 2>/dev/null | awk 'NR == 2 {print $4}' || true)"
 
+# 10.12: сборка на ПК владельца (deploy/pc-build.sh) — образ уже загружен на сервер, сборка не нужна.
+# Страховка от рассинхрона: образ обязан быть собран из того же коммита, что выкладывается.
+skip_build_check() {  # $1 — метка bot.commit образа, $2 — HEAD репозитория
+  [ "${SKIP_BUILD:-0}" = "1" ] || return 0
+  { [ -n "$1" ] && [ "$1" = "$2" ]; } || die "SKIP_BUILD=1: образ bot_sanya-app собран из другого коммита («${1:-нет метки}» ≠ «$2») — пересоберите образ на ПК: bash deploy/pc-build.sh"
+}
+
 [ "$(id -u)" -eq 0 ] || die "запустите от root (sudo -i)"
 command -v apt-get >/dev/null || die "нужна Ubuntu/Debian"
 
@@ -140,9 +147,15 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null
 fi
 
-say "Собираю и запускаю (первый раз — несколько минут)"
 mkdir -p data
-docker compose up -d --build
+if [ "${SKIP_BUILD:-0}" = "1" ]; then
+  say "Запускаю загруженный образ (сборка на ПК, SKIP_BUILD=1)"
+  skip_build_check "$(docker image inspect bot_sanya-app:latest --format '{{index .Config.Labels "bot.commit"}}' 2>/dev/null || true)" "$(git rev-parse HEAD)"
+  docker compose up -d --no-build
+else
+  say "Собираю и запускаю (первый раз — несколько минут)"
+  docker compose up -d --build
+fi
 
 say "Ежедневный бэкап базы в 04:00 (храним 14 копий в $DIR/data/backups)"
 echo "0 4 * * * root cd $DIR && docker compose exec -T app python scripts/backup.py /data/backups >/dev/null 2>&1" \

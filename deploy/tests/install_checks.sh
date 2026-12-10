@@ -26,7 +26,7 @@ expect() {  # expect «что» вывод ожидание_в_выводе (п�
 bash -n "$WORK/install.sh" || fail "install.sh: синтаксическая ошибка"
 say() { printf '==> %s\n' "$*"; }
 die() { echo "DIE: $*"; return 1; }
-for fn in report_stopped die_if_disk_full; do
+for fn in report_stopped die_if_disk_full skip_build_check; do
   eval "$(sed -n "/^$fn()/,/^}/p" "$WORK/install.sh")"
   [ "$(type -t "$fn")" = function ] || fail "в install.sh нет функции $fn"
 done
@@ -57,4 +57,16 @@ disk "свободно 1499 МБ — остановка" 1499 "" "свободн
 disk "минимум задан" 2500 3000 "меньше 3000 МБ"
 disk "MIN_FREE_MB=0 — проверка выключена" 10 0 ""
 disk "df не ответил — проверки нет" "" "" ""
+
+echo "3. SKIP_BUILD: образ с ПК должен быть из того же коммита"
+skip() {  # skip «что» SKIP_BUILD метка_образа HEAD ожидание (пусто — тишина)
+  local out
+  if [ -n "$2" ]; then out="$(SKIP_BUILD="$2" skip_build_check "$3" "$4" || true)"
+  else out="$(skip_build_check "$3" "$4" || true)"; fi
+  expect "$1" "$out" "$5"
+}
+skip "обычная выкладка — проверка не мешает" "" "" "abc" ""
+skip "метка совпадает с HEAD — выкладка идёт" 1 "abc" "abc" ""
+skip "метка другого коммита — остановка" 1 "old" "abc" "другого коммита"
+skip "у образа нет метки — остановка" 1 "" "abc" "нет метки"
 echo "проверки install.sh без Docker: всё прошло"
