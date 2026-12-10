@@ -258,7 +258,7 @@ export function MiniApp() {
         {/* iPad landscape / desktop: side rail */}
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card/50 px-5 pt-8 pb-6 lg:flex">
           {me.header_image_url
-            ? <img src={me.header_image_url} alt={me.header ?? ""} className="mx-3 block h-10 w-[calc(100%-24px)] rounded-lg object-cover" />
+            ? <img src={me.header_image_url} alt={me.header ?? ""} className="mx-3 block h-16 w-[calc(100%-24px)] rounded-lg object-cover" />
             : <Wordmark className="block px-3 text-2xl" text={me.header} />}
           {me.global_link && <GlobalLink link={me.global_link} className="mx-3 mt-3 max-w-full self-start" />}
           <nav className="mt-10 space-y-1">
@@ -313,13 +313,13 @@ export function MiniApp() {
               <div className="flex items-baseline justify-between gap-3">
                 {/* 10.12: the owner's picture stands in for the wordmark; it takes the room the network leaves */}
                 {me.header_image_url
-                  ? <img src={me.header_image_url} alt={me.header ?? ""} className="block h-9 min-w-0 flex-1 self-center rounded-lg object-cover" />
+                  ? <img src={me.header_image_url} alt={me.header ?? ""} className="block h-16 min-w-0 flex-1 self-center rounded-lg object-cover" />
                   : <Wordmark className="block min-w-0 truncate text-xl leading-tight" text={me.header} />}
                 {/* the network used to stand after the role; the chips took the row — it has its place here and
                     gives way first when the wordmark is long */}
                 {me.network && (
                   <span className={cn("min-w-0 max-w-[45%] truncate text-[11px] font-medium text-muted-foreground",
-                                     !me.header_image_url && "shrink-[999]")}>{me.network}</span>
+                                     me.header_image_url ? "self-center" : "shrink-[999]")}>{me.network}</span>
                 )}
               </div>
             )}
