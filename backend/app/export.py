@@ -273,6 +273,16 @@ def analytics_xlsx(conn: sqlite3.Connection, only: set[int] | None, date_from: d
            ["Дата", "ФИО", "Факт, шт.", "Начало смены", "Сдача отчёта", "Прошло, ч", "Погрешность, ч", "Расчёт, ч", "ед/час", "Не учтено"],
            prod_rows, [12, 24, 10, 13, 18, 10, 13, 10, 9, 22])
 
+    # 09.12: недоработки при полном объёме — дни, когда команде хватило объёма, а человек сделал меньше запроса
+    uw_rows = []
+    for p in t["people"]:
+        for i in analytics.underwork(conn, p["user_id"], date_from, date_to, limit=1000)["items"]:
+            uw_rows.append([i["shift_date"], p["name"], i["plan"], i["fact"], i["shortfall"], i["team_plan"], i["issued"]])
+    uw_rows.sort(key=lambda r: (r[0], r[1]))
+    _sheet(wb, "Недоработки",
+           ["Дата", "ФИО", "Запрос, шт.", "Факт, шт.", "Недобор, шт.", "Запрос команды, шт.", "Выдано, шт."],
+           uw_rows, [12, 24, 12, 12, 13, 18, 12])
+
     if compare:
         t2 = analytics.team(conn, only, compare[0], compare[1], tolerance, show_blocked)
         a, b = t["totals"], t2["totals"]

@@ -178,6 +178,48 @@ def quality(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: da
     return {"weeks": out, "truncated": truncated}
 
 
+def underwork(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date, limit: int = 60) -> dict:
+    """09.12: «недоработки при полном объёме» — дни, когда команде выдали не меньше запрошенного, а человек
+    сделал меньше своего запроса (без порога налога на лень). Для анализа владельца и будущих решений."""
+    rows = conn.execute(
+        f"""SELECT s.shift_date, s.volume AS plan, s.fact_volume AS fact,
+                   (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
+                    AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL) AS team_plan,
+                   (SELECT da.actual FROM day_actuals da WHERE da.day = s.shift_date) AS issued
+            FROM shifts s WHERE s.user_id = ? AND s.shift_date BETWEEN ? AND ? AND {LIVE}
+              AND s.report_state = 'approved' AND s.training = 0 AND s.fact_volume IS NOT NULL
+              AND s.volume IS NOT NULL AND s.fact_volume < s.volume
+            ORDER BY s.shift_date DESC""",
+        (user_id, date_from.isoformat(), date_to.isoformat())).fetchall()
+    items = []
+    for r in rows:
+        r = dict(r)
+        if r["issued"] is None or r["issued"] < r["team_plan"]:
+            continue
+        r["shortfall"] = r["plan"] - r["fact"]
+        items.append(r)
+    return {"days": len(items), "shortfall": sum(i["shortfall"] for i in items), "items": items[:limit]}
+
+
+def _underwork_bulk(conn: sqlite3.Connection, ids: list[int], date_from: date, date_to: date) -> dict[int, dict]:
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    out: dict[int, dict] = {}
+    for r in conn.execute(
+            f"""SELECT s.user_id, COUNT(*) AS days, SUM(s.volume - s.fact_volume) AS shortfall
+                FROM shifts s WHERE s.user_id IN ({marks}) AND s.shift_date BETWEEN ? AND ? AND {LIVE}
+                  AND s.report_state = 'approved' AND s.training = 0 AND s.fact_volume IS NOT NULL
+                  AND s.volume IS NOT NULL AND s.fact_volume < s.volume
+                  AND EXISTS (SELECT 1 FROM day_actuals da WHERE da.day = s.shift_date AND da.actual >=
+                      (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
+                       AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL))
+                GROUP BY s.user_id""",
+            [*ids, date_from.isoformat(), date_to.isoformat()]):
+        out[r["user_id"]] = {"days": r["days"], "shortfall": r["shortfall"]}
+    return out
+
+
 def person(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date, tolerance: float) -> dict:
     """Индивидуальная карточка: объёмы (запрос/факт/%), штрафы, производительность, качество по неделям."""
     _check_range(date_from, date_to)
@@ -223,6 +265,7 @@ def person(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: dat
                          "sum_fact": sum_fact, "sum_hours": round(sum_hours, 2),
                          "skipped": skipped, "items": prod},
         "quality": quality(conn, user_id, date_from, date_to),
+        "underwork": underwork(conn, user_id, date_from, date_to),
     }
 
 
@@ -394,13 +437,15 @@ def team(conn: sqlite3.Connection, only: set[int] | None, date_from: date, date_
         return round(b["sum_fact"] / b["sum_hours"], 2) if b["sum_hours"] > 0 else None
 
     people, problems = [], []
+    uw = _underwork_bulk(conn, ids, date_from, date_to)
     for uid in ids:
         b, u = per[uid], meta[uid]
         p, rate = pct(b["done"], b["requested"]), uph(b)
         people.append({"user_id": uid, "name": svc.full_name(u), "username": u["username"],
                        "telegram_id": u["telegram_id"], "blocked": u["account_state"] == "blocked",
                        "requested": b["requested"], "done": b["done"], "pct": p, "fines": b["fines"],
-                       "units_per_hour": rate, "confirmed_shifts": b["confirmed"], "active_shifts": b["active_shifts"]})
+                       "units_per_hour": rate, "confirmed_shifts": b["confirmed"], "active_shifts": b["active_shifts"],
+                       "underwork_days": uw.get(uid, {}).get("days", 0)})
         reasons = []
         if p is not None and p < PROBLEM_PCT:
             reasons.append(f"выполнение {p}% (ниже {PROBLEM_PCT}%)")

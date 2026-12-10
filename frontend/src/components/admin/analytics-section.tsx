@@ -247,6 +247,7 @@ function TeamView({ data, onPick }: { data: AnalyticsTeam; onPick: (p: Analytics
                     className="grid w-full grid-cols-[1fr_auto_auto] items-center gap-2 px-5 py-3 text-left hover:bg-muted/60 md:px-6">
               <span className="min-w-0 truncate font-medium">
                 {p.name}{p.blocked && <span className="ml-1.5 rounded bg-cancel-soft px-1 text-xs font-semibold text-cancel">блок</span>}
+                {p.underwork_days > 0 && <span className="ml-1.5 rounded bg-wait-soft px-1 text-xs font-semibold text-wait">−{p.underwork_days} дн.</span>}
               </span>
               <span className="tabular text-sm text-muted-foreground">{p.done}/{p.requested}</span>
               <span className={cn("w-14 text-right tabular text-sm font-semibold", pctTone(p.pct))}>{p.pct == null ? "—" : `${p.pct}%`}</span>
@@ -389,7 +390,41 @@ function AnalyticsCardView({ card, onChanged }: { card: AnalyticsCard; onChanged
       </section>
 
       <QualityBlock userId={card.user.id} quality={card.quality} onChanged={onChanged} />
+      <UnderworkBlock u={card.underwork} />
     </div>
+  );
+}
+
+/** 09.12: недоработки при полном объёме — дни, когда команде хватило объёма, а человек сделал меньше запроса. */
+function UnderworkBlock({ u }: { u: AnalyticsCard["underwork"] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <h3 className="font-semibold">Недоработки при полном объёме</h3>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Дни, когда команде выдали не меньше запрошенного, а человек сделал меньше своего запроса.
+      </p>
+      <p className="mt-2 text-sm text-muted-foreground">
+        <span className="font-display text-xl font-semibold tabular text-foreground">{u.days}</span> дн. · недобор{" "}
+        <span className="font-semibold tabular text-foreground">{u.shortfall}</span> шт.
+      </p>
+      {u.items.length > 0 && (
+        <>
+          <button className="mt-2 text-sm font-semibold text-primary" onClick={() => setOpen(!open)}>
+            {open ? "Скрыть дни" : "Показать дни"}
+          </button>
+          {open && (
+            <ul className="mt-2 space-y-1.5">
+              {u.items.map((i) => (
+                <li key={i.shift_date} className="text-xs text-muted-foreground">
+                  <span className="font-semibold text-foreground">{dayMonth(i.shift_date)}</span> · запрос {i.plan}, факт {i.fact} (−{i.shortfall}) · команда: запрос {i.team_plan}, выдано {i.issued}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

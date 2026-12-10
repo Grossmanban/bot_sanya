@@ -1311,6 +1311,13 @@ export interface AnalyticsTeamPerson {
   user_id: number; name: string; username: string | null; telegram_id: number; blocked: boolean;
   requested: number; done: number; pct: number | null; fines: number; units_per_hour: number | null;
   confirmed_shifts: number; active_shifts: number;
+  /** 09.12: дни недоработок при полном объёме команды */
+  underwork_days: number;
+}
+
+/** 09.12: день недоработки — команде выдали ≥ запрошенного, человек сделал меньше своего запроса */
+export interface AnalyticsUnderworkDay {
+  shift_date: string; plan: number; fact: number; shortfall: number; team_plan: number; issued: number;
 }
 
 export interface AnalyticsWeekday {
@@ -1368,6 +1375,7 @@ export interface AnalyticsCard {
     skipped: { no_start: number; no_report: number; before_start: number; non_positive: number; manual: number };
     items: AnalyticsProdItem[];
   };
+  underwork: { days: number; shortfall: number; items: AnalyticsUnderworkDay[] };
 }
 
 export interface PenaltyRow {
