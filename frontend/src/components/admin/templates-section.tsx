@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type HeaderTitleState, type MessageText, type ReasonKind } from "@/lib/api";
 import { rememberHeader } from "@/lib/header";
+import { compressImage } from "@/lib/image";
 import { useAction, useLoad } from "@/lib/hooks";
 import { setReasons } from "@/lib/reasons";
 import { cn } from "@/lib/utils";
@@ -249,7 +250,13 @@ export function HeaderTitleCard() {
       </div>
       <div className="rounded-2xl bg-muted/50 px-5 py-3" aria-label="Предпросмотр шапки">
         <p className="mb-1 text-[11px] font-medium text-muted-foreground">Предпросмотр</p>
-        <Wordmark className="block text-xl leading-tight" text={shownInPreview} />
+        {data.image_url ? (
+          <span className="block aspect-video w-full overflow-hidden rounded-lg">
+            <img src={data.image_url} alt={shownInPreview ?? ""} className="size-full object-cover" />
+          </span>
+        ) : (
+          <Wordmark className="block text-xl leading-tight" text={shownInPreview} />
+        )}
         <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
           <span className="size-1.5 shrink-0 rounded-full bg-primary" /> Администратор
         </span>
@@ -273,6 +280,39 @@ export function HeaderTitleCard() {
           </Button>
         )}
       </div>
+      {/* 10.12: картинка вместо надписи — PNG/JPEG/WebP до 5 МБ, ориентир 16:9 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="press flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-muted px-4 text-sm font-semibold">
+          {busy === "himg" && <LoaderCircle className="size-4 animate-spin" />}
+          {data.image_url ? "Заменить картинку" : "Прикрепить картинку"}
+          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={!!busy}
+                 onChange={async (e) => {
+                   const f = e.target.files?.[0];
+                   e.target.value = "";
+                   if (!f) return;
+                   try {
+                     const blob = await compressImage(f, 1280, 0.85);
+                     const res = await run("himg", () => api.admin.uploadHeaderImage(blob), "Картинка сохранена");
+                     if (res) setData({ ...data, image_url: res.image_url });
+                   } catch { /* toast */ }
+                 }} />
+        </label>
+        {data.image_url && (
+          <Button variant="ghost" className="press h-11 rounded-xl" disabled={!!busy}
+                  onClick={async () => {
+                    try {
+                      const res = await run("himgdel", () => api.admin.resetHeaderImage(), "Картинка убрана");
+                      if (res) setData({ ...data, image_url: null });
+                    } catch { /* toast */ }
+                  }}>
+            Убрать картинку
+          </Button>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        PNG, JPEG или WebP до 5 МБ, ориентир 16:9 (ширина до 1280 px). В шапке картинка высотой с надпись,
+        обрезается по центру; когда она есть, текст надписи не печатается.
+      </p>
       <p className="text-xs text-muted-foreground">У остальных изменится при следующем открытии приложения.</p>
     </section>
   );

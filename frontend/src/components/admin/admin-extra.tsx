@@ -586,6 +586,19 @@ export function SettingsSection() {
           </>
         )}
       </section>
+      {/* 10.12: новогоднее настроение — снег поверх экранов у всех; тумблер владельца */}
+      <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <div>
+          <span className="block font-medium">Новогоднее настроение</span>
+          <span className="block text-sm text-muted-foreground">
+            Мягкий снег поверх экранов приложения у всех; после праздников выключите.
+          </span>
+        </div>
+        <label className="flex cursor-pointer items-center gap-3">
+          <span className="min-w-0 flex-1 text-sm">Снег поверх экранов</span>
+          <Switch checked={!!cfg.festive_theme} onCheckedChange={(v) => set({ festive_theme: v })} />
+        </label>
+      </section>
       {/* 19.11: service notices may be grouped into one digest instead of pinging every time */}
       <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
         <div>

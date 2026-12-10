@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, TrendingDown, TrendingUp } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { api, type LadderStatus, type LeaderboardRow } from "@/lib/api";
 import { useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
-import { AchievementIcon, RARITY_META } from "./achievements";
+import { AchievementArt, RARITY_META } from "./achievements";
 import { StatusEmblem } from "./emblem";
 import { LpBalanceView, PROTECTED_LP, StatusChip } from "./shared";
 
@@ -196,13 +198,15 @@ function PodiumCard({ r, alone }: { r: LeaderboardRow; alone: boolean }) {
 }
 
 /** 09.12 (BUG-7): two lines — the name with the status, under it the balance; «защищено» and «бонус» are whole
- * pieces: short of room the second one steps to the next line, a number never breaks inside. */
-function RatingRow({ r, canJump, onJump, pinned }: { r: LeaderboardRow; canJump: boolean; onJump: () => void; pinned?: boolean }) {
+ * pieces: short of room the second one steps to the next line, a number never breaks inside.
+ * 10.12: the row opens the person's achievements sheet; the Telegram profile moved inside it. */
+function RatingRow({ r, onOpen, pinned }: { r: LeaderboardRow; onOpen: () => void; pinned?: boolean }) {
   const soft = pinned ? "text-primary-foreground/70" : "text-muted-foreground";
+  const canOpen = !!r.user_id;
   return (
-    <button type="button" disabled={!canJump} onClick={onJump}
+    <button type="button" disabled={!canOpen} onClick={onOpen}
             className={cn("row-in flex w-full items-center gap-3 rounded-2xl p-3 text-left shadow-lift",
-                          pinned ? "bg-primary text-primary-foreground" : "bg-card", canJump && "press hover:bg-muted/60")}>
+                          pinned ? "bg-primary text-primary-foreground" : "bg-card", canOpen && "press hover:bg-muted/60")}>
       <span className={cn("w-6 shrink-0 text-center text-sm font-bold tabular", soft)}>{r.place}</span>
       <StatusEmblem status={r.status} size={44} animated={false} />
       <span className="min-w-0 flex-1">
@@ -225,7 +229,7 @@ function RatingRow({ r, canJump, onJump, pinned }: { r: LeaderboardRow; canJump:
             {r.achievements.slice(0, 5).map((a) => (
               <span key={a.id} title={`${a.title} · ${RARITY_META[a.rarity as keyof typeof RARITY_META]?.label ?? a.rarity}`}
                     style={{ color: RARITY_META[a.rarity as keyof typeof RARITY_META]?.fg }}>
-                <AchievementIcon icon={a.icon} className="size-3.5" />
+                <AchievementArt icon={a.icon} url={a.icon_url} className="size-3.5" />
               </span>
             ))}
           </span>
@@ -233,15 +237,65 @@ function RatingRow({ r, canJump, onJump, pinned }: { r: LeaderboardRow; canJump:
       </span>
       <span className="flex shrink-0 flex-col items-end gap-1">
         <Delta d={r.week_delta} />
-        {canJump && <ChevronRight className={cn("size-4", soft)} />}
+        {canOpen && <ChevronRight className={cn("size-4", soft)} />}
       </span>
     </button>
+  );
+}
+
+/** 10.12: все подтверждённые достижения человека — из строки рейтинга, крупно и с картинками владельца. */
+function PersonAchievements({ row, canJump, onJump, onClose }: {
+  row: LeaderboardRow; canJump: boolean; onJump: () => void; onClose: () => void;
+}) {
+  const { data } = useLoad(() => api.ladderUserAchievements(row.user_id!), [row.user_id]);
+  return (
+    <Drawer open onOpenChange={(o) => !o && onClose()} repositionInputs={false}>
+      <DrawerContent className="mx-auto max-h-[92dvh] max-w-2xl rounded-t-[24px] border-0 bg-card">
+        <DrawerTitle className="sr-only">Достижения человека</DrawerTitle>
+        <DrawerDescription className="sr-only">Подтверждённые достижения и дата получения</DrawerDescription>
+        <div className="pb-safe space-y-3 overflow-y-auto px-5 pt-2">
+          <div className="flex items-center gap-3">
+            <StatusEmblem status={row.status} size={44} animated={false} />
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate font-display text-xl font-semibold">{row.name}</h2>
+              <p className="text-xs text-muted-foreground">{row.lp.total} LP · место {row.place}</p>
+            </div>
+          </div>
+          {!data ? <p className="text-sm text-muted-foreground">Загрузка…</p> : data.items.length === 0 ? (
+            <p className="rounded-2xl bg-muted/60 p-4 text-sm text-muted-foreground">Пока без достижений.</p>
+          ) : (
+            <ul className="space-y-2">
+              {data.items.map((a) => (
+                <li key={a.id} className="flex items-center gap-3 rounded-2xl bg-muted/50 p-3">
+                  <span className="grid size-12 shrink-0 place-items-center overflow-hidden rounded-full"
+                        style={{ background: RARITY_META[a.rarity as keyof typeof RARITY_META]?.bg, color: RARITY_META[a.rarity as keyof typeof RARITY_META]?.fg }}>
+                    <AchievementArt icon={a.icon} url={a.icon_url} className={a.icon_url ? "size-full" : "size-6"} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">{a.title}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {RARITY_META[a.rarity as keyof typeof RARITY_META]?.label ?? a.rarity} · {a.earned_at.slice(0, 10)}
+                    </span>
+                    {a.description && <span className="block text-xs text-muted-foreground">{a.description}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {canJump && row.username && (
+            <Button variant="secondary" className="press h-11 w-full rounded-xl font-semibold" onClick={onJump}>Открыть профиль в Telegram</Button>
+          )}
+          <Button variant="ghost" className="h-11 w-full rounded-xl" onClick={onClose}>Закрыть</Button>
+        </div>
+      </DrawerContent>
+    </Drawer>
   );
 }
 
 export function LeaderboardView({ onBack }: { onBack?: () => void }) {
   const { data } = useLoad(() => api.ladderLeaderboard(), []);
   const [all, setAll] = useState(false);
+  const [viewing, setViewing] = useState<LeaderboardRow | null>(null);
   const rows = data?.items ?? [];
   const podium = [rows.find((r) => r.place === 2), rows.find((r) => r.place === 1), rows.find((r) => r.place === 3)]
     .filter((r): r is LeaderboardRow => !!r);
@@ -267,11 +321,11 @@ export function LeaderboardView({ onBack }: { onBack?: () => void }) {
         </>
       )}
       <div className="space-y-2">
-        {list.map((r) => <RatingRow key={r.place} r={r} canJump={canJump} onJump={() => jump(r)} />)}
+        {list.map((r) => <RatingRow key={r.place} r={r} onOpen={() => { tapHaptic(); setViewing(r); }} />)}
         {pinned && (
           <>
             <p className="pt-1 text-xs font-semibold text-muted-foreground">Моё место</p>
-            <RatingRow r={pinned} canJump={canJump} onJump={() => jump(pinned)} pinned />
+            <RatingRow r={pinned} onOpen={() => { tapHaptic(); setViewing(pinned); }} pinned />
           </>
         )}
         {hidden > 0 && (
@@ -282,7 +336,10 @@ export function LeaderboardView({ onBack }: { onBack?: () => void }) {
         )}
         {data && rows.length === 0 && <p className="rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift">Рейтинг пуст.</p>}
       </div>
-      {canJump && rows.length > 0 && <p className="text-xs text-muted-foreground">Нажмите на строку, чтобы открыть профиль.</p>}
+      {rows.length > 0 && <p className="text-xs text-muted-foreground">Нажмите на строку — откроются достижения человека.</p>}
+      {viewing && (
+        <PersonAchievements row={viewing} canJump={canJump} onJump={() => jump(viewing)} onClose={() => setViewing(null)} />
+      )}
     </div>
   );
 }

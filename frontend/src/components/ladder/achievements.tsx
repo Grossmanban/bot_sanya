@@ -19,6 +19,12 @@ export function AchievementIcon({ icon, className }: { icon?: string; className?
   return <I className={className} strokeWidth={1.9} />;
 }
 
+/** 10.12: своя картинка достижения (квадратная PNG владельца) вместо значка; значок — запасной вариант. */
+export function AchievementArt({ icon, url, className }: { icon?: string; url?: string | null; className?: string }) {
+  if (url) return <img src={url} alt="" draggable={false} className={`rounded-full object-cover ${className ?? ""}`} />;
+  return <AchievementIcon icon={icon} className={className} />;
+}
+
 function Card({ a }: { a: Achievement }) {
   const m = RARITY_META[a.rarity];
   if (a.secret && !a.confirmed) {
@@ -35,8 +41,8 @@ function Card({ a }: { a: Achievement }) {
   return (
     <div className="row-in flex flex-col gap-2 rounded-2xl bg-card p-4 shadow-lift" style={{ boxShadow: `inset 0 0 0 1px ${m.ring}44` }}>
       <div className="flex items-center gap-2">
-        <span className="grid size-11 shrink-0 place-items-center rounded-full" style={{ background: m.bg, color: m.fg }}>
-          <AchievementIcon icon={a.icon} className="size-6" />
+        <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-full" style={{ background: m.bg, color: m.fg }}>
+          <AchievementArt icon={a.icon} url={a.icon_url} className={a.icon_url ? "size-full" : "size-6"} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold">{a.title}</span>

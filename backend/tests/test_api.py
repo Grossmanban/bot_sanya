@@ -179,6 +179,10 @@ def test_points_settings_and_fact_endpoints(client, conn):
     r = client.patch("/api/admin/settings", json={"eve_reminder_time": "19:30", "backup_enabled": False}, headers=owner)
     assert r.json()["settings"]["eve_reminder_time"] == "19:30" and r.json()["settings"]["backup_enabled"] is False
     assert client.patch("/api/admin/settings", json={"eve_reminder_time": "99:00"}, headers=owner).status_code == 422
+    # 10.12: новогоднее настроение — тумблер в настройках и поле в /api/me
+    r = client.patch("/api/admin/settings", json={"festive_theme": True}, headers=owner)
+    assert r.status_code == 200 and r.json()["settings"]["festive_theme"] is True
+    assert client.get("/api/me", headers=owner).json()["festive_theme"] is True
 
     # without a running bot, sending files and broadcasts reports it clearly
     assert client.post("/api/admin/broadcasts", json={"audiences": ["working"], "html": "<b>hi</b>"}, headers=owner).status_code == 503
@@ -295,6 +299,16 @@ def test_day_actual_endpoints(client, conn):
     assert r.status_code == 200 and r.json()["met"] is True
     items = client.get("/api/admin/day-actuals", headers=owner).json()["items"]
     assert items[0]["actual"] == 25 and items[0]["log"][0]["new_value"] == 25
+    # 10.12: история за всё время — старый день виден и правится через ?days, по умолчанию две недели
+    old = (today_local() - timedelta(days=40)).isoformat()
+    conn.execute("INSERT INTO shifts (user_id, shift_date, start_time, end_time, volume, location, status, created_at, "
+                 "updated_at) VALUES (?, ?, '10:00', '12:00', 20, 'x', 'active', 't', 't')", (u["id"], old))
+    assert client.post(f"/api/admin/day-actuals/{old}", json={"actual": 30, "idempotency_key": key()},
+                       headers=owner).status_code == 200
+    assert old not in {d["date"] for d in client.get("/api/admin/day-actuals", headers=owner).json()["items"]}
+    wide = client.get("/api/admin/day-actuals?days=60", headers=owner).json()["items"]
+    assert old in {d["date"] for d in wide}
+    assert [d for d in wide if d["date"] == old][0]["actual"] == 30
 
 
 def test_finance_endpoints(client, conn):
@@ -481,3 +495,21 @@ def test_spa_static_cache_headers(conn, tmp_path, monkeypatch):
     assert c.get("/_next/static/a.js").headers["cache-control"] == "public, max-age=31536000, immutable"
     assert c.get("/other.png").headers["cache-control"] == "no-cache"
     assert c.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_header_image(client, conn):
+    """10.12: картинка шапки вместо надписи — загрузка, формат, размер, отдача и удаление."""
+    owner = headers(999, "Саня", "Владелец", "boss")
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 100
+    r = client.post("/api/admin/header-image", content=png, headers=owner)
+    assert r.status_code == 200 and r.json()["image_url"]
+    me = client.get("/api/me", headers=owner).json()
+    assert me["header_image_url"]
+    assert client.get(me["header_image_url"]).status_code == 200
+    assert client.get("/api/admin/header-title", headers=owner).json()["image_url"]
+    assert client.post("/api/admin/header-image", content=b"not an image", headers=owner).status_code == 415
+    assert client.post("/api/admin/header-image", content=b"\x89PNG\r\n\x1a\n" + b"x" * (5 * 1024 * 1024 + 1),
+                       headers=owner).status_code == 413
+    r = client.delete("/api/admin/header-image", headers=owner)
+    assert r.status_code == 200 and r.json()["image_url"] is None
+    assert client.get("/api/me", headers=owner).json()["header_image_url"] is None

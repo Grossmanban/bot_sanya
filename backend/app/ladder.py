@@ -81,8 +81,19 @@ def week_stats(conn: sqlite3.Connection, user_id: int, ws: date) -> dict:
              done = excluded.done, rejected = excluded.rejected, plan = excluded.plan,
              pct = excluded.pct, fulfillment = excluded.fulfillment, computed_at = excluded.computed_at""",
         (user_id, first, done, rejected, plan, pct, fulfillment, now_iso()))
-    return dict(conn.execute("SELECT * FROM ladder_weeks WHERE user_id = ? AND week_start = ?",
-                             (user_id, first)).fetchone())
+    return _effective(dict(conn.execute("SELECT * FROM ladder_weeks WHERE user_id = ? AND week_start = ?",
+                                        (user_id, first)).fetchone()))
+
+
+def _effective(row: dict) -> dict:
+    """10.12: неделя, заполненная по скриншоту качества: объём = опубликовано, качество = отклонения
+    со скриншота (100 − качество). Отчёты и график при этом не меняются."""
+    if row.get("src_published") is not None:
+        row["done"] = row["src_published"]
+        row["fulfillment"] = round(row["done"] / row["plan"] * 100, 2) if row["plan"] else None
+    if row.get("src_quality") is not None:
+        row["pct"] = row["src_quality"]
+    return row
 
 
 def touch_shift_week(conn: sqlite3.Connection, shift: dict) -> None:
@@ -108,7 +119,7 @@ def _qualifies(row: dict, status: str) -> bool:
 
 def evaluated_weeks(conn: sqlite3.Connection, user_id: int, n: int = 8) -> list[dict]:
     """Recent non-neutral weeks, newest first (neutral weeks are skipped, they don't reset a streak — [ТП])."""
-    return [dict(r) for r in conn.execute(
+    return [_effective(dict(r)) for r in conn.execute(
         "SELECT * FROM ladder_weeks WHERE user_id = ? AND neutral_kind IS NULL ORDER BY week_start DESC LIMIT ?",
         (user_id, n))]
 
@@ -174,10 +185,10 @@ def weekly_job(conn: sqlite3.Connection, today: date | None = None) -> list[dict
             if user["account_state"] == "blocked":
                 continue
             week_stats(conn, user["id"], prev)
-            row = conn.execute("SELECT * FROM ladder_weeks WHERE user_id = ? AND week_start = ?",
-                               (user["id"], prev.isoformat())).fetchone()
+            row = _effective(dict(conn.execute("SELECT * FROM ladder_weeks WHERE user_id = ? AND week_start = ?",
+                                               (user["id"], prev.isoformat())).fetchone()))
             conn.execute("UPDATE ladder_weeks SET flags = ? WHERE user_id = ? AND week_start = ?",
-                         (",".join(_flags(user, dict(row))), user["id"], prev.isoformat()))
+                         (",".join(_flags(user, row)), user["id"], prev.isoformat()))
             for rec in recommendations_for(conn, user):
                 if _pending_rec(conn, user["id"], rec["kind"], rec["target"]):
                     continue
@@ -531,3 +542,37 @@ def list_recommendations(conn: sqlite3.Connection, status: str | None = None) ->
         params.append(status)
     sql += " ORDER BY id DESC LIMIT 500"
     return [public_rec(dict(r), conn) for r in conn.execute(sql, params)]
+
+
+def set_week_source(conn: sqlite3.Connection, actor: dict, ws: date, entries: list[dict],
+                    key: str) -> tuple[list[dict], bool]:
+    """10.12: «Заполнить по скриншоту» — объём недели LADDER = опубликовано, качество = 100 − качество
+    со скриншота (решение владельца: только недели LADDER, отчёты/график/налог не трогаются).
+    entries: [{user_id, published, quality_dev}]; повторный вызов перезаписывает источник недели."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return [], False
+        if not perms.can(actor, "ladder"):
+            raise ServiceError("Недели LADDER заполняет руководитель", 403, "forbidden")
+        if not entries or len(entries) > 100:
+            raise ServiceError("Нет строк для записи", 422, "bad_rows")
+        out = []
+        for e in entries:
+            user = svc.get_user(conn, e["user_id"])
+            if user is None or user["status"] != "approved":
+                raise ServiceError("Сотрудник не найден", 404, "not_found")
+            published = int(e["published"])
+            dev = e.get("quality_dev")
+            if published < 0 or (dev is not None and not 0 <= float(dev) <= 100):
+                raise ServiceError("Объём и качество вне диапазона", 422, "bad_values")
+            week_stats(conn, user["id"], ws)
+            conn.execute("UPDATE ladder_weeks SET src_published = ?, src_quality = ?, src_at = ?, src_by = ? "
+                         "WHERE user_id = ? AND week_start = ?",
+                         (published, None if dev is None else round(float(dev), 2), now_iso(),
+                          actor["telegram_id"], user["id"], ws.isoformat()))
+            out.append(week_stats(conn, user["id"], ws))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="LADDER_WEEK_SOURCE_SET",
+                  key=key, new={"week": ws.isoformat(),
+                                "rows": [{"user_id": e["user_id"], "published": int(e["published"])} for e in entries]})
+    return out, True

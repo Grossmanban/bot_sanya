@@ -16,7 +16,7 @@
 
 | Метод и путь | Что |
 |---|---|
-| `GET /api/me` | всё о текущем: user, role_title, capabilities, products, manageable_products, training, manuals, internship, pricing, global_link, header, events; 24.11: `pricing.point_locked` — настройка «Запретить самостоятельно выбирать точку» действует на этого человека |
+| `GET /api/me` | всё о текущем: user, role_title, capabilities, products, manageable_products, training, manuals, internship, pricing, global_link, header, events, `festive_theme`, `header_image_url` (10.12); 24.11: `pricing.point_locked` — настройка «Запретить самостоятельно выбирать точку» действует на этого человека |
 | `POST /api/register` | анкета кандидата |
 | `GET /api/me/referrals` · `/qr` | реферальная ссылка (TTL, секунды), QR SVG, список приглашённых; 19.11: у каждого `hidden` и `bonuses [{stage, amount, paid, status}]` — бонус «ждёт выплаты» (`active`) / «выплачен» (`offset`), статус меняет только выплата |
 | `POST /api/me/referrals/{app}/hide` | 19.11: `{on}` — пригласивший скрывает своего реферала из списка (чужой — 403 `forbidden`) |
@@ -82,7 +82,7 @@
 аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` · `GET /api/admin/analytics/team` · `GET /api/admin/analytics/bounds` · `POST /api/admin/analytics/export` · `GET /api/admin/analytics/trends` ·
 `POST /api/admin/shifts/{id}/review|review-fine|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
 `POST /api/admin/violations/{id}/fine|waive` · `GET /api/media/violation/{id}/{index}` ·
-факт дня `GET /api/admin/day-actuals`, `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
+факт дня `GET /api/admin/day-actuals?days=N` (1–400, по умолчанию 14 — история за всё время, 10.12), `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
 **«Оштрафовать» при проверке (09.12)**: `POST /api/admin/shifts/{id}/review-fine` (право `review`; тело `{units, comment?,
 idempotency_key}`) — штраф в единицах, отчёт НЕ закрывается (`report_state` остаётся `pending_review`, «Принять» доступно
 после). Ответ `{tx, changed}`; `source=review_fine` (один живой на смену, повтор заменяет), принятие/ручной результат его
@@ -177,7 +177,10 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `POST /api/admin/broadcasts/test`, шаблоны `/api/admin/broadcast-templates` (24.11: `?kind=broadcast|assign`
 и `kind` в теле POST — тексты рассылок или тексты «Отправить график»; право по виду — `broadcast_network` / `assign_points`).
 Настройки: `GET/PATCH /api/admin/settings` · `GET/POST/PATCH /api/admin/reasons(/{id})` · `GET/PUT /api/admin/texts/{key}` ·
-`GET/PUT/DELETE /api/admin/header-title` · `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
+`GET/PUT/DELETE /api/admin/header-title` (10.12: в ответе `image_url` — картинка шапки или null) ·
+`POST /api/admin/header-image` (raw-тело картинки, PNG/JPEG/WebP до 5 МБ; 413 `too_large`, 415 `bad_image`) ·
+`DELETE /api/admin/header-image` · `GET /api/media/header/{oid}?exp&sig` (кэш 1 ч) ·
+`GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
 Счётчики: `GET /api/admin/pending` (18.11: ключ `no_network` — сотрудники без сети, для владельца/админов). Экспорт: `POST /api/admin/export`.
 
 > [!note] Новые эндпоинты — дописать в эту таблицу (регламент [[00 - Регламент документации]]).
@@ -194,6 +197,9 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `POST /api/admin/ladder/recommendations/{id}/decide` `{approve, target_status?, reason?, idempotency_key}`
 (повышение — на предложенный статус, 409 `lp_insufficient`; понижение — целевой ниже текущего) ·
 `POST /api/admin/ladder/{uid}/exception` `{week_start, kind: excused|no_tasks, reason, key}` (409 `quota_exceeded`) ·
+`POST /api/admin/ladder/ocr-photo` `{photos: [{data: base64, mime}], network_id?}` (10.12: 1–3 скриншота качества →
+строки с сопоставлением, ничего не пишется; 409 `ocr_not_configured`) · `POST /api/admin/ladder/week-source`
+`{week_start, rows: [{user_id, published, quality_dev?}], key}` (10.12: объём недели = опубликовано, качество = отклонения) ·
 `POST /api/admin/ladder/{uid}/status` `{status, reason?, key}` и `POST /api/admin/ladder/{uid}/lp` `{total, reason?, key}`
 (**owner**, ручной режим; 422 `protected_floor`) · `POST /api/admin/ladder/{uid}/lp-op`
 `{kind: award|deduct, template_id?, category?, amount, reason, comment?, recommended?, key}` (право `lp`/грант `lp_manage`;
@@ -205,7 +211,11 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `GET/POST/PATCH/DELETE /api/admin/achievements(/{id})` (**owner**, каталог; смена условия → версия) ·
 `GET /api/admin/achievement-claims?status=` · `POST /api/admin/achievement-claims` `{achievement_id, user_id, reason, key}`
 (ручная заявка, только manual-достижения) · `POST /api/admin/achievement-claims/{id}/decide` `{approve, reason?, key}`
-(409 `condition_not_met`; награда LP — ручная операция). Счётчик `pending`: `achievement_claims`.
+(409 `condition_not_met`; награда LP — ручная операция) · `POST /api/admin/achievement-claims/{id}/revoke` `{key}`
+(10.12: отзыв выданного, 409 `not_confirmed`; награда LP списывается из бонусных) ·
+`GET /api/ladder/user/{id}/achievements` (10.12: подтверждённые достижения человека для шторки из рейтинга;
+защита лидерборда закрывает чужие для не-стаффа, 403 `protected`) · `GET /api/media/achievement/{id}?exp&sig`
+(своя картинка достижения, кэш 5 мин). Счётчик `pending`: `achievement_claims`.
 `GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`. Счётчики `pending`: `ladder_promotions`,
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.
 

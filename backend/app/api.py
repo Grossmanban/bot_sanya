@@ -1,3 +1,5 @@
+import base64
+import binascii
 import json
 import logging
 import sqlite3
@@ -122,11 +124,34 @@ class LadderHideBody(BaseModel):
     idempotency_key: str
 
 
+class CareerPhoto(BaseModel):
+    data: str
+    mime: str = "image/jpeg"
+
+
+class CareerOcrBody(BaseModel):
+    photos: list[CareerPhoto]
+    network_id: int | None = None
+
+
+class WeekSourceRow(BaseModel):
+    user_id: int
+    published: int
+    quality_dev: float | None = None
+
+
+class WeekSourceBody(BaseModel):
+    week_start: str
+    rows: list[WeekSourceRow]
+    idempotency_key: str
+
+
 class AchievementBody(BaseModel):
     title: str | None = None
     description: str | None = None
     rarity: str | None = None
     icon: str | None = None
+    icon_image: str | None = None
     secret: bool | None = None
     condition_type: str | None = None
     condition_params: dict | None = None
@@ -1089,6 +1114,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             "ladder_enabled": ladder.enabled(conn),
             # 09.12: the «New Year mood» switch of the owner — the app draws snow while it is on
             "festive_theme": app_settings.get_all(conn)["festive_theme"],
+            # 10.12: картинка шапки вместо надписи над ролью (настройка владельца)
+            "header_image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None,
             # ТЗ «Яндекс Плюс» §11: the products this person may tie goals and events to (the server checks it again)
             "manageable_products": products.manageable(conn, user),
             # ТЗ 28.10 §3, §8: «Обучение» — the trainer of a candidate or a grant by an admin
@@ -1728,6 +1755,18 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def ladder_my_achievements(user: dict = Depends(current_user)):
         return achievements.my_achievements(conn, user)
 
+    @api.get("/ladder/user/{user_id}/achievements")
+    async def ladder_user_achievements(user_id: int, user: dict = Depends(current_user)):
+        """10.12: достижения человека из строки рейтинга. Защита лидерборда закрывает и этот вход:
+        при включённой защите не-стафф видит только свои достижения."""
+        s = app_settings.get_all(conn)
+        if not perms.is_staff(user) and (s["ladder_hide_names"] or s["ladder_block_profiles"]) and user_id != user["id"]:
+            raise svc.ServiceError("Профили закрыты настройками защиты", 403, "protected")
+        target = svc.get_user(conn, user_id)
+        if target is None or target["status"] != "approved" or target["account_state"] == "blocked" or target["hidden_at"]:
+            raise svc.ServiceError("Сотрудник не найден", 404, "not_found")
+        return {"name": svc.short_name(target), "items": achievements.user_achievements(conn, user_id)}
+
     @api.get("/admin/ladder")
     async def admin_ladder(admin: dict = Depends(staff("ladder"))):
         return {"items": [{**it, "user": public_user(it["user"])} for it in ladder.overview(conn, admin)]}
@@ -1815,6 +1854,32 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         _, changed = ladder.hide_history(conn, admin, uid, hid, body.on, body.idempotency_key)
         return {"changed": changed}
 
+    @api.post("/admin/ladder/ocr-photo")
+    async def admin_ladder_ocr(body: CareerOcrBody, _: dict = Depends(staff("ladder"))):
+        """10.12: 1–3 скриншота качества (Фамилия И., сделано, опубликовано, % качества) → строки,
+        сопоставленные с командой. Ничего не сохраняется — владелец подтверждает запись в недели.
+        Картинки — base64 в JSON (как фото отчётов), без multipart-зависимости."""
+        photos = []
+        for p in body.photos:
+            try:
+                data = base64.b64decode(p.data, validate=True)
+            except (ValueError, binascii.Error) as exc:
+                raise svc.ServiceError("Картинка повреждена", 422, "bad_image") from exc
+            if not data or len(data) > media.MAX_PHOTO:
+                raise svc.ServiceError("Скриншот пустой или больше 10 МБ", 413, "too_large")
+            ext = media.sniff(data)
+            if ext is None:
+                raise svc.ServiceError("Нужна картинка: JPG, PNG или WebP", 415, "bad_image")
+            photos.append((data, "image/jpeg" if ext == "jpg" else f"image/{ext}"))
+        return await ocr.parse_career_photos(conn, photos, body.network_id)
+
+    @api.post("/admin/ladder/week-source")
+    async def admin_ladder_week_source(body: WeekSourceBody, admin: dict = Depends(staff("ladder"))):
+        """10.12: объём недели LADDER = опубликовано со скриншота, качество = 100 − качество со скриншота."""
+        weeks, changed = ladder.set_week_source(conn, admin, svc.parse_date(body.week_start),
+                                                [r.model_dump() for r in body.rows], body.idempotency_key)
+        return {"weeks": weeks, "changed": changed}
+
     # ---------------------------------------------------------------- 01.12 LADDER achievements (этап 4)
 
     @api.get("/admin/achievements")
@@ -1851,6 +1916,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         claim, info, changed = achievements.decide_claim(conn, admin, claim_id, body.approve, body.reason, body.idempotency_key)
         if changed and body.approve and info:
             notifier.spawn(notifier.achievement_confirmed(svc.get_user(conn, claim["user_id"]), info["achievement"], body.reason))
+        return {"claim": claim, "changed": changed}
+
+    @api.post("/admin/achievement-claims/{claim_id}/revoke")
+    async def admin_achievement_revoke(claim_id: int, body: KeyOnly, admin: dict = Depends(staff("achievement_confirm"))):
+        """10.12: отзыв ошибочной выдачи — достижение и награда LP уходят, условие можно выполнить снова."""
+        claim, changed = achievements.revoke_claim(conn, admin, claim_id, body.idempotency_key)
         return {"claim": claim, "changed": changed}
 
     @api.post("/shifts/{shift_id}/report")
@@ -2499,6 +2570,17 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if result.changed:
             notifier.spawn(notifier.violation_resolved(result.violation, None, admin))
         return {"violation": violation_out(result.violation), "changed": result.changed}
+
+    @api.get("/media/achievement/{ach_id}")
+    async def achievement_photo(ach_id: int, exp: int, sig: str):
+        """10.12: своя картинка достижения — квадратная PNG владельца; кэш как у эмблем LADDER."""
+        if not media.verify(ach_id, exp, sig, kind="achievement"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        row = conn.execute("SELECT icon_image FROM ladder_achievements WHERE id = ?", (ach_id,)).fetchone()
+        found = await notifier.fetch_photo(row["icon_image"]) if row and row["icon_image"] else None
+        if found is None:
+            raise svc.ServiceError("Картинка не найдена", 404, "not_found")
+        return Response(found[0], media_type=found[1], headers={"Cache-Control": "public, max-age=300"})
 
     @api.get("/media/tx/{tx_id}")
     async def tx_photo(tx_id: int, exp: int, sig: str):
@@ -3204,7 +3286,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     # ТЗ 29.10 §7: the label above the role — owners and admins (settings), with a log entry like the button above
     @api.get("/admin/header-title")
     async def admin_header_title(_: dict = Depends(staff("settings"))):
-        return {"header": app_settings.header_title(conn), "fallback": app_settings.HEADER_DEFAULT}
+        return {"header": app_settings.header_title(conn), "fallback": app_settings.HEADER_DEFAULT,
+                "image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None}
 
     @api.put("/admin/header-title")
     async def admin_header_title_save(body: HeaderTitle, admin: dict = Depends(staff("settings"))):
@@ -3213,7 +3296,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         with transaction(conn):
             svc.log_event(conn, user_id=admin["id"], actor_id=admin["telegram_id"], event_type="HEADER_TITLE_SAVED",
                           key=svc.new_key(), old=old, new=new)
-        return {"header": new, "fallback": app_settings.HEADER_DEFAULT}
+        return {"header": new, "fallback": app_settings.HEADER_DEFAULT,
+                "image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None}
 
     @api.delete("/admin/header-title")
     async def admin_header_title_reset(admin: dict = Depends(staff("settings"))):
@@ -3222,7 +3306,33 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         with transaction(conn):
             svc.log_event(conn, user_id=admin["id"], actor_id=admin["telegram_id"], event_type="HEADER_TITLE_RESET",
                           key=svc.new_key(), old=old, new=new)
-        return {"header": new, "fallback": app_settings.HEADER_DEFAULT}
+        return {"header": new, "fallback": app_settings.HEADER_DEFAULT,
+                "image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None}
+
+    @api.post("/admin/header-image")
+    async def admin_header_image_save(request: Request, admin: dict = Depends(staff("settings"))):
+        """10.12: картинка шапки (PNG/JPEG/WebP до 5 МБ, ориентир 16:9) — хранится как фото в Telegram."""
+        data, ext = await read_photo(request, required=True)
+        if len(data) > 5 * 1024 * 1024:
+            raise svc.ServiceError("Картинка больше 5 МБ", 413, "too_large")
+        file_id = await notifier.store_photo(admin["telegram_id"], data, ext, "🖼 Картинка шапки приложения")
+        app_settings.set_raw(conn, "header_image", file_id)
+        return {"image_url": media.photo_url(0, kind="header")}
+
+    @api.delete("/admin/header-image")
+    async def admin_header_image_reset(admin: dict = Depends(staff("settings"))):
+        app_settings.set_raw(conn, "header_image", None)
+        return {"image_url": None}
+
+    @api.get("/media/header/{oid}")
+    async def header_image(oid: int, exp: int, sig: str):
+        if not media.verify(oid, exp, sig, kind="header"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        fid = app_settings.get_raw(conn, "header_image")
+        found = await notifier.fetch_photo(fid) if fid else None
+        if found is None:
+            raise svc.ServiceError("Картинка не найдена", 404, "not_found")
+        return Response(found[0], media_type=found[1], headers={"Cache-Control": "public, max-age=3600"})
 
     @api.get("/admin/global-link")
     async def admin_global_link(_: dict = Depends(staff("settings"))):
@@ -3515,8 +3625,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     # ------------------------------------------------------------ the day's global actual (ТЗ 3.5, owners)
 
     @api.get("/admin/day-actuals")
-    async def admin_day_actuals(_: dict = Depends(staff("global_actual"))):
-        return {"items": day_actual.overview(conn), "missing": [d.isoformat() for d in day_actual.missing_days(conn)],
+    async def admin_day_actuals(days: int = Query(day_actual.LOOKBACK_DAYS, ge=1, le=400),
+                                _: dict = Depends(staff("global_actual"))):
+        return {"items": day_actual.overview(conn, days=days), "missing": [d.isoformat() for d in day_actual.missing_days(conn)],
                 # В56: older than two weeks and still without the global actual — «просрочено», shown apart
                 "overdue": [d.isoformat() for d in pending.overdue_actual_days(conn, today_local())]}
 

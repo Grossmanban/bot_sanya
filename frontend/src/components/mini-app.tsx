@@ -201,7 +201,9 @@ export function MiniApp() {
       <div className="lg:grid lg:min-h-dvh lg:grid-cols-[15.5rem_minmax(0,1fr)]">
         {/* iPad landscape / desktop: side rail */}
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card/50 px-5 pt-8 pb-6 lg:flex">
-          <Wordmark className="block px-3 text-2xl" text={me.header} />
+          {me.header_image_url
+            ? <img src={me.header_image_url} alt={me.header ?? ""} className="mx-3 block h-10 w-[calc(100%-24px)] rounded-lg object-cover" />
+            : <Wordmark className="block px-3 text-2xl" text={me.header} />}
           {me.global_link && <GlobalLink link={me.global_link} className="mx-3 mt-3 max-w-full self-start py-1 text-xs" />}
           <nav className="mt-10 space-y-1">
             {tabs.map(({ id, label, icon: Icon }) => (
@@ -247,7 +249,9 @@ export function MiniApp() {
           {/* phone / iPad portrait: compact top bar under Telegram's controls */}
           <header className="pt-safe flex items-center justify-between gap-3 px-5 pb-3 lg:hidden">
             <div className="min-w-0">
-              <Wordmark className="block text-xl leading-tight" text={me.header} />
+              {me.header_image_url
+              ? <img src={me.header_image_url} alt={me.header ?? ""} className="block h-9 w-full rounded-lg object-cover" />
+              : <Wordmark className="block text-xl leading-tight" text={me.header} />}
               <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
                 <span className={cn("size-1.5 shrink-0 rounded-full", ROLE_DOT[user.role])} />
                 <span className="truncate">{ROLE_TITLES[user.role]}{me.network ? ` · ${me.network}` : ""}</span>

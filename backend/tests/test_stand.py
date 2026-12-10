@@ -149,7 +149,7 @@ def test_stand_opens_as_each_person(conn):
     # посев начисляет LP вручную — рейтинг и лестница стоят на ненулевых числах (призёры 860/610/470, у Артёма есть списание)
     board = client.get("/api/ladder/leaderboard", headers=header("owner")).json()["items"]
     assert [r["lp"]["total"] for r in board[:3]] == [860, 610, 470]
-    artem = [r for r in board if r["mine"] is False and r["lp"]["total"] == 40]
+    artem = [r for r in board if r["mine"] is False and r["lp"]["total"] == 265]
     assert artem and artem[0]["week"]["deducted"] == 10
 
 

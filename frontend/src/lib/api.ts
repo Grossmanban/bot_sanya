@@ -306,6 +306,7 @@ export interface Me {
   ladder_enabled?: boolean;
   /** 09.12: the owner's «New Year mood» switch — the app draws snow while it is on */
   festive_theme?: boolean;
+  header_image_url?: string | null;
   /** ТЗ «Яндекс Плюс» §11: products this person may tie goals and events to (owner, admins — all; others — their own) */
   manageable_products?: Product[];
   /** ТЗ 28.10 §3: «Обучение» — the trainer of a candidate or a grant */
@@ -318,7 +319,7 @@ export interface Me {
   header?: string | null;
 }
 
-export type HeaderTitleState = { header: { text: string; visible: boolean; default: boolean }; fallback: string };
+export type HeaderTitleState = { header: { text: string; visible: boolean; default: boolean }; fallback: string; image_url?: string | null };
 
 export type ApplicationStatus = "new" | "scheduled" | "internship" | "done" | "rejected" | "returned";
 
@@ -1170,6 +1171,8 @@ export interface LpRecommendations {
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
 export interface Achievement {
   id: number; title?: string; description?: string; rarity: Rarity; icon?: string; secret: boolean;
+  /** 10.12: своя картинка владельца (file_id) и подписанный URL для показа */
+  icon_image?: string | null; icon_url?: string | null;
   condition_type?: string; condition_label?: string; condition_params?: Record<string, unknown>;
   reward?: { lp?: number; title?: string; badge?: string; custom?: string };
   progress?: { current: number; target: number; met: boolean }; confirmed?: boolean; confirmed_at?: string | null;
@@ -1181,18 +1184,27 @@ export interface MyAchievements {
 }
 export interface AchievementClaim {
   id: number; achievement_id: number; user_id: number; name: string; title: string; rarity: Rarity; icon: string;
-  status: "pending" | "confirmed" | "rejected"; progress: { current?: number; target?: number; met?: boolean };
+  icon_url?: string | null;
+  status: "pending" | "confirmed" | "rejected" | "revoked"; progress: { current?: number; target?: number; met?: boolean };
   detected_at: string; decided_at: string | null; decision_reason: string | null;
 }
 export interface LeaderboardRow {
   place: number; status: LadderStatus; lp: LpBalance; name: string; inactive: boolean;
   week_delta: number | null; week: { awarded: number; deducted: number; net: number };
-  achievements: { id: number; title: string; rarity: string; icon: string }[];
+  achievements: { id: number; title: string; rarity: string; icon: string; icon_url?: string | null }[];
   user_id?: number; telegram_id?: number; username?: string | null;
   /** 09.12: the viewer's own row — works under the anonymity protections too (no identifiers needed) */
   mine?: boolean;
 }
 export interface Leaderboard { enabled: boolean; protected: boolean; hide_names: boolean; items: LeaderboardRow[] }
+/** 10.12: достижения человека из строки рейтинга */
+export interface CareerOcrRow {
+  text: string; name: string | null; matched: boolean; user_id: number | null; role: string | null;
+  alternatives: { user_id: number; name: string }[]; done: number; published: number; quality: number | null;
+}
+export interface UserAchievement {
+  id: number; title: string; description: string; rarity: string; icon: string; icon_url?: string | null; earned_at: string;
+}
 export interface LadderHistoryItem {
   id: number; old_status: LadderStatus | null; new_status: LadderStatus; kind: "promotion" | "demotion" | "manual" | "initial";
   reason: string | null; changed_at: string; basis?: { weeks?: LadderWeek[]; lp?: number; exceptions?: number } | null;
@@ -1413,6 +1425,8 @@ export interface ScheduleSettings {
   ladder_hide_names: boolean;
   ladder_block_profiles: boolean;
   ladder_group_tags: boolean;
+  /** 10.12: новогоднее настроение — снег поверх экранов у всех */
+  festive_theme: boolean;
   /** 09.12: аналитика — погрешность (часы), вычитаемая из времени сдачи отчёта при расчёте ед/час; 0 — выключена */
   analytics_tolerance_hours: number;
   /** ТЗ №22: finished goals and events move to «Архив» after this many days */
@@ -1929,6 +1943,7 @@ export const api = {
   ladderHistory: (period: "week" | "month" | "all") => request<LpJournal>(`/api/ladder/me/history?period=${period}`),
   ladderStatusHistory: () => request<{ items: LadderHistoryItem[] }>("/api/ladder/me/status-history"),
   ladderLeaderboard: () => request<Leaderboard>("/api/ladder/leaderboard"),
+  ladderUserAchievements: (userId: number) => request<{ name: string; items: UserAchievement[] }>(`/api/ladder/user/${userId}/achievements`),
   ladderMyAchievements: () => request<MyAchievements>("/api/ladder/me/achievements"),
 
   admin: {
@@ -2091,7 +2106,8 @@ export const api = {
       post<{ ok: boolean }>("/api/admin/export", { date_from, date_to, user_id }),
     reports: (kind: QueueKind, day?: string) =>
       request<{ items: QueueItem[]; counts: ReportCounts }>(`/api/admin/reports?kind=${kind}${day ? `&day=${day}` : ""}`),
-    dayActuals: () => request<{ items: DayActual[]; missing: string[]; overdue?: string[] }>("/api/admin/day-actuals"),
+    dayActuals: (days?: number) => request<{ items: DayActual[]; missing: string[]; overdue?: string[] }>(
+      `/api/admin/day-actuals${days ? `?days=${days}` : ""}`),
     setDayActual: (day: string, actual: number, key: string) =>
       post<{ changed: boolean; met: boolean; approved: number; fined: { shift_id: number; amount: number }[] }>(
         `/api/admin/day-actuals/${day}`, { actual, idempotency_key: key }),
@@ -2238,6 +2254,8 @@ export const api = {
     headerTitle: () => request<HeaderTitleState>("/api/admin/header-title"),
     saveHeaderTitle: (body: { text: string; visible: boolean }) => put<HeaderTitleState>("/api/admin/header-title", body),
     resetHeaderTitle: () => request<HeaderTitleState>("/api/admin/header-title", { method: "DELETE" }),
+    uploadHeaderImage: (file: Blob) => upload<{ image_url: string }>("/api/admin/header-image", file),
+    resetHeaderImage: () => request<{ image_url: null }>("/api/admin/header-image", { method: "DELETE" }),
     deleteGlobalLink: () => request<{ link: null }>("/api/admin/global-link", { method: "DELETE" }),
     manuals: () => request<{ items: ManualListItem[] }>("/api/admin/manuals"),
     createManual: (title: string, key: string) =>
@@ -2307,11 +2325,18 @@ export const api = {
     lpTemplateDelete: (id: number, key: string) =>
       request<{ changed: boolean }>(`/api/admin/lp-templates/${id}?idempotency_key=${key}`, { method: "DELETE" }),
     ladderStatusHistory: (uid: number) => request<{ items: LadderHistoryItem[] }>(`/api/admin/ladder/${uid}/status-history`),
+    ladderOcr: (photos: { data: string; mime: string }[], networkId?: number | null) =>
+        post<{ rows: CareerOcrRow[]; dropped: string[] }>("/api/admin/ladder/ocr-photo", { photos, network_id: networkId ?? null }),
+      ladderWeekSource: (weekStart: string, rows: { user_id: number; published: number; quality_dev: number | null }[], key: string) =>
+        post<{ weeks: unknown[]; changed: boolean }>("/api/admin/ladder/week-source", { week_start: weekStart, rows, idempotency_key: key }),
+
     ladderHideHistory: (uid: number, hid: number, on: boolean, key: string) =>
       post<{ changed: boolean }>(`/api/admin/ladder/${uid}/hide-history/${hid}`, { on, idempotency_key: key }),
     achievements: () => request<{ items: Achievement[]; conditions: Record<string, string>; rarities: Rarity[] }>("/api/admin/achievements"),
     achievementCreate: (body: Partial<Achievement>, key: string) =>
       post<{ achievement: Achievement; changed: boolean }>("/api/admin/achievements", { ...body, idempotency_key: key }),
+    achievementRevoke: (id: number, key: string) =>
+      post<{ claim: AchievementClaim }>(`/api/admin/achievement-claims/${id}/revoke`, { idempotency_key: key }),
     achievementUpdate: (id: number, body: Partial<Achievement>, key: string) =>
       patch<{ achievement: Achievement; changed: boolean }>(`/api/admin/achievements/${id}`, { ...body, idempotency_key: key }),
     achievementDelete: (id: number, key: string) =>

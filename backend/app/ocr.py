@@ -43,16 +43,16 @@ def configured() -> bool:
     return bool(settings.ocr_base_url and settings.ocr_model)
 
 
-async def _ask(data: bytes, mime: str) -> str:
+async def _ask(data: bytes, mime: str, prompt: str = PROMPT) -> str:
     """The photo → the model's text reply, through whichever endpoint kind .env points at."""
     if not urlparse(settings.ocr_base_url).scheme.startswith("http"):
         raise ServiceError("OCR_BASE_URL должен быть http(s) адресом", 409, "ocr_bad_url")
     if settings.ocr_kind == "opencode":
-        return await _ask_opencode(data, mime)
-    return await _ask_openai(data, mime)
+        return await _ask_opencode(data, mime, prompt)
+    return await _ask_openai(data, mime, prompt)
 
 
-async def _ask_openai(data: bytes, mime: str) -> str:
+async def _ask_openai(data: bytes, mime: str, prompt: str = PROMPT) -> str:
     """One call to an OpenAI-compatible endpoint; any failure becomes a clear ServiceError."""
     payload = {
         "model": settings.ocr_model,
@@ -60,7 +60,7 @@ async def _ask_openai(data: bytes, mime: str) -> str:
         "messages": [{
             "role": "user",
             "content": [
-                {"type": "text", "text": PROMPT},
+                {"type": "text", "text": prompt},
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}},
             ],
         }],
@@ -112,7 +112,7 @@ def _assistant_text(messages: list) -> str:
     return "\n".join(t for t in texts if t)
 
 
-async def _ask_opencode(data: bytes, mime: str) -> str:
+async def _ask_opencode(data: bytes, mime: str, prompt: str = PROMPT) -> str:
     """A throw-away session: attach the photo, ask, poll for the answer, delete the session."""
     status, made = await _oc_request("POST", "/api/session", {})
     session_id = (made or {}).get("data", {}).get("id") if isinstance(made, dict) else None
@@ -124,7 +124,7 @@ async def _ask_opencode(data: bytes, mime: str) -> str:
             await _oc_request("POST", f"/api/session/{session_id}/model",
                               {"model": {"providerID": provider, "id": model}})
         status, _ = await _oc_request("POST", f"/api/session/{session_id}/prompt", {
-            "text": PROMPT,
+            "text": prompt,
             "files": [{"uri": f"data:{mime};base64,{base64.b64encode(data).decode()}"}],
         })
         if status not in (200, 201, 202):
@@ -244,8 +244,8 @@ def match_rows(conn: sqlite3.Connection, rows: list[dict], network_id: int | Non
         if matched:
             alts = [a for a in alts if a["user_id"] != best[1]["id"]]
         out.append({
+            **row,
             "text": row["name"],
-            "amount": row["amount"],
             "matched": matched,
             "user_id": best[1]["id"] if best and matched else None,
             "name": svc.full_name(best[1]) if best and matched else None,
@@ -261,3 +261,101 @@ async def parse_photo(conn: sqlite3.Connection, data: bytes, mime: str, network_
         raise ServiceError("Распознавание не настроено: задайте OCR_BASE_URL и OCR_MODEL в .env", 409, "ocr_not_configured")
     rows, dropped = parse_report(await _ask(data, mime))
     return {"rows": match_rows(conn, rows, network_id), "dropped": dropped}
+
+
+# ---------------------------------------------------------------- 10.12: скриншоты качества для карьеры (LADDER)
+
+CAREER_PROMPT = (
+    "Это скриншот таблицы качества работы сотрудников за период. Найди строки с людьми. "
+    "Верни ТОЛЬКО JSON-массив без пояснений, вида "
+    '[{"name": "Фамилия И.", "done": 30, "published": 28, "quality": 96.5}] — один элемент на человека: '
+    "name — фамилия и имя или инициал как на скриншоте; done — целое «сделано»; published — целое «опубликовано»; "
+    "quality — процент качества числом (100 = идеально), если колонки качества нет — null. "
+    "Игнорируй шапку таблицы, нумерацию, строки «Итого»/«Всего» и подписи. "
+    "Если строку человека разобрать нельзя — не включай её."
+)
+
+
+def parse_career_report(reply: str) -> tuple[list[dict], list[str]]:
+    """Ответ модели → строки {name, done, published, quality}; качество может отсутствовать (None)."""
+    text = re.sub(r"```(?:json)?", "", reply)
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end <= start:
+        raise ServiceError("Модель не вернула таблицу — попробуйте скриншот получше", 422, "ocr_no_json")
+    try:
+        items = json.loads(text[start:end + 1])
+    except json.JSONDecodeError as exc:
+        raise ServiceError("Ответ модели не разобрать — попробуйте ещё раз", 422, "ocr_bad_json") from exc
+    if not isinstance(items, list) or len(items) > MAX_ROWS:
+        raise ServiceError("Таблица выглядит неправдоподобно", 422, "ocr_bad_json")
+    rows, dropped = [], []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())
+        done, published = _to_rubles(item.get("done")), _to_rubles(item.get("published"))
+        if not name or done is None or published is None or done < 0 or published < 0:
+            continue
+        if DROP_RE.search(name):
+            dropped.append(name)
+            continue
+        q = item.get("quality")
+        quality = None
+        if isinstance(q, (int, float)) and not isinstance(q, bool):
+            quality = float(q)
+        elif isinstance(q, str):
+            digits = re.sub(r"[^\d.,]", "", q).replace(",", ".")
+            try:
+                quality = float(digits)
+            except ValueError:
+                quality = None
+        if quality is not None and not 0 <= quality <= 100:
+            quality = None
+        rows.append({"name": name, "done": done, "published": published, "quality": quality})
+    if not rows:
+        raise ServiceError("На скриншоте не нашлось строк с людьми и объёмами", 422, "ocr_empty")
+    return rows, dropped
+
+
+def merge_career_rows(per_photo: list[list[dict]]) -> list[dict]:
+    """Один человек на нескольких скриншотах — одна строка: объёмы складываются,
+    качество — среднее взвешенное по опубликованному (без опубликованного — простое среднее)."""
+    by_name: dict[str, dict] = {}
+    for rows in per_photo:
+        for r in rows:
+            key = _norm(r["name"])
+            cur = by_name.get(key)
+            if cur is None:
+                by_name[key] = {**r, "_q_sum": (r["quality"] or 0) * (r["published"] or 0),
+                                "_q_w": r["published"] or 0, "_q_n": 1 if r["quality"] is not None else 0,
+                                "_q_plain": r["quality"] or 0}
+                continue
+            cur["done"] += r["done"]
+            cur["published"] += r["published"]
+            if r["quality"] is not None:
+                cur["_q_sum"] += r["quality"] * (r["published"] or 0)
+                cur["_q_w"] += r["published"] or 0
+                cur["_q_n"] += 1
+                cur["_q_plain"] += r["quality"]
+    out = []
+    for cur in by_name.values():
+        q = None
+        if cur["_q_n"]:
+            q = round(cur["_q_sum"] / cur["_q_w"], 2) if cur["_q_w"] else round(cur["_q_plain"] / cur["_q_n"], 2)
+        out.append({"name": cur["name"], "done": cur["done"], "published": cur["published"], "quality": q})
+    return out
+
+
+async def parse_career_photos(conn: sqlite3.Connection, photos: list[tuple[bytes, str]],
+                              network_id: int | None) -> dict:
+    """1–3 скриншота → строки, сопоставленные с командой; ничего не пишется в базу."""
+    if not configured():
+        raise ServiceError("Распознавание не настроено: задайте OCR_BASE_URL и OCR_MODEL в .env", 409, "ocr_not_configured")
+    if not photos or len(photos) > 3:
+        raise ServiceError("Приложите от одного до трёх скриншотов", 422, "bad_photos")
+    per_photo, dropped = [], []
+    for data, mime in photos:
+        rows, drop = parse_career_report(await _ask(data, mime, CAREER_PROMPT))
+        per_photo.append(rows)
+        dropped += drop
+    return {"rows": match_rows(conn, merge_career_rows(per_photo), network_id), "dropped": dropped}

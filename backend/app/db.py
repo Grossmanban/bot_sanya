@@ -2041,3 +2041,40 @@ def _paid_facts_backfill(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_paid_facts_backfill)
+
+
+# 66 (10.12): своя картинка достижения (file_id из /admin/media) — квадратная PNG владельца вместо значка
+MIGRATIONS.append("ALTER TABLE ladder_achievements ADD COLUMN icon_image TEXT")
+
+
+def _claims_revoked(conn: sqlite3.Connection) -> None:
+    """67 (10.12): отзыв выданного достижения — статус 'revoked' (CHECK пересозданием таблицы)."""
+    conn.execute("ALTER TABLE ladder_achievement_claims RENAME TO ladder_achievement_claims_old")
+    conn.execute("""CREATE TABLE ladder_achievement_claims (
+        id INTEGER PRIMARY KEY,
+        achievement_id INTEGER NOT NULL REFERENCES ladder_achievements(id),
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','rejected','revoked')),
+        progress TEXT NOT NULL DEFAULT '{}',
+        detected_at TEXT NOT NULL,
+        decided_by INTEGER,
+        decided_at TEXT,
+        decision_reason TEXT,
+        reward_lp_tx_id INTEGER REFERENCES lp_transactions(id)
+    )""")
+    conn.execute("INSERT INTO ladder_achievement_claims SELECT * FROM ladder_achievement_claims_old")
+    conn.execute("DROP TABLE ladder_achievement_claims_old")
+    conn.execute("CREATE UNIQUE INDEX ux_achievement_confirmed ON ladder_achievement_claims(user_id, achievement_id) "
+                 "WHERE status = 'confirmed'")
+    conn.execute("CREATE UNIQUE INDEX ux_achievement_pending ON ladder_achievement_claims(user_id, achievement_id) "
+                 "WHERE status = 'pending'")
+
+
+MIGRATIONS.append(_claims_revoked)
+
+
+# 68 (10.12): неделя LADDER по скриншоту качества — объём = опубликовано, качество = отклонения со скриншота
+MIGRATIONS.append("""ALTER TABLE ladder_weeks ADD COLUMN src_published INTEGER;
+ALTER TABLE ladder_weeks ADD COLUMN src_quality REAL;
+ALTER TABLE ladder_weeks ADD COLUMN src_at TEXT;
+ALTER TABLE ladder_weeks ADD COLUMN src_by INTEGER""")

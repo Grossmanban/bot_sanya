@@ -12,8 +12,12 @@ import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 
 /** Owners enter the day's global actual output; the team result decides below-plan reports (ТЗ 3.5). */
+const PERIODS: [number, string][] = [[14, "2 недели"], [30, "Месяц"], [90, "3 месяца"], [400, "Всё время"]];
+
 export function DayActualSection({ onChanged }: { onChanged: () => void }) {
-  const { data, reload } = useLoad(() => api.admin.dayActuals(), []);
+  // 10.12: история факта дня за всё время — налог на лень считается по выдаче прошлых дней, их надо видеть и править
+  const [days, setDays] = useState(14);
+  const { data, reload } = useLoad(() => api.admin.dayActuals(days), [days]);
   if (!data) return <Skeleton className="h-80 rounded-3xl" />;
   const missing = data.missing.length;
 
@@ -37,8 +41,17 @@ export function DayActualSection({ onChanged }: { onChanged: () => void }) {
         <Overdue days={data.overdue!} onSaved={async () => { await reload(); onChanged(); }} />
       )}
 
+      <div className="grid grid-cols-4 gap-1 rounded-2xl bg-muted p-1">
+        {PERIODS.map(([n, label]) => (
+          <button key={n} onClick={() => { tapHaptic(); setDays(n); }}
+                  className={cn("press h-9 rounded-xl text-sm font-semibold", days === n ? "bg-card shadow-lift" : "text-muted-foreground")}>
+            {label}
+          </button>
+        ))}
+      </div>
+
       {data.items.length === 0 ? (
-        <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift">За последние две недели смен не было.</p>
+        <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift">За выбранный период смен не было.</p>
       ) : (
         <ul className="space-y-3">
           {data.items.map((d) => (

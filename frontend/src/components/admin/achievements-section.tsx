@@ -2,13 +2,15 @@
 
 import { useState } from "react";
 import { ChevronRight, LoaderCircle, Plus, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Switch } from "@/components/ui/switch";
 import { api, LADDER_STATUSES, type Achievement, type AchievementClaim, type Rarity } from "@/lib/api";
 import { useAction, useLoad } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import { AchievementIcon, RARITY_META } from "../ladder/achievements";
+import { AchievementArt, AchievementIcon, RARITY_META } from "../ladder/achievements";
 
 const ICONS = ["star", "trophy", "crown", "gem", "medal", "award"];
 
@@ -21,6 +23,7 @@ export function AchievementsSection({ isOwner, onChanged }: { isOwner: boolean; 
   const { data, reload } = useLoad(() => api.admin.achievementClaims(), []);
   const { busy, run } = useAction();
   const [rejecting, setRejecting] = useState<AchievementClaim | null>(null);
+  const [revoking, setRevoking] = useState<AchievementClaim | null>(null);
   const [reason, setReason] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [showCatalog, setShowCatalog] = useState(false);
@@ -32,6 +35,15 @@ export function AchievementsSection({ isOwner, onChanged }: { isOwner: boolean; 
     try {
       await run(`ach-${c.id}`, (k) => api.admin.achievementDecide(c.id, approve, why, k), approve ? "Достижение выдано" : "Отклонено");
       setRejecting(null); setReason(""); await reload(); onChanged();
+    } catch { /* toast */ }
+  };
+
+  // 10.12: ошибочную выдачу можно отозвать — достижение уходит из карьеры человека
+  const revoke = async () => {
+    if (!revoking) return;
+    try {
+      await run(`rev-${revoking.id}`, (k) => api.admin.achievementRevoke(revoking.id, k), "Достижение отозвано");
+      setRevoking(null); await reload(); onChanged();
     } catch { /* toast */ }
   };
 
@@ -51,7 +63,7 @@ export function AchievementsSection({ isOwner, onChanged }: { isOwner: boolean; 
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="font-semibold break-words">{c.name}</p>
-              <p className="mt-1 flex items-center gap-1.5 text-sm"><AchievementIcon icon={c.icon} className="size-4" /> {c.title}</p>
+              <p className="mt-1 flex items-center gap-1.5 text-sm"><AchievementArt icon={c.icon} url={c.icon_url} className="size-4" /> {c.title}</p>
             </div>
             <RarityChip r={c.rarity} />
           </div>
@@ -81,6 +93,12 @@ export function AchievementsSection({ isOwner, onChanged }: { isOwner: boolean; 
                     </span>
                   </div>
                   {c.decision_reason && <p className="text-xs text-muted-foreground">{c.decision_reason}</p>}
+                  {c.status === "confirmed" && (
+                    <button className="press mt-1 text-xs font-semibold text-cancel" onClick={() => setRevoking(c)}>
+                      Забрать достижение
+                    </button>
+                  )}
+                  {c.status === "revoked" && <p className="text-xs font-semibold text-cancel">отозвано</p>}
                 </li>
               ))}
             </ul>
@@ -96,6 +114,20 @@ export function AchievementsSection({ isOwner, onChanged }: { isOwner: boolean; 
           {showCatalog && <Catalog />}
         </div>
       )}
+
+      <AlertDialog open={!!revoking} onOpenChange={(o) => !o && setRevoking(null)}>
+        <AlertDialogContent>
+          <AlertDialogTitle>Забрать достижение?</AlertDialogTitle>
+          <AlertDialogDescription>
+            «{revoking?.title}» у {revoking?.name} будет отозвано: исчезнет из карьеры и рейтинга.
+            Выдать снова можно будет обычным путём.
+          </AlertDialogDescription>
+          <AlertDialogCancel>Назад</AlertDialogCancel>
+          <AlertDialogAction className="bg-cancel text-white hover:bg-cancel/90" disabled={!!busy} onClick={revoke}>
+            {busy === `rev-${revoking?.id}` && <LoaderCircle className="animate-spin" />} Забрать
+          </AlertDialogAction>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Drawer open={!!rejecting} onOpenChange={(o) => !o && setRejecting(null)} repositionInputs={false}>
         <DrawerContent className="mx-auto max-h-[92dvh] max-w-2xl rounded-t-[24px] border-0 bg-card">
@@ -153,7 +185,7 @@ function Catalog() {
       <ul className="space-y-2">
         {items.filter((a) => !a.deleted_at).map((a) => (
           <li key={a.id} className="flex items-center gap-2 rounded-xl bg-muted/50 px-3 py-2 text-sm">
-            <AchievementIcon icon={a.icon} className="size-5 shrink-0" />
+            <AchievementArt icon={a.icon} url={a.icon_url} className="size-8 shrink-0" />
             <span className="min-w-0 flex-1">
               <span className="block truncate font-medium">{a.title}{a.secret ? " · секретное" : ""}</span>
               <span className="block text-xs text-muted-foreground">{conditions[a.condition_type ?? ""] ?? a.condition_type} · {RARITY_META[a.rarity].label}</span>
@@ -181,6 +213,10 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
   const [description, setDescription] = useState(ach?.description ?? "");
   const [rarity, setRarity] = useState<Rarity>(ach?.rarity ?? "common");
   const [icon, setIcon] = useState(ach?.icon ?? "star");
+  // 10.12: своя картинка достижения — квадратная PNG владельца; значок остаётся запасным
+  const [iconImage, setIconImage] = useState<string | null>(ach?.icon_image ?? null);
+  const [iconUrl, setIconUrl] = useState<string | null>(ach?.icon_url ?? null);
+  const [uploading, setUploading] = useState(false);
   const [secret, setSecret] = useState(!!ach?.secret);
   const [ctype, setCtype] = useState(ach?.condition_type ?? "lp_earned");
   const [params, setParams] = useState<Record<string, string>>(() => {
@@ -193,7 +229,7 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
     const cp: Record<string, unknown> = {};
     for (const f of fields) cp[f.key] = f.kind === "status" ? (params[f.key] || "BROKE") : Number(params[f.key] || 0);
     const body = { title: title.trim(), description: description.trim(), rarity, icon, secret, condition_type: ctype,
-      condition_params: cp, reward: rewardLp ? { lp: Number(rewardLp) } : {} };
+      condition_params: cp, reward: rewardLp ? { lp: Number(rewardLp) } : {}, icon_image: iconImage ?? "" };
     try {
       if (ach) await run("edit", (k) => api.admin.achievementUpdate(ach.id, body, k), "Сохранено");
       else await run("create", (k) => api.admin.achievementCreate(body, k), "Достижение создано");
@@ -218,9 +254,37 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
               </button>
             ))}
           </div>
+          <div className="flex items-center gap-3">
+            <span className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-muted">
+              {iconUrl ? <img src={iconUrl} alt="" className="size-full object-cover" /> : <AchievementIcon icon={icon} className="size-6" />}
+            </span>
+            <label className="press flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-muted text-sm font-semibold">
+              {uploading && <LoaderCircle className="size-4 animate-spin" />}
+              {iconUrl ? "Заменить картинку" : "Прикрепить картинку"}
+              <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={uploading}
+                     onChange={async (e) => {
+                       const f = e.target.files?.[0];
+                       e.target.value = "";
+                       if (!f) return;
+                       setUploading(true);
+                       try {
+                         const up = await api.admin.uploadMedia(f);
+                         setIconImage(up.file_id);
+                         setIconUrl(URL.createObjectURL(f));
+                       } catch { toast.error("Не удалось загрузить картинку"); }
+                       finally { setUploading(false); }
+                     }} />
+            </label>
+            {iconUrl && (
+              <button className="press text-xs font-semibold text-cancel" onClick={() => { setIconImage(null); setIconUrl(null); }}>Убрать</button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Квадратная PNG 512×512 — картинка видна везде: в «Карьере», рейтинге и заявках. Без картинки — значок ниже.
+          </p>
           <div className="flex flex-wrap gap-1.5">
             {ICONS.map((ic) => (
-              <button key={ic} onClick={() => setIcon(ic)} className={cn("press grid size-10 place-items-center rounded-xl", icon === ic ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+              <button key={ic} onClick={() => setIcon(ic)} className={cn("press grid size-10 place-items-center rounded-xl", icon === ic && !iconUrl ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
                 <AchievementIcon icon={ic} className="size-5" />
               </button>
             ))}

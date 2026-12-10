@@ -2,6 +2,8 @@
 ручное подтверждение, одноразовость, награда LP как ручная операция, секретные, пересчёт при смене условий
 (выданные сохраняются), топ-5 редких в лидерборде, ручная выдача."""
 
+import json
+
 import pytest
 
 from app import achievements, app_settings, ladder
@@ -145,3 +147,92 @@ def test_manual_claim_and_permissions(conn, make_user):
     with pytest.raises(svc.ServiceError) as e:
         achievements.decide_claim(conn, trainer, ocid, True, None, key())
     assert e.value.code == "forbidden"
+
+
+def test_partial_update_keeps_other_fields(conn, make_user):
+    """10.12: тумблер каталога шлёт только enabled, редактор — без enabled. None из pydantic-модели не должен
+    ни ронять проверку типа условия («Неизвестный тип условия» при включении), ни молча выключать достижение."""
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+
+    from .test_api import headers
+    from .test_features import FakeNotifier
+    owner = setup(conn)
+    ach = mkach(conn, owner, ctype="status_reached", params={"status": "GRINDER"})
+    client = TestClient(create_app(conn, FakeNotifier(conn)))
+    h = headers(999, "Саня", "Владелец", "boss")
+    r = client.patch(f"/api/admin/achievements/{ach['id']}", json={"enabled": False, "idempotency_key": key()}, headers=h)
+    assert r.status_code == 200
+    a = r.json()["achievement"]
+    assert not a["enabled"] and a["condition_type"] == "status_reached"
+    r = client.patch(f"/api/admin/achievements/{ach['id']}", json={"enabled": True, "idempotency_key": key()}, headers=h)
+    assert r.status_code == 200 and r.json()["achievement"]["enabled"]
+    r = client.patch(f"/api/admin/achievements/{ach['id']}", json={"title": "Новое имя", "idempotency_key": key()}, headers=h)
+    assert r.status_code == 200
+    a = r.json()["achievement"]
+    assert a["title"] == "Новое имя" and a["enabled"]
+    assert json.loads(a["condition_params"]) == {"status": "GRINDER"}
+
+
+def test_icon_image_public_list_and_revoke(conn, make_user):
+    """10.12: своя картинка достижения (квадрат PNG), публичный список из рейтинга и отзыв ошибочной выдачи
+    со списанием награды LP из бонусных."""
+    from fastapi.testclient import TestClient
+
+    from app import media
+    from app.api import create_app
+
+    from .test_api import headers
+    from .test_features import FakeNotifier
+    owner = setup(conn)
+    u = make_user()
+    trainer = trainer_of(conn, make_user, u)
+    ach = mkach(conn, owner, reward={"lp": 50})
+    fid = media.save_local(b"\x89PNG-fake", "png")
+    a, changed = achievements.update_achievement(conn, owner, ach["id"], {"icon_image": fid}, key())
+    assert changed and a["icon_image"] == fid and a["icon_url"].startswith("/api/media/achievement/")
+    a, _ = achievements.update_achievement(conn, owner, ach["id"], {"enabled": True}, key())
+    assert a["icon_image"] == fid                      # partial-обновление не стирает картинку
+    client = TestClient(create_app(conn, FakeNotifier(conn)))
+    assert client.get(a["icon_url"]).status_code == 200
+    a, _ = achievements.update_achievement(conn, owner, ach["id"], {"icon_image": ""}, key())
+    assert a["icon_image"] is None and a["icon_url"] is None
+    achievements.update_achievement(conn, owner, ach["id"], {"icon_image": fid}, key())
+
+    conn.execute("UPDATE users SET lp_total = 100 WHERE id = ?", (u["id"],))
+    created = achievements.detect(conn)
+    claim, _, _ = achievements.decide_claim(conn, trainer, created[0]["claim"], True, None, key())
+    assert svc.get_user(conn, u["id"])["lp_total"] == 150
+    pub = achievements.user_achievements(conn, u["id"])
+    assert len(pub) == 1 and pub[0]["icon_url"] and pub[0]["earned_at"]
+    revoked, changed = achievements.revoke_claim(conn, owner, claim["id"], key())
+    assert changed and revoked["status"] == "revoked"
+    assert svc.get_user(conn, u["id"])["lp_total"] == 100      # награда списана, защищённые не тронуты
+    assert achievements.user_achievements(conn, u["id"]) == [] and achievements.top5(conn, u["id"]) == []
+    assert len(achievements.detect(conn)) == 1                 # выполненное условие снова предлагается
+    with pytest.raises(svc.ServiceError) as e:
+        achievements.revoke_claim(conn, owner, claim["id"], key())
+    assert e.value.code == "not_confirmed"
+
+
+def test_user_achievements_endpoint_protection(conn, make_user):
+    """10.12: шторка достижений из рейтинга закрыта той же защитой, что и лидерборд."""
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+
+    from .test_api import headers
+    from .test_features import FakeNotifier
+    setup(conn)
+    u = make_user()
+    other = make_user(first="Другой")
+    client = TestClient(create_app(conn, FakeNotifier(conn)))
+    hu = headers(u["telegram_id"], u["first_name"], u["last_name"], u["username"])
+    assert client.get(f"/api/ladder/user/{u['id']}/achievements", headers=hu).status_code == 200
+    assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=hu).status_code == 200
+    app_settings.update(conn, {"ladder_block_profiles": True})
+    assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=hu).status_code == 403
+    assert client.get(f"/api/ladder/user/{u['id']}/achievements", headers=hu).status_code == 200
+    ho = headers(999, "Саня", "Владелец", "boss")
+    assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=ho).status_code == 200

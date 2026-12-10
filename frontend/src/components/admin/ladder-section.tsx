@@ -5,7 +5,7 @@ import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Switch } from "@/components/ui/switch";
-import { api, LADDER_STATUSES, type LadderHistoryItem, type LadderOverviewItem, type LadderRecommendation, type LadderStatus } from "@/lib/api";
+import { api, LADDER_STATUSES, type CareerOcrRow, type LadderHistoryItem, type LadderOverviewItem, type LadderRecommendation, type LadderStatus } from "@/lib/api";
 import { dayMonth } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
@@ -45,6 +45,7 @@ export function LadderSection({ isOwner, onChanged }: { isOwner: boolean; onChan
 
   return (
     <div className="space-y-4">
+      <ScreenshotFill onDone={refresh} />
       <div className="rounded-2xl bg-card p-4 shadow-lift">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -266,5 +267,102 @@ function HistoryDrawer({ it, onClose, refresh }: { it: LadderOverviewItem; onClo
         </div>
       </DrawerContent>
     </Drawer>
+  );
+}
+
+/** 10.12: «Заполнить по скриншоту» — 1–3 скриншота качества (Фамилия И., сделано, опубликовано, % качества)
+ * → строки с сопоставлением; владелец правит и записывает в недели LADDER (объём = опубликовано). */
+function ScreenshotFill({ onDone }: { onDone: () => Promise<unknown> }) {
+  const { busy, run } = useAction();
+  const { data: team } = useLoad(() => api.admin.team(), []);
+  const [week, setWeek] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7);
+    return d.toISOString().slice(0, 10);
+  });
+  const [files, setFiles] = useState<File[]>([]);
+  const [rows, setRows] = useState<CareerOcrRow[] | null>(null);
+  const people = team?.items ?? [];
+  const setRow = (i: number, patch: Partial<CareerOcrRow>) =>
+    setRows((rs) => (rs ?? []).map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const recognize = async () => {
+    try {
+      const photos = await Promise.all(files.map(async (f) => {
+        const buf = new Uint8Array(await f.arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+        return { data: btoa(bin), mime: f.type || "image/jpeg" };
+      }));
+      const res = await run("ocr", () => api.admin.ladderOcr(photos), "Распознано");
+      if (res) setRows(res.rows);
+    } catch { /* toast */ }
+  };
+  const resolved = (rows ?? []).filter((r) => r.user_id != null);
+  const write = async () => {
+    try {
+      await run("write", (k) => api.admin.ladderWeekSource(week, resolved.map((r) => ({
+        user_id: r.user_id!, published: r.published,
+        quality_dev: r.quality == null ? null : Math.round((100 - r.quality) * 100) / 100,
+      })), k), "Недели заполнены");
+      setRows(null); setFiles([]);
+      await onDone();
+    } catch { /* toast */ }
+  };
+  return (
+    <section className="space-y-3 rounded-2xl bg-card p-4 shadow-lift">
+      <div>
+        <h2 className="font-semibold">Заполнить по скриншоту</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Скриншоты качества за неделю: фамилия и инициал, сделано, опубликовано, процент качества.
+          В недели LADDER пойдёт опубликовано и качество (100% = идеально); отчёты и график не меняются.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input type="date" value={week} onChange={(e) => setWeek(e.target.value)}
+               className="h-11 rounded-xl border-0 bg-muted px-3 text-sm outline-none" aria-label="Начало недели (понедельник)" />
+        <label className="press flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-muted px-4 text-sm font-semibold">
+          {files.length ? `Скриншоты: ${files.length}` : "Прикрепить скриншоты (1–3)"}
+          <input type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" disabled={!!busy}
+                 onChange={(e) => { setFiles(Array.from(e.target.files ?? []).slice(0, 3)); e.target.value = ""; }} />
+        </label>
+        <Button className="press h-11 rounded-xl font-semibold" disabled={!!busy || files.length === 0} onClick={recognize}>
+          {busy === "ocr" && <LoaderCircle className="animate-spin" />} Распознать
+        </Button>
+      </div>
+      {rows && (
+        <div className="space-y-2">
+          {rows.map((r, i) => (
+            <div key={i} className={cn("space-y-2 rounded-xl p-3", r.user_id == null ? "bg-wait-soft" : "bg-muted/50")}>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-semibold">{r.text}</span>
+                <span className="text-muted-foreground">сделано {r.done}</span>
+                {r.user_id == null && <span className="text-xs font-semibold text-wait">не сопоставлен — выберите человека</span>}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select value={r.user_id ?? ""} onChange={(e) => setRow(i, { user_id: e.target.value ? +e.target.value : null, matched: !!e.target.value })}
+                        className="h-10 min-w-40 flex-1 rounded-xl border-0 bg-muted px-3 text-sm outline-none">
+                  <option value="">Кто это?</option>
+                  {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+                <label className="flex items-center gap-1 text-xs text-muted-foreground">опубл.
+                  <input inputMode="numeric" value={String(r.published)} onChange={(e) => setRow(i, { published: Number(e.target.value.replace(/[^\d]/g, "")) || 0 })}
+                         className="h-10 w-20 rounded-xl border-0 bg-muted px-2 text-center text-sm text-foreground tabular outline-none" />
+                </label>
+                <label className="flex items-center gap-1 text-xs text-muted-foreground">качество %
+                  <input inputMode="decimal" value={r.quality == null ? "" : String(r.quality)} onChange={(e) => {
+                    const v = e.target.value.replace(/[^\d.,]/g, "").replace(",", ".");
+                    setRow(i, { quality: v === "" ? null : Number(v) });
+                  }}
+                         className="h-10 w-20 rounded-xl border-0 bg-muted px-2 text-center text-sm text-foreground tabular outline-none" />
+                </label>
+              </div>
+            </div>
+          ))}
+          <Button className="press h-11 w-full rounded-xl font-semibold" disabled={!!busy || resolved.length === 0} onClick={write}>
+            {busy === "write" && <LoaderCircle className="animate-spin" />} Записать в недели LADDER ({resolved.length})
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
