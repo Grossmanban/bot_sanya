@@ -82,10 +82,12 @@ def test_protection_combinations_and_server_strip(conn, make_user):
         app_settings.update(conn, {"ladder_hide_names": hide, "ladder_block_profiles": block})
         view = ladder.leaderboard(conn, plain)
         row = next(i for i in view["items"] if i["lp"]["total"] == 500)
+        # хотфикс 10.12: user_id остаётся и при защите (шторка достижений), Telegram-идентификаторы убираются
+        assert row["user_id"] == u["id"]
         if hide or block:
-            assert "user_id" not in row and "telegram_id" not in row and "username" not in row
+            assert "telegram_id" not in row and "username" not in row
         else:
-            assert row["user_id"] == u["id"]
+            assert row["telegram_id"] == u["telegram_id"]
         if hide:
             assert row["name"] == f"Сотрудник №{anon}"
         else:
@@ -101,3 +103,27 @@ def test_anon_numbers_unique(conn, make_user):
     users = [make_user(first=f"Чел{i}") for i in range(5)]
     nos = [svc.get_user(conn, u["id"])["ladder_anon_no"] for u in users]
     assert len(set(nos)) == 5 and all(n is not None for n in nos)
+
+
+def test_achievements_sheet_opens_under_protection(conn, make_user):
+    """Хотфикс 10.12 (заказчик): «запретить переход на профиль» не запрещает смотреть достижения человека
+    в рейтинге — шторка открывается и при защите; при hide_names имя анонимное, как в рейтинге."""
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.notify import Notifier
+    from .test_api import headers
+
+    setup(conn)
+    u = make_user(first="Цель")
+    set_lp(conn, u["id"], 500, "PRIME")
+    plain = make_user(first="Зритель")
+    anon = svc.get_user(conn, u["id"])["ladder_anon_no"]
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    ph = headers(plain["telegram_id"], "Зритель")
+    for hide, block in [(False, True), (True, False), (True, True)]:
+        app_settings.update(conn, {"ladder_hide_names": hide, "ladder_block_profiles": block})
+        r = client.get(f"/api/ladder/user/{u['id']}/achievements", headers=ph)
+        assert r.status_code == 200  # защита закрывает Telegram-переход, а не шторку достижений
+        assert r.json()["name"] == (f"Сотрудник №{anon}" if hide else "Цель П.")
+        row = next(i for i in ladder.leaderboard(conn, plain)["items"] if i["lp"]["total"] == 500)
+        assert row["user_id"] == u["id"] and "username" not in row and "telegram_id" not in row

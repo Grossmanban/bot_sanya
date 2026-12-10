@@ -247,7 +247,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 (409 `condition_not_met`; награда LP — ручная операция) · `POST /api/admin/achievement-claims/{id}/revoke` `{key}`
 (10.12: отзыв выданного, 409 `not_confirmed`; награда LP списывается из бонусных) ·
 `GET /api/ladder/user/{id}/achievements` (10.12: подтверждённые достижения человека для шторки из рейтинга;
-защита лидерборда закрывает чужие для не-стаффа, 403 `protected`) · `GET /api/media/achievement/{id}?exp&sig`
+хотфикс 10.12: открыт и при защите лидерборда — защита закрывает Telegram-переход, а не просмотр достижений;
+при `hide_names` имя анонимное «Сотрудник №N») · `GET /api/media/achievement/{id}?exp&sig`
 (своя картинка достижения, кэш 5 мин). Счётчик `pending`: `achievement_claims`.
 `GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`. Счётчики `pending`: `ladder_promotions`,
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.

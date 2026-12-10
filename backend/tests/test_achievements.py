@@ -254,7 +254,8 @@ def test_notifications_russian_rarity_and_revoke(conn, make_user):
 
 
 def test_user_achievements_endpoint_protection(conn, make_user):
-    """10.12: шторка достижений из рейтинга закрыта той же защитой, что и лидерборд."""
+    """10.12: шторка достижений из рейтинга. Хотфикс 10.12 (заказчик): защита закрывает переход в Telegram-профиль,
+    а не просмотр достижений — эндпоинт открыт и при защите; при hide_names имя анонимное, как в рейтинге."""
     from fastapi.testclient import TestClient
 
     from app.api import create_app
@@ -269,10 +270,14 @@ def test_user_achievements_endpoint_protection(conn, make_user):
     assert client.get(f"/api/ladder/user/{u['id']}/achievements", headers=hu).status_code == 200
     assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=hu).status_code == 200
     app_settings.update(conn, {"ladder_block_profiles": True})
-    assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=hu).status_code == 403
+    assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=hu).status_code == 200
     assert client.get(f"/api/ladder/user/{u['id']}/achievements", headers=hu).status_code == 200
+    app_settings.update(conn, {"ladder_hide_names": True})
+    anon = svc.get_user(conn, other["id"])["ladder_anon_no"]
+    assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=hu).json()["name"] == f"Сотрудник №{anon}"
     ho = headers(999, "Саня", "Владелец", "boss")
     assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=ho).status_code == 200
+    assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=ho).json()["name"] == svc.short_name(svc.get_user(conn, other["id"]))
 
 
 def test_editor_roundtrip_keeps_condition_and_reward(conn, make_user):

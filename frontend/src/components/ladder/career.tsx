@@ -187,7 +187,8 @@ function Delta({ d, quiet, className }: { d: number | null; quiet?: boolean; cla
 /** 09.12: the prize three — big, on their own pedestals (second, first, third).
  * 10.12 (hotfix): the card is a button opening the same achievements sheet as the rows — the leaders' medals were
  * not to be seen anywhere (the customer gave the first place an achievement and could not find it in the rating).
- * Under the protection an employee gets no user_id — then the card is not pressable, like a row. */
+ * Хотфикс 10.12 (вечер): карточка нажимается и при защите — защита закрывает переход в Telegram-профиль
+ * (кнопка внутри шторки), а не просмотр достижений. */
 function PodiumCard({ r, alone, moves = true, onOpen }: { r: LeaderboardRow; alone: boolean; moves?: boolean; onOpen?: () => void }) {
   return (
     <button type="button" disabled={!onOpen} onClick={onOpen}
@@ -212,11 +213,12 @@ function PodiumCard({ r, alone, moves = true, onOpen }: { r: LeaderboardRow; alo
  * 10.12: the row opens the person's achievements sheet; the Telegram profile moved inside it. */
 function RatingRow({ r, onOpen, pinned, moves = true }: { r: LeaderboardRow; onOpen: () => void; pinned?: boolean; moves?: boolean }) {
   const soft = pinned ? "text-primary-foreground/70" : "text-muted-foreground";
-  const canOpen = !!r.user_id;
+  // хотфикс 10.12: строка открывает шторку достижений всегда — user_id есть и при защите;
+  // переход в Telegram-профиль закрыт флагом protected внутри шторки
   return (
-    <button type="button" disabled={!canOpen} onClick={onOpen}
-            className={cn("row-in flex w-full items-center gap-3 rounded-2xl p-3 text-left shadow-lift",
-                          pinned ? "bg-primary text-primary-foreground" : "bg-card", canOpen && "press hover:bg-muted/60")}>
+    <button type="button" onClick={onOpen}
+            className={cn("row-in press flex w-full items-center gap-3 rounded-2xl p-3 text-left shadow-lift hover:bg-muted/60",
+                          pinned ? "bg-primary text-primary-foreground" : "bg-card")}>
       <span className={cn("w-6 shrink-0 text-center text-sm font-bold tabular", soft)}>{r.place}</span>
       <StatusEmblem status={r.status} size={44} animated={false} />
       <span className="min-w-0 flex-1">
@@ -247,7 +249,7 @@ function RatingRow({ r, onOpen, pinned, moves = true }: { r: LeaderboardRow; onO
       </span>
       <span className={cn("flex shrink-0 flex-col items-end gap-1", !moves && "justify-center")}>
         {moves && <Delta d={r.week_delta} />}
-        {canOpen && <ChevronRight className={cn("size-4", soft)} />}
+        <ChevronRight className={cn("size-4", soft)} />
       </span>
     </button>
   );
@@ -352,7 +354,7 @@ export function LeaderboardView({ onBack }: { onBack?: () => void }) {
           <div className="grid grid-cols-3 items-end gap-2">
             {podium.map((r) => (
               <PodiumCard key={r.place} r={r} alone={rows.length === 1} moves={moves}
-                          onOpen={r.user_id ? () => { tapHaptic(); setViewing(r); } : undefined} />
+                          onOpen={() => { tapHaptic(); setViewing(r); }} />
             ))}
           </div>
         </>

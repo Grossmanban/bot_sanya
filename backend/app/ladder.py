@@ -494,9 +494,11 @@ def overview(conn: sqlite3.Connection, actor: dict) -> list[dict]:
 
 def leaderboard(conn: sqlite3.Connection, viewer: dict, network: bool = False) -> dict:
     """The LP ranking (§12–13). Recomputed on every request (no cache) so it is fresh after each LP operation.
-    Two independent protections: block_profiles strips identifiers (no profile jump), hide_names replaces the name
-    with a stable anonymous number. Staff always see real data; a plain employee gets neither id/username/avatar
-    when either protection is on — the server, not just the UI, closes the profile.
+    Two independent protections: block_profiles strips the Telegram identifiers (no profile jump), hide_names
+    replaces the name with a stable anonymous number. Staff always see real data.
+    Хотфикс 10.12 (заказчик): защита закрывает переход в Telegram-профиль, а не шторку достижений —
+    `user_id` остаётся в строке и при защите (по нему шторка тянет достижения), telegram_id/username убираются;
+    переход в профиль закрыт и флагом `protected` на клиенте.
     10.12 (этап 3 дорожной карты): `network` — «моя сеть»: only the viewer's own network, the viewer's own row
     always included; the places are counted inside the network, so there are no weekly moves here (the snapshot
     keeps the general places). The filter is the server's: no network of another person reaches the client."""
@@ -537,8 +539,9 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict, network: bool = False) -
             # 09.12: the viewer's own row — «моё место» in the rating is found by it, anonymity unchanged
             "mine": user["id"] == (viewer or {}).get("id"),
         }
+        item["user_id"] = user["id"]  # нужен шторке достижений и при защите (Telegram-переход закрыт ниже)
         if not protected:
-            item.update({"user_id": user["id"], "telegram_id": user["telegram_id"], "username": user["username"]})
+            item.update({"telegram_id": user["telegram_id"], "username": user["username"]})
         rows.append(item)
     return {"enabled": s["ladder_enabled"], "protected": protected, "hide_names": hide_names, "items": rows,
             "network": {"id": mine_net, "name": net_row["name"]} if scoped else None,

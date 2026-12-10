@@ -1802,15 +1802,16 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/ladder/user/{user_id}/achievements")
     async def ladder_user_achievements(user_id: int, user: dict = Depends(current_user)):
-        """10.12: достижения человека из строки рейтинга. Защита лидерборда закрывает и этот вход:
-        при включённой защите не-стафф видит только свои достижения."""
+        """10.12: достижения человека из строки рейтинга. Хотфикс 10.12 (заказчик): защита закрывает переход
+        в Telegram-профиль, а не просмотр достижений — не-стафф видит чужие достижения и при защите;
+        при hide_names имя анонимное, как в рейтинге (идентичность не раскрывается)."""
         s = app_settings.get_all(conn)
-        if not perms.is_staff(user) and (s["ladder_hide_names"] or s["ladder_block_profiles"]) and user_id != user["id"]:
-            raise svc.ServiceError("Профили закрыты настройками защиты", 403, "protected")
         target = svc.get_user(conn, user_id)
         if target is None or target["status"] != "approved" or target["account_state"] == "blocked" or target["hidden_at"]:
             raise svc.ServiceError("Сотрудник не найден", 404, "not_found")
-        return {"name": svc.short_name(target), "items": achievements.user_achievements(conn, user_id)}
+        hide = not perms.is_staff(user) and s["ladder_hide_names"]
+        name = f"Сотрудник №{target['ladder_anon_no']}" if hide else svc.short_name(target)
+        return {"name": name, "items": achievements.user_achievements(conn, user_id)}
 
     @api.get("/admin/ladder")
     async def admin_ladder(admin: dict = Depends(staff("ladder"))):

@@ -164,7 +164,8 @@ def test_stand_opens_as_each_person(conn):
         assert items["protected"] == (role == "employee")
         mine = [r for r in items["items"] if r["mine"]]
         assert len(mine) == 1
-        assert ("user_id" in mine[0]) == (role != "employee")   # staff see identifiers, a plain employee — not
+        assert "user_id" in mine[0]  # хотфикс 10.12: user_id есть и при защите — по нему открывается шторка достижений
+        assert ("telegram_id" in mine[0]) == (role != "employee")  # Telegram-идентификаторы — только стаффу
         assert (mine[0]["name"].startswith("Сотрудник №")) == (role == "employee")
     # посев начисляет LP вручную — рейтинг и лестница стоят на ненулевых числах (призёры 860/610/470, у Артёма есть списание)
     board = client.get("/api/ladder/leaderboard", headers=header("owner")).json()["items"]
