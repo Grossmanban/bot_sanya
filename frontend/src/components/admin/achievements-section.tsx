@@ -191,9 +191,9 @@ function Catalog() {
               <span className="block text-xs text-muted-foreground">{conditions[a.condition_type ?? ""] ?? a.condition_type} · {RARITY_META[a.rarity].label}</span>
             </span>
             {a.condition_type === "manual" && (
-              <button className="press text-xs font-semibold text-primary" onClick={() => setManualFor(a)}>Выдать</button>
+              <button className="press shrink-0 whitespace-nowrap text-xs font-semibold text-primary" onClick={() => setManualFor(a)}>Выдать</button>
             )}
-            <button className="press text-xs font-semibold text-primary" onClick={() => setEditing(a)}>Изменить</button>
+            <button className="press shrink-0 whitespace-nowrap text-xs font-semibold text-primary" onClick={() => setEditing(a)}>Изменить</button>
             <Switch checked={!!a.enabled} disabled={!!busy} onCheckedChange={(v) => toggle(a, v)} />
             <button className="press text-cancel" disabled={!!busy} onClick={() => archive(a)} aria-label="В архив"><Trash2 className="size-4" /></button>
           </li>
