@@ -588,20 +588,23 @@ def ack_cancellations(conn: sqlite3.Connection, actor: dict, app_id: int, key: s
 
 
 def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str) -> tuple[dict, bool]:
-    """«Выдать доступ к приложению» (18.11): the candidate's account is approved — the Mini App opens (they
-    see the schedule and the training, they are not working yet); training_started_at marks the training held."""
+    """«Выдать доступ к приложению» (18.11): the candidate's account is approved and the Mini App opens.
+    10.12: the internship starts at the same moment — the candidate is a trainee («Работаю») right away."""
     _check_key(key)
     with transaction(conn):
         actor, app = _load(conn, actor, app_id)
         if _seen(conn, key) or app["training_started_at"]:
             return app, False
-        if app["status"] != "scheduled" or not app["trainer_id"]:
+        # «internship» here is a legacy row: the internship was started by hand before the access was granted
+        if app["status"] not in ("scheduled", "internship") or not app["trainer_id"]:
             raise ServiceError("Сначала назначьте тренера", 409, "bad_status")
         _bump(conn, app_id, training_started_at=now_iso())
         conn.execute("""UPDATE users SET status = 'approved', decided_at = ?, decided_by = ? WHERE id = ?
                         AND status != 'approved'""", (now_iso(), actor["telegram_id"], app["user_id"]))
         log_event(conn, user_id=app["user_id"], actor_id=actor["telegram_id"], event_type="TRAINING_STARTED", key=key,
                   new={"app_access": True})
+        if app["status"] == "scheduled":
+            recruiting._internship_begin(conn, actor, app, svc.new_key())
     return get(conn, app_id), True
 
 

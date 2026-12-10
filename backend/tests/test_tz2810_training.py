@@ -122,18 +122,33 @@ def test_trainer_requests_wait_for_an_admin(conn, world):
     assert cards
     d = c.post(f"/api/admin/training-requests/{r['request']['id']}/decide", json={"approve": True, "idempotency_key": key()},
                headers=oh).json()
-    assert d["requests"] == [] and recruiting.get(conn, app["id"])["training_started_at"]
+    a = recruiting.get(conn, app["id"])
+    assert d["requests"] == [] and a["training_started_at"] and a["status"] == "internship"
     assert any(t.startswith("EDIT:") and "Одобрено" in t for _, t, _ in world["bot"].sent)
+    # 10.12: the access opens the internship at once — the candidate is welcomed right away
+    assert any("Добро пожаловать на стажировку" in t for t in world["bot"].to(7001))
     # a refusal and a cancellation need a reason; rejecting a request needs a reason too
     bad = c.post(f"/api/training/{app['id']}/request", json={"kind": "refuse", "reason": " ", "idempotency_key": key()}, headers=vh)
     assert bad.status_code == 422 and bad.json()["code"] == "reason_required"
-    req = c.post(f"/api/training/{app['id']}/request", json={"kind": "internship", "idempotency_key": key()}, headers=vh).json()["request"]
+    req = c.post(f"/api/training/{app['id']}/request", json={"kind": "refuse", "reason": "Не готов",
+                                                             "idempotency_key": key()}, headers=vh).json()["request"]
     no = c.post(f"/api/admin/training-requests/{req['id']}/decide", json={"approve": False, "idempotency_key": key()}, headers=oh)
     assert no.status_code == 422
     c.post(f"/api/admin/training-requests/{req['id']}/decide",
            json={"approve": False, "reason": "Рано", "idempotency_key": key()}, headers=oh)
-    assert recruiting.get(conn, app["id"])["status"] == "scheduled"  # rejected: nothing changed
+    assert recruiting.get(conn, app["id"])["status"] == "internship"  # rejected: nothing changed
     assert "Рано" in world["bot"].to(world["vera"]["telegram_id"])[-1]
+
+
+def test_a_pending_internship_request_still_decides(conn, world):
+    """10.12: the trainer's «Начать стажировку» button is gone, but requests created earlier still decide."""
+    c, oh, vh, app = world["client"], world["oh"], world["vh"], assigned(conn, world)
+    req = c.post(f"/api/training/{app['id']}/request", json={"kind": "internship",
+                                                             "idempotency_key": key()}, headers=vh).json()["request"]
+    c.post(f"/api/admin/training-requests/{req['id']}/decide", json={"approve": True, "idempotency_key": key()}, headers=oh)
+    a = recruiting.get(conn, app["id"])
+    assert a["status"] == "internship" and recruiting.is_trainee(svc.get_user(conn, world["cand"]["id"]))
+    assert any("Добро пожаловать на стажировку" in t for t in world["bot"].to(7001))
 
 
 def test_change_request_keeps_the_old_until_approved_and_both_confirm_again(conn, world):

@@ -27,12 +27,12 @@ def test_candidate_from_trainer_to_the_main_group(conn, world):  # noqa: F811
     # the real join by the person the link was made for
     ok, _ = run(groups.join_request(conn, bot, PRE, 7001, link))
     assert ok and groups.states(conn)[(world["cand"]["id"], "pre")]["state"] == "member"
-    # «Начать обучение» → approval → «Обучение начато»; «Начать стажировку» → approval
-    for kind in ("start", "internship"):
-        req = c.post(f"/api/training/{app['id']}/request", json={"kind": kind, "idempotency_key": key()}, headers=vh).json()["request"]
-        c.post(f"/api/admin/training-requests/{req['id']}/decide", json={"approve": True, "idempotency_key": key()}, headers=oh)
+    # «Начать обучение» → approval → the app access and the internship at once (10.12)
+    req = c.post(f"/api/training/{app['id']}/request", json={"kind": "start", "idempotency_key": key()}, headers=vh).json()["request"]
+    c.post(f"/api/admin/training-requests/{req['id']}/decide", json={"approve": True, "idempotency_key": key()}, headers=oh)
     a = recruiting.get(conn, app["id"])
     assert a["status"] == "internship" and a["training_started_at"]
+    assert any("Добро пожаловать на стажировку" in t for t in bot.to(7001))
     # internship units reached → «Завершение ожидает проверки»; the trainer can't accept, the admin does
     conn.execute("""INSERT INTO shifts (user_id, shift_date, start_time, end_time, volume, location, status, fact_volume,
                     report_state, created_at, updated_at, training) VALUES (?, ?, '10:00', '18:00', 20, 'Европа', 'active', 20,

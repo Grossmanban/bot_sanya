@@ -280,9 +280,9 @@ def test_the_owner_corrects_the_internship_by_hand(conn, make_user):
         recruiting.set_internship_units(conn, trainer, app["id"], 10, svc.new_key())
 
 
-def test_app_access_opens_before_the_internship(conn, make_user):
-    """18.11: «Выдать доступ к приложению» approves the candidate's account while the application is still
-    «scheduled» — the Mini App opens, the person is not working yet; the internship then starts the goal."""
+def test_app_access_starts_the_internship_at_once(conn, make_user):
+    """10.12: «Выдать доступ к приложению» approves the account and starts the internship with the same action —
+    the candidate is a working trainee right away; a repeated tap changes nothing."""
     owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
     trainer = make_user(first="Тренер")
     invited(conn, make_user(first="Аня"), 8201)
@@ -292,11 +292,38 @@ def test_app_access_opens_before_the_internship(conn, make_user):
     app, _ = recruiting.assign_training(conn, owner, app["id"], now_local().date() + timedelta(days=1), "11:00",
                                         "Европа", trainer["id"], svc.new_key())
     app, changed = training.start(conn, owner, app["id"], svc.new_key())
-    assert changed and app["training_started_at"]
+    assert changed and app["training_started_at"] and app["status"] == "internship"
     u = svc.get_user(conn, user["id"])
-    assert u["status"] == "approved" and not recruiting.is_trainee(u) and u["work_status"] == "not_working"
-    app, _ = recruiting.start_internship(conn, owner, app["id"], svc.new_key())
-    assert recruiting.is_trainee(svc.get_user(conn, user["id"]))
+    assert u["status"] == "approved" and recruiting.is_trainee(u) and u["work_status"] == "working" and u["trainee_since"]
+    assert recruiting.progress(conn, app)["target"] == recruiting.internship_target(conn)
+    _, changed = training.start(conn, owner, app["id"], svc.new_key())
+    assert not changed
+
+
+def test_the_manual_internship_stays_for_earlier_access(conn, make_user):
+    """10.12: whoever got app access before the merge keeps the manual «Начать стажировку»; an approval of a
+    pending «Начать обучение» on an already-started internship only marks the access, nothing restarts."""
+    owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
+    trainer = make_user(first="Тренер")
+    invited(conn, make_user(first="Аня"), 8202)
+    user, app = recruiting.submit(conn, {"id": 8202, "username": "stazh4"}, {**FORM, "full_name": "Ранний Доступ"})
+    app, _ = recruiting.assign_training(conn, owner, app["id"], now_local().date() + timedelta(days=1), "11:00",
+                                        "Европа", trainer["id"], svc.new_key())
+    conn.execute("UPDATE applications SET training_started_at = '2026-12-01T10:00:00' WHERE id = ?", (app["id"],))
+    conn.execute("UPDATE users SET status = 'approved' WHERE id = ?", (user["id"],))
+    assert not recruiting.is_trainee(svc.get_user(conn, user["id"]))
+    app, changed = recruiting.start_internship(conn, owner, app["id"], svc.new_key())
+    assert changed and app["status"] == "internship" and recruiting.is_trainee(svc.get_user(conn, user["id"]))
+    # the internship started by hand first — a pending «start» still approves without a second internship
+    invited(conn, make_user(first="Боря"), 8203)
+    other, app2 = recruiting.submit(conn, {"id": 8203, "username": "stazh5"}, {**FORM, "full_name": "Сначала Стажировка"})
+    app2, _ = recruiting.assign_training(conn, owner, app2["id"], now_local().date() + timedelta(days=1), "11:00",
+                                         "Европа", trainer["id"], svc.new_key())
+    app2, _ = recruiting.start_internship(conn, owner, app2["id"], svc.new_key())
+    since = svc.get_user(conn, other["id"])["trainee_since"]
+    app2, changed = training.start(conn, owner, app2["id"], svc.new_key())
+    assert changed and app2["training_started_at"] and app2["status"] == "internship"
+    assert svc.get_user(conn, other["id"])["trainee_since"] == since
 
 
 def test_unnetworked_people_count_as_a_decision(conn, make_user):

@@ -145,19 +145,6 @@ export function openExternal(url: string) {
   }
 }
 
-/** 10.12: a phone call from the app («Обзвон», the numbers of «Команда»). A tel: link opened by the Mini App
- * itself shows the system's call dialog — the dialer with the number typed in; the person confirms the call.
- * If the client refuses the link, the page itself tries to open it (a plain browser). */
-export function callTo(tel: string) {
-  tapHaptic();
-  const app = webApp();
-  try {
-    if (app?.openLink) app.openLink(tel);
-    else window.location.href = tel;
-  } catch {
-    window.location.href = tel;
-  }
-}
 
 /** ТЗ 29.10 §4: while an editor has unsaved changes, Telegram asks before closing the app. */
 export function setClosingConfirmation(on: boolean) {

@@ -16,7 +16,7 @@ import {
 import { STATUS_META, WEEKDAYS, addDays, dayMonth, parseDay, timeRange } from "@/lib/format";
 import { moscowToday, useLoad } from "@/lib/hooks";
 import { refreshPending } from "@/lib/pending";
-import { callTo, haptic, openProfile, tapHaptic } from "@/lib/telegram";
+import { haptic, openProfile, tapHaptic } from "@/lib/telegram";
 import { TONE_CHIP } from "@/lib/tone";
 import { useWide } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
@@ -118,7 +118,8 @@ export function CallListSection({ me, caps, onChanged }: { me: User; caps: Capab
     setData((d) => (d ? { ...d, items: d.items.map((p) => (p.id === id ? change(p) : p)) } : d));
   }
 
-  /** The attempt is written down at once, then the dialer opens — back in the app the card asks how it went. */
+  /** The attempt is written down at once; the tel: anchor of the pill opens the dialer — back in the app the
+   * card asks how it went. */
   function call(p: CallPerson, c: Contact) {
     setAsked(p.id);
     setWrongOf(null);
@@ -127,7 +128,6 @@ export function CallListSection({ me, caps, onChanged }: { me: User; caps: Capab
         if (res.call) patch(p.id, (x) => ({ ...x, call: res.call, attempts: x.attempts + 1 }));
       })
       .catch(() => undefined); // the number is dialled anyway; the result can be marked without the attempt
-    callTo(c.tel);
   }
 
   async function mark(p: CallPerson, result: CallResult, contactId: number | null) {

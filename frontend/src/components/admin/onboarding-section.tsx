@@ -287,10 +287,11 @@ function Candidate({ a, me, trainers, points, onDone }: {
     </Button>);
   add(scheduled && a.trainer && !a.training_started_at, "start",
     <Button size="sm" variant="secondary" className="h-9 rounded-xl" disabled={!!busy}
-            onClick={() => act("start", (k) => api.admin.startTraining(a.id, k), "Доступ к приложению открыт")}>
+            onClick={() => act("start", (k) => api.admin.startTraining(a.id, k), "Доступ открыт, стажировка началась")}>
       <Play /> Выдать доступ к приложению
     </Button>);
-  add(scheduled && a.trainer, "intern",
+  // 10.12: доступ к приложению сам начинает стажировку; кнопка осталась только для тех, кому доступ выдали раньше
+  add(scheduled && a.trainer && a.training_started_at, "intern",
     <Button size="sm" className="h-9 rounded-xl bg-go text-white hover:bg-go/90" disabled={!!busy}
             onClick={() => act("intern", (k) => api.admin.startInternship(a.id, k), "Стажировка началась: у кандидата цель по стажировке")}>
       {busy === "intern" ? <LoaderCircle className="animate-spin" /> : <GraduationCap />} Начать стажировку

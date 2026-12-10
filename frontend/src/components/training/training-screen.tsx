@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CalendarCog, CalendarPlus, CalendarX, Check, ClipboardList, GraduationCap, LoaderCircle, Play, Send, UserCog, UserX } from "lucide-react";
+import { CalendarCog, CalendarPlus, CalendarX, Check, ClipboardList, LoaderCircle, Play, Send, UserCog, UserX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Application, type TrainingRequestKind } from "@/lib/api";
@@ -53,8 +53,9 @@ function Candidates() {
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
         Ваши кандидаты. Дату и время обучения вы назначаете и меняете сами — кандидат и владелец получат уведомление.
-        Отменить обучение можно сразу, с причиной. Начать обучение, стажировку, отказ и передачу другому тренеру — запросом:
-        решает администратор. Сверху — те, у кого дату подтвердили и вы, и кандидат.
+        Отменить обучение можно сразу, с причиной. Начать обучение, отказ и передачу другому тренеру — запросом:
+        решает администратор. После одобрения «Начать обучение» кандидату открывается приложение и сразу начинается
+        стажировка. Сверху — те, у кого дату подтвердили и вы, и кандидат.
       </p>
       {data.items.length === 0 ? (
         <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift">Сейчас за вами нет кандидатов.</p>
@@ -145,11 +146,6 @@ function Card({ a, trainers, points, onDone }: { a: Application; trainers: { id:
         {scheduled && (
           <Button size="sm" variant="ghost" className="h-9 rounded-xl" disabled={pending.has("change")} onClick={() => toggle("change")}>
             <UserCog /> Передать другому тренеру
-          </Button>
-        )}
-        {scheduled && (
-          <Button size="sm" variant="secondary" className="h-9 rounded-xl" disabled={!!busy || pending.has("internship")} onClick={() => ask("internship")}>
-            <GraduationCap /> Начать стажировку
           </Button>
         )}
         {a.status === "internship" && !a.finish_requested_at && (

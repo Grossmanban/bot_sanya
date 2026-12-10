@@ -588,8 +588,19 @@ def contact_answer(conn: sqlite3.Connection, telegram_id: int, app_id: int, answ
     return get(conn, app_id), True
 
 
+def _internship_begin(conn: sqlite3.Connection, actor: dict, app: dict, key: str) -> None:
+    """The internship itself, inside the caller's transaction (10.12: app access starts it at once)."""
+    conn.execute("UPDATE applications SET status = 'internship' WHERE id = ?", (app["id"],))
+    conn.execute("""UPDATE users SET status = 'approved', decided_at = ?, decided_by = ?, trainee_since = ?,
+                    trainee_done_at = NULL, work_status = 'working', work_status_at = ?, notify_reminders = 1
+                    WHERE id = ?""", (now_iso(), actor["telegram_id"], now_iso(), now_iso(), app["user_id"]))
+    log_event(conn, user_id=app["user_id"], actor_id=actor["telegram_id"], event_type="INTERNSHIP_STARTED", key=key,
+              new={"application": app["id"]})
+
+
 def start_internship(conn: sqlite3.Connection, actor: dict, app_id: int, key: str) -> tuple[dict, bool]:
-    """After the training: the candidate gets the app as a trainee (status «Работаю»); their shifts are training."""
+    """After the training: the candidate gets the app as a trainee (status «Работаю»); their shifts are training.
+    Since 10.12 training.start does this by itself; the manual path stays for those who already have app access."""
     _check_key(key)
     with transaction(conn):
         actor, app = _load(conn, actor, app_id)
@@ -597,12 +608,7 @@ def start_internship(conn: sqlite3.Connection, actor: dict, app_id: int, key: st
             return app, False
         if app["status"] != "scheduled" or not app["trainer_id"]:
             raise ServiceError("Сначала назначьте тренера и обучение", 409, "bad_status")
-        conn.execute("UPDATE applications SET status = 'internship' WHERE id = ?", (app_id,))
-        conn.execute("""UPDATE users SET status = 'approved', decided_at = ?, decided_by = ?, trainee_since = ?,
-                        trainee_done_at = NULL, work_status = 'working', work_status_at = ?, notify_reminders = 1
-                        WHERE id = ?""", (now_iso(), actor["telegram_id"], now_iso(), now_iso(), app["user_id"]))
-        log_event(conn, user_id=app["user_id"], actor_id=actor["telegram_id"], event_type="INTERNSHIP_STARTED", key=key,
-                  new={"application": app_id})
+        _internship_begin(conn, actor, app, key)
     return get(conn, app_id), True
 
 

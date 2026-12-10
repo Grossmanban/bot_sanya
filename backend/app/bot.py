@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sqlite3
+import time
 from datetime import timedelta
 from html import escape
 
@@ -30,6 +31,7 @@ from .timeutil import now_local, today_local
 log = logging.getLogger(__name__)
 
 RASPRED_BUTTON = "📋 Распред на завтра"
+RASPRED_TODAY_BUTTON = "📋 Распред на сегодня"
 
 
 class Registration(StatesGroup):
@@ -85,7 +87,8 @@ def open_app_keyboard() -> InlineKeyboardMarkup | None:
 
 
 def admin_reply_keyboard() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=RASPRED_BUTTON)]], resize_keyboard=True)
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=RASPRED_TODAY_BUTTON)],
+                                         [KeyboardButton(text=RASPRED_BUTTON)]], resize_keyboard=True)
 
 
 def make_block_guard(conn: sqlite3.Connection):
@@ -134,16 +137,18 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
     async def deny(call: CallbackQuery) -> None:
         await call.answer("Недостаточно прав", show_alert=True)
 
+    # 10.12: меню в ответ на сообщение — не чаще раза в минуту на человека (защита от спама)
+    menu_at: dict[int, float] = {}
+
     async def show_menu(message: Message, user: dict) -> None:
+        menu_at[message.from_user.id] = time.monotonic()
         markup = open_app_keyboard()
         text = "Главное меню. График, профиль и история — в приложении."
         if markup is None:
             text += "\n\n⚠️ Ссылка на приложение ещё не настроена (WEBAPP_URL)."
         await message.answer(text, reply_markup=markup)
         if perms.can(user, "raspred"):
-            await message.answer(f"{notify.STAFF_TAB.get(perms.role_of(user), 'Админ')}: распред на завтра — кнопкой ниже "
-                                 "или /raspred_zavtra",
-                                 reply_markup=admin_reply_keyboard())
+            await message.answer("📋 Распред", reply_markup=admin_reply_keyboard())
 
     # ------------------------------------------------------------ /start and registration
 
@@ -629,12 +634,13 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
     # ------------------------------------------------------------ admin: raspred
 
     @router.message(Command("raspred_zavtra"))
-    @router.message(F.text == RASPRED_BUTTON)
+    @router.message(F.text.in_({RASPRED_BUTTON, RASPRED_TODAY_BUTTON}))
     async def raspred(message: Message):
         actor = allowed(message.from_user.id, "raspred")
         if actor is None:
             return
-        data = svc.raspred(conn, today_local() + timedelta(days=1), actor)
+        day = today_local() if message.text == RASPRED_TODAY_BUTTON else today_local() + timedelta(days=1)
+        data = svc.raspred(conn, day, actor)
         # plain text so it copies cleanly into the work chat
         await message.answer(data["text"], parse_mode=None)
 
@@ -1170,7 +1176,9 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         elif user["status"] == "pending":
             await message.answer("Ваша заявка на рассмотрении.")
         elif user["status"] == "approved" and user["account_state"] != "blocked":
-            await show_menu(message, user)
+            tg = message.from_user.id
+            if tg not in menu_at or time.monotonic() - menu_at[tg] >= 60:
+                await show_menu(message, user)
         # rejected: no access, stay silent
 
     return router

@@ -227,6 +227,10 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `priority`, 19.11: `{on}` — приоритетное обучение на любой анкете;
 `hide`, 19.11: `{on}` — «Скрыть»/«Вернуть» завершённой анкеты, только `done`, иначе 409 `bad_status`) ·
 `POST /api/admin/training-requests/{id}/decide` · тренер: `GET /api/training`, `POST /api/training/{app}/request|confirm|schedule|cancel|finish`.
+**10.12:** `start-training` открывает доступ к приложению И сразу начинает стажировку (`training.start` →
+`recruiting._internship_begin`, одна транзакция; кандидату уходит приветствие стажировки); одобрение запроса `start`
+делает то же. `internship` — ручной запуск для легаси-стадии «Обучение начато» (доступ выдан до 10.12, стажировка нет);
+kind запроса `internship` остался для уже висящих запросов — тренерская кнопка убрана.
 
 ## Админ: Алиса/Плюс, методички, рассылки, настройки
 
@@ -243,7 +247,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 Настройки: `GET/PATCH /api/admin/settings` · `GET/POST/PATCH /api/admin/reasons(/{id})` · `GET/PUT /api/admin/texts/{key}` ·
 `GET/PUT/DELETE /api/admin/header-title` (10.12: в ответе `image_url` — картинка шапки или null) ·
 `POST /api/admin/header-image` (raw-тело картинки, PNG/JPEG/WebP до 5 МБ; 413 `too_large`, 415 `bad_image`) ·
-`DELETE /api/admin/header-image` · `GET /api/media/header/{oid}?exp&sig&v` (кэш 1 ч; `v` — версия от file_id, хотфикс 10.12: замена картинки меняет URL и браузер не показывает старый кэш; подпись `v` не проверяет) ·
+`DELETE /api/admin/header-image` · `GET /api/media/header?v=…` (хотфикс 10.12: стабильный URL, `v` — 8 знаков sha256(file_id), сверяется с текущим; замена картинки меняет URL, старая ссылка — 403; кэш `public, max-age=31536000, immutable` — холодное открытие берёт шапку из кэша браузера; подпись exp не нужна, картинка общая для всех) ·
 `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
 Счётчики: `GET /api/admin/pending` (18.11: ключ `no_network` — сотрудники без сети, для владельца/админов). Экспорт: `POST /api/admin/export`.
 
