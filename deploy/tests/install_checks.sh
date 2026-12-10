@@ -26,7 +26,7 @@ expect() {  # expect «что» вывод ожидание_в_выводе (п�
 bash -n "$WORK/install.sh" || fail "install.sh: синтаксическая ошибка"
 say() { printf '==> %s\n' "$*"; }
 die() { echo "DIE: $*"; return 1; }
-for fn in report_stopped die_if_disk_full skip_build_check; do
+for fn in report_stopped die_if_disk_full skip_build_check clean_disk; do
   eval "$(sed -n "/^$fn()/,/^}/p" "$WORK/install.sh")"
   [ "$(type -t "$fn")" = function ] || fail "в install.sh нет функции $fn"
 done
@@ -69,4 +69,25 @@ skip "обычная выкладка — проверка не мешает" ""
 skip "метка совпадает с HEAD — выкладка идёт" 1 "abc" "abc" ""
 skip "метка другого коммита — остановка" 1 "old" "abc" "другого коммита"
 skip "у образа нет метки — остановка" 1 "" "abc" "нет метки"
+
+echo "4. Чистка диска (clean_disk) переживает отказ любой команды"
+docker() { return 1; }
+journalctl() { return 1; }
+apt-get() { return 1; }
+expect "все команды чистки упали — функция молчит и не роняет выкладку" "$(clean_disk 2>&1 || true)" ""
+# the rmi log goes to a file: the `while read` of the pipeline runs in a subshell, a variable would not survive
+docker() {
+  case "$1" in
+    images) printf '2026-12-10 10:00:00 +0000 UTC|rollback-new\n2026-11-01 10:00:00 +0000 UTC|rollback-old\n';;
+    rmi) printf '%s\n' "$2" >> "$WORK/rmi.log";;
+    *) return 1;;
+  esac
+}
+clean_disk >/dev/null 2>&1 || true
+rmi_log="$(cat "$WORK/rmi.log" 2>/dev/null || true)"
+case "$rmi_log" in
+  *rollback-old*) case "$rmi_log" in *rollback-new*) fail "свежий страховочный образ снят: $rmi_log";; esac;;
+  *) fail "старый страховочный образ не снят: $rmi_log";;
+esac
+echo "  ок — из страховочных образов снят только старый, свежий остался"
 echo "проверки install.sh без Docker: всё прошло"

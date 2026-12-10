@@ -36,6 +36,32 @@ report_stopped() {
   [ -z "${stopped// /}" ] || say "Внимание: контейнеры, которые работали до выкладки, сейчас остановлены: ${stopped}— скрипт их не трогает, сообщите владельцу"
 }
 
+# 10.12 (переезд на новый сервер, слово владельца «настрой все защиты»): чистка диска ДО проверки места и до сборки.
+# Раньше она шла только после успешной выкладки — на почти полном диске защита останавливала выкладку, а чистка,
+# которая могла бы освободить место, не запускалась (дедлок 09.12). Каждая строка переживает сбой; чужие образы
+# (Wakeup) и работающие контейнеры не трогаются. Та же функция вызывается после успешной выкладки.
+clean_disk() {
+  docker image prune -f >/dev/null 2>&1 || true                 # images that lost their tag at a rebuild
+  # Build cache: buildx prunes what it can (max-used-space since buildx 0.30). On Docker 29 with the containerd
+  # image store every cache record is SHARED and prune returns 0 B (diagnosed 10.12) — the line stays for the
+  # stores where it works; the real growth stopper is building on the owner's PC (deploy/pc-build.sh, SKIP_BUILD).
+  if docker buildx version >/dev/null 2>&1; then
+    docker buildx prune -f --max-used-space 1500MB >/dev/null 2>&1 || true
+  fi
+  docker builder prune -f >/dev/null 2>&1 || true
+  # Safety images of this bot: the three newest stay whatever their age, older than 14 days go — a rollback to a
+  # five-week-old program with today's database makes no sense (restore.sh and the daily archive replace them).
+  cutoff="$(date -d '14 days ago' +%F 2>/dev/null || echo 0000-00-00)"
+  docker images bot_sanya-app --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$2 ~ /^rollback-/ {print $1"|"$2}' \
+    | sort -r | awk -F'|' -v cut="$cutoff" 'NR > 3 || substr($1, 1, 10) < cut {print $2}' \
+    | while read -r tag; do docker rmi "bot_sanya-app:$tag" >/dev/null 2>&1 || true; done || true
+  journalctl --vacuum-time=14d --vacuum-size=300M >/dev/null 2>&1 || true
+  apt-get clean >/dev/null 2>&1 || true
+}
+if command -v docker >/dev/null 2>&1; then
+  clean_disk
+fi
+
 # 09.12: a deploy writes to disk (≈160 MB of build cache, up to ≈1 GB after a cold build) and the database lives on the
 # same disk. Below 1.5 GB free the script stops before changing anything: a database on a full disk is worse than a
 # deploy that did not happen. MIN_FREE_MB=0 turns the check off — only by the owner's word.
@@ -81,10 +107,11 @@ if ! docker compose version >/dev/null 2>&1; then
   apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 \
     || die "не удалось поставить docker compose"
 fi
-# Docker Hub is sometimes unreachable from Russian networks: add Google's public mirror as a fallback
+# Docker Hub is sometimes unreachable from Russian networks: add Google's public mirror as a fallback.
+# 10.12 (переезд): container logs are rotated too — without a limit a chatty container grows json-file logs forever.
 if [ ! -f /etc/docker/daemon.json ]; then
   mkdir -p /etc/docker
-  echo '{ "registry-mirrors": ["https://mirror.gcr.io"] }' > /etc/docker/daemon.json
+  echo '{ "registry-mirrors": ["https://mirror.gcr.io"], "log-driver": "json-file", "log-opts": { "max-size": "50m", "max-file": "3" } }' > /etc/docker/daemon.json
 fi
 systemctl enable --now docker >/dev/null
 # 09.12: docker.io 29 comes without buildx. With `docker builder prune` alone (every deploy since 30.11) the build
@@ -161,29 +188,19 @@ say "Ежедневный бэкап базы в 04:00 (храним 14 копи
 echo "0 4 * * * root cd $DIR && docker compose exec -T app python scripts/backup.py /data/backups >/dev/null 2>&1" \
   > /etc/cron.d/bot_sanya_backup
 
+# 10.12 (переезд, слово владельца): регулярная гигиена диска между выкладками — воскресенье 05:00.
+# Те же штатные команды, что в clean_disk; чужие образы и контейнеры не трогаются.
+say "Еженедельная гигиена диска (воскресенье 05:00)"
+echo "0 5 * * 0 root docker image prune -f >/dev/null 2>&1; docker buildx prune -f --max-used-space 1500MB >/dev/null 2>&1; docker builder prune -f >/dev/null 2>&1; journalctl --vacuum-time=14d --vacuum-size=300M >/dev/null 2>&1; apt-get clean >/dev/null 2>&1" \
+  > /etc/cron.d/bot_sanya_hygiene
+
 say "Жду HTTPS-сертификат"
 for _ in $(seq 1 30); do
   if curl -s -m 5 -o /dev/null "https://$DOMAIN/healthz"; then
-    # 30.11 + 09.12: disk hygiene after a successful deploy — it must keep the disk from filling up and must
-    # never break the deploy (every line survives a failure). The images of the neighbour project are not touched.
+    # 30.11 + 09.12 + 10.12: disk hygiene after a successful deploy — the same clean_disk that ran before the
+    # deploy (every line survives a failure; the images of the neighbour project are not touched).
     say "Чищу диск"
-    docker image prune -f >/dev/null 2>&1 || true                 # images that lost their tag at a rebuild
-    # Build cache: buildx prunes what it can (max-used-space since buildx 0.30; keep-storage is deprecated there).
-    # Honest limit, checked on the server 09.12: every prune option returned 0 B while `docker system df` showed
-    # 9 GB of unused cache (six copies of the npm ci layer and a build output per deploy). The cause is not known;
-    # manual edits of Docker's storage are forbidden — an open question for the owner, see the infra page of the docs.
-    if docker buildx version >/dev/null 2>&1; then
-      docker buildx prune -f --max-used-space 1500MB >/dev/null 2>&1 || true
-    fi
-    docker builder prune -f >/dev/null 2>&1 || true
-    # Safety images of this bot: the three newest stay whatever their age, older than 14 days go — a rollback to a
-    # five-week-old program with today's database makes no sense (restore.sh and the daily archive replace them).
-    cutoff="$(date -d '14 days ago' +%F 2>/dev/null || echo 0000-00-00)"
-    docker images bot_sanya-app --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$2 ~ /^rollback-/ {print $1"|"$2}' \
-      | sort -r | awk -F'|' -v cut="$cutoff" 'NR > 3 || substr($1, 1, 10) < cut {print $2}' \
-      | while read -r tag; do docker rmi "bot_sanya-app:$tag" >/dev/null 2>&1 || true; done || true
-    journalctl --vacuum-time=14d --vacuum-size=300M >/dev/null 2>&1 || true
-    apt-get clean >/dev/null 2>&1 || true
+    clean_disk
 
     # The code of the deployed version — for the daily archive to the owners (app/backup.py reads it at 04:00)
     say "Архив кода для резервной копии"
