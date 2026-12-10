@@ -1075,6 +1075,18 @@ export interface Day {
 
 /** 10.12: «как в прошлый раз» — the person's latest shift with a time and a volume, the template of a new booking */
 export interface LastShift { date: string; start_time: string; end_time: string; location: string | null; volume: number }
+/** 10.12: «Норма выходов» — the week's booked exits against the norm; null where the person has no norm */
+export interface NormProgress {
+  required: number;
+  done: number;
+  left: number;
+  /** the days of the week left to book in — today still counts */
+  days_left: number;
+  /** ok — met, progress — there is still time to book, risk — the days left are fewer than the exits needed */
+  state: "ok" | "progress" | "risk";
+  /** the norm is the person's own, not the common one */
+  personal: boolean;
+}
 export interface Week {
   offset: number;
   start: string;
@@ -1084,6 +1096,7 @@ export interface Week {
   /** 01.12: team daily limits — present when the system is enabled */
   limits?: LimitsInfo;
   last_shift?: LastShift | null;
+  norm?: NormProgress | null;
 }
 
 /** 01.12: an individual «выйти сверх лимита» request */

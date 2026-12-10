@@ -1,8 +1,8 @@
 "use client";
 
 import { useRef } from "react";
-import { Camera, Check, ChevronLeft, ChevronRight, Lock, RotateCcw } from "lucide-react";
-import type { Day, LimitDay, Week } from "@/lib/api";
+import { Camera, Check, ChevronLeft, ChevronRight, Info, Lock, RotateCcw } from "lucide-react";
+import type { Day, LimitDay, NormProgress, Week } from "@/lib/api";
 import { STATUS_META, WEEKDAYS_SHORT, accepted, dayMonth, dayState, earnedPay, isGoing, parseDay, planText, plural, rub, timeRange, weekRange } from "@/lib/format";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
@@ -12,10 +12,59 @@ import { deadlineText } from "../report/report-block";
 const num = (n: number) => n.toLocaleString("ru-RU");
 const PLANNED = "linear-gradient(90deg, #9FA3FF, #C9CCFF)";
 
+/** 10.12: the colours of the «Норма выходов» indicator by its state — shared with the cheat sheet (`norm-sheet.tsx`) */
+export const NORM_COLOR = { ok: LIMITS.mint, progress: LIMITS.amber, risk: LIMITS.danger } as const;
+export const days = (n: number) => plural(n, "день", "дня", "дней");
+export const exits = (n: number) => plural(n, "выход", "выхода", "выходов");
+
+/** 10.12: the line under the indicator's segments — how much is left to book this week */
+export function normStatus(n: NormProgress): string {
+  if (n.state === "ok") return n.done > n.required ? `закрыта · +${n.done - n.required} сверх нормы` : "закрыта";
+  if (n.state === "risk") {
+    return n.days_left ? `ещё ${n.left} ${exits(n.left)}, а дней — ${n.days_left}` : "неделя прошла — норма не закрыта";
+  }
+  return `осталось записаться на ${n.left} ${days(n.left)}`;
+}
+
+/** 10.12 (просьба заказчика): «Норма выходов» — how many of the week's exits are booked against the norm. Amber
+ * while there is still time, red when the days left can't cover what is missing, mint with a check once it is met.
+ * The rule is the Monday check's (`violations.norm_of`); a tap opens the cheat sheet. Null — the person has no
+ * norm («без штрафов», «не требовать график», «Не работаю», a manager), and there is nothing to show. */
+function NormRow({ norm, onOpen, className }: { norm: NormProgress; onOpen: () => void; className?: string }) {
+  const color = NORM_COLOR[norm.state];
+  const filled = Math.min(norm.done, norm.required);
+  return (
+    <button type="button" onClick={onOpen}
+            className={cn("press -mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-2xl px-2 py-1.5 text-left", className)}>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="text-[13px] font-medium text-hero-muted">Норма выходов</span>
+          <span className="flex items-center gap-1 text-sm font-semibold tabular" style={{ color }}>
+            {norm.state === "ok" && <Check className="size-4" strokeWidth={3} />}
+            {filled} из {norm.required}
+          </span>
+        </span>
+        <span className="mt-2 flex items-center gap-2.5">
+          {norm.required <= 7 && (
+            <span className="flex min-w-0 flex-1 gap-1" aria-hidden>
+              {Array.from({ length: norm.required }, (_, i) => (
+                <span key={i} className="h-1.5 flex-1 rounded-full"
+                      style={{ background: i < filled ? color : "rgba(255, 255, 255, 0.16)" }} />
+              ))}
+            </span>
+          )}
+          <span className="shrink-0 text-xs font-medium" style={{ color }}>{normStatus(norm)}</span>
+        </span>
+      </span>
+      <Info className="size-4 shrink-0 text-hero-muted" />
+    </button>
+  );
+}
+
 /** 09.12: the one header of the «График» tab — the week, its limit in a single line, seven days and, when a shift
  * day has come, the report button. Before, the limit card and two hints filled the whole first screen and the day
  * list began below the fold. A horizontal stroke turns the week over (left — the next one, right — this one). */
-export function WeekHero({ week, offset, setOffset, selected, onPick, due, onReport }: {
+export function WeekHero({ week, offset, setOffset, selected, onPick, due, onReport, onNorm }: {
   week: Week | null;
   offset: number;
   setOffset: (n: number) => void;
@@ -24,6 +73,8 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
   /** the days whose report can be sent right now */
   due: Day[];
   onReport: (d: Day) => void;
+  /** 10.12: the «Норма выходов» indicator is tapped */
+  onNorm: () => void;
 }) {
   const info = week?.limits?.enabled ? week.limits : null;
   const touch = useRef<{ x: number; y: number } | null>(null);
@@ -42,6 +93,7 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
   // paid: a week without shifts says so in the summary, and the next one can't have been paid yet
   const earned = week?.days.reduce((s, d) => s + earnedPay(d.my_shift), 0) ?? 0;
   const showEarned = offset === 0 && !!week?.days.some((d) => isGoing(d.my_shift) || accepted(d.my_shift));
+  const norm = week?.norm ?? null;
 
   const limit = info?.week?.limit ?? null;
   const requested = info?.week?.requested ?? null;
@@ -98,8 +150,10 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
         </div>
       )}
 
+      {norm && <NormRow norm={norm} onOpen={onNorm} className={showEarned ? "mt-2.5" : "mt-3"} />}
+
       {info && (
-        <div className={cn("mt-4", showEarned && "mt-3")}>
+        <div className={cn("mt-4", showEarned && "mt-3", norm && "mt-2.5")}>
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-[13px] font-medium text-hero-muted">Лимит недели</span>
             <span className="text-sm font-semibold tabular">

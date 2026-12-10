@@ -188,6 +188,34 @@ def has_personal_norms(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM users WHERE min_weekly_shifts > 0 LIMIT 1").fetchone() is not None
 
 
+def week_progress(conn: sqlite3.Connection, user: dict, start: date, end: date,
+                  today: date | None = None) -> dict | None:
+    """10.12: «Норма выходов» in the schedule's week card — how many of the week's exits are booked against the
+    norm, by the rule of the Monday check (`norm_of`, `work_days`, and the same people skipped: accepted in that
+    week or later — the check leaves their first week alone). None for a person that check skips: there is no
+    norm to show them. `days_left` — from today to the week's end (today still counts: an urgent booking), seven
+    for a week that hasn't come yet. `risk` — the days left are fewer than the exits still needed."""
+    from . import app_settings
+
+    u = user or {}
+    if (u.get("status") != "approved" or u.get("account_state") != "active" or u.get("hidden_at")
+            or u.get("schedule_exempt") or u.get("fines_exempt") or u.get("work_status") != "working"
+            or perms.role_of(dict(u)) not in (perms.EMPLOYEE, perms.TRAINER, perms.INSTRUCTOR)
+            or (u.get("decided_at") or "")[:10] >= start.isoformat()):
+        return None
+    cfg = app_settings.get_all(conn)
+    required = norm_of(u, cfg["weekly_attendance_quota"] if cfg["attendance_check_enabled"] else 0)
+    if required <= 0:
+        return None
+    today = today or today_local()
+    done = len(work_days(conn, u["id"], start, end))
+    left = max(0, required - done)
+    days_left = max(0, (end - max(today, start)).days + 1) if end >= today else 0
+    return {"required": required, "done": done, "left": left, "days_left": days_left,
+            "state": "ok" if not left else "risk" if left > days_left else "progress",
+            "personal": u.get("min_weekly_shifts") is not None}
+
+
 def scan(conn: sqlite3.Connection, common: int, today: date | None = None) -> list[dict]:
     """Create violations for the last finished week (Mon–Sun before `today`). `common` is the common
     norm (0 = switched off). Safe to run again: one violation per person and week. People paused,

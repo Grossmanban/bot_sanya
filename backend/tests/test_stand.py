@@ -74,6 +74,14 @@ def test_demo_week(conn, monkeypatch):
     staff = svc.week_view(conn, people["owner"], 0)["limits"]
     assert staff["is_staff"] and [d["over"] for d in staff["days"]] == [0, 0, 0, 0, 0, 15, 0]
 
+    # 10.12: «Норма выходов» — the employee's personal norm of two is met by four shifts of the week (the
+    # pre-declared day off doesn't count), the trainer has the common norm of three with two days booked, and the
+    # owner isn't checked against any
+    assert week["norm"] == {"required": 2, "done": 4, "left": 0, "days_left": 5, "state": "ok", "personal": True}
+    assert svc.week_view(conn, people["trainer"], 0)["norm"] == {
+        "required": 3, "done": 2, "left": 1, "days_left": 5, "state": "progress", "personal": False}
+    assert svc.week_view(conn, people["owner"], 0)["norm"] is None
+
     # the days after Sunday are seen next week
     nxt = svc.week_view(conn, people["employee"], 1)
     assert [(d["date"], d["my_shift"]["volume"]) for d in nxt["days"] if d["my_shift"]] == [
@@ -87,7 +95,8 @@ def test_demo_week_on_any_weekday(conn, monkeypatch, weekday):
     before Monday lie in the previous week, the days after Sunday — in the next one."""
     today = monday_of(svc.today_local()) + weekday * DAY
     freeze(monkeypatch, today)
-    artem = stand.seed(conn)["employee"]
+    people = stand.seed(conn)
+    artem = people["employee"]
 
     for back, (reserved, state, fact) in DAYS.items():
         s = svc.get_user_shift_on(conn, artem["id"], today + back * DAY) if fact else None
@@ -114,6 +123,15 @@ def test_demo_week_on_any_weekday(conn, monkeypatch, weekday):
     assert [d["date"] for d in week["days"] if d["is_today"]] == [today.isoformat()]
     due = [d["date"] for d in week["days"] if d["my_shift"] and d["my_shift"]["report"] and d["my_shift"]["report"]["can_submit"]]
     assert due == [(today + REPORT_DUE * DAY).isoformat()]
+
+    # 10.12: «Норма выходов» — on any weekday the employee meets his personal norm of two; the trainer keeps the
+    # common norm of three — two shifts of the week on weekdays, one on the weekend, and on Sunday two exits are
+    # short with one day left: the «can't be met» red
+    assert (week["norm"]["required"], week["norm"]["state"], week["norm"]["personal"]) == (2, "ok", True)
+    weekend = weekday >= 5
+    assert svc.week_view(conn, people["trainer"], 0)["norm"] == {
+        "required": 3, "done": 1 if weekend else 2, "left": 2 if weekend else 1, "days_left": 7 - weekday,
+        "state": "risk" if weekday == 6 else "progress", "personal": False}
 
 
 def test_stand_opens_as_each_person(conn):

@@ -38,7 +38,7 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, limits, lp, networks, reports, training  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, limits, lp, networks, reports, training, violations  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -142,6 +142,10 @@ def seed(conn) -> dict:
     shift(dmitry, day(3), "17:00", "23:00", 40, "Азия")                  # full — the employee asks to go out
     limits.create_request(conn, artem, day(3), 15, "Очень нужно выйти в этот день", svc.new_key())
     shift(olga, day(4), "12:00", "18:00", 30, "Европа")
+    # 10.12: «Норма выходов» in the week card — the employee has a personal norm of two and meets it on any weekday
+    # (the «closed» picture); the trainer keeps the common norm of three with two shifts of the week booked — the
+    # «still to book» one
+    violations.set_norm(conn, owner, artem["id"], 2, svc.new_key())
     # the rating has something to look at: balances come from real manual LP ops (the journal is alive),
     # statuses are set directly — the stand runs no weekly evaluation
     for who, status, total in ((owner, "PRIME", 860), (vera, "HUSTLER", 610), (pyotr, "CHAMP", 470),
@@ -194,7 +198,8 @@ def seed(conn) -> dict:
                               (olga, "no_answer", None), (vera, "yes", None), (piters[0], "no_answer", "Занято")):
         calllist.mark(conn, owner, who["id"], day(1), result, note, None, svc.new_key())
     conn.commit()
-    return {"owner": owner, "trainer": vera, "employee": artem}
+    # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)
+    return {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}
 
 
 def init_data() -> dict[str, str]:

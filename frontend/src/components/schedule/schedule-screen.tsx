@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import dynamic from "next/dynamic";
 import { Check, ChevronDown, Info, Pause, Trophy } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -18,6 +19,9 @@ import { DayDetail, DaySheet } from "./day-sheet";
 import { LimitBar } from "./limits-hero";
 import { WeekHero } from "./week-hero";
 import { fineShort } from "../finance/money";
+
+/** 10.12: the «Норма выходов» cheat sheet is loaded when first opened — the week card carries the indicator alone */
+const NormSheet = dynamic(() => import("./norm-sheet").then((m) => m.NormSheet));
 
 /** 09.12: a new key — the one line of the new hint is shown once to everybody, «Понятно» hides it for good */
 const HINT_KEY = "hint-09.12";
@@ -52,6 +56,8 @@ export function ScheduleScreen({
   const pointsList = useLoad(() => api.points(), []);
   const [openDate, setOpenDate] = useState<string | null>(linked);
   const [showHint, setShowHint] = useState(false);
+  // 10.12: the «Норма выходов» cheat sheet under the week's indicator
+  const [normOpen, setNormOpen] = useState(false);
 
   useEffect(() => setShowHint(readLocal(HINT_KEY) !== "1"), []);
 
@@ -115,7 +121,7 @@ export function ScheduleScreen({
     <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_26rem] lg:items-start lg:gap-8 xl:grid-cols-[minmax(0,1fr)_28rem]">
       <div className="space-y-4">
         <WeekHero week={week} offset={offset} setOffset={setOffset} selected={wide ? openDate : null} onPick={open}
-                  due={due} onReport={open} />
+                  due={due} onReport={open} onNorm={() => { tapHaptic(); setNormOpen(true); }} />
 
         {user.account_state === "paused" ? (
           <div className="row-in flex items-start gap-3 rounded-3xl bg-wait-soft p-5 text-wait">
@@ -181,6 +187,7 @@ export function ScheduleScreen({
         <DaySheet day={selected} limit={selected ? limitByDate.get(selected.date) ?? null : null}
                   onClose={() => setOpenDate(null)} {...detailProps} />
       )}
+      <NormSheet norm={week?.norm ?? null} next={offset === 1} open={normOpen} onClose={() => setNormOpen(false)} />
     </div>
   );
 }

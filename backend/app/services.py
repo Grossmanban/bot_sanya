@@ -1069,11 +1069,14 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
             }
         )
     from . import limits as limits_mod
+    from . import violations
 
     return {"offset": offset, "start": first, "end": last, "today": today.isoformat(), "days": result,
             "limits": limits_mod.week_limits(conn, user, days),
             # 10.12 (этап 6 дорожной карты): «как в прошлый раз» — a new booking starts from this
-            "last_shift": last_shift_template(conn, user["id"], today)}
+            "last_shift": last_shift_template(conn, user["id"], today),
+            # 10.12: «Норма выходов» — the week's booked exits against the norm (None — the person has no norm)
+            "norm": violations.week_progress(conn, user, days[0], days[-1], today)}
 
 
 def last_shift_template(conn, user_id: int, today: date | None = None) -> dict | None:
