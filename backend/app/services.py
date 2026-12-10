@@ -772,11 +772,14 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
         conn.execute(f"UPDATE financial_transactions SET linked_tx_id = NULL WHERE linked_tx_id IN {mine_tx}", (user_id,))
         conn.execute(f"""UPDATE attendance_violations SET linked_fine_transaction_id = NULL
                          WHERE linked_fine_transaction_id IN {mine_tx}""", (user_id,))
+        # 10.12: записи колеса указывают на победителя и на проводку бонуса — уходят раньше и человека, и его денег
+        conn.execute("DELETE FROM event_prizes WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM event_raffles WHERE winner_id = ?", (user_id,))
         for table in ("shift_change_requests", "reports", "attendance_violations", "financial_transactions",
                       "payout_items", "payment_profile_log", "payment_profiles", "broadcast_deliveries",
-                      "broadcast_replies", "event_entries", "product_access", "group_members", "group_invites",
-                      "training_access", "manual_access", "manual_progress", "profile_requests", "user_grants",
-                      "user_contacts", "call_log"):
+                      "broadcast_replies", "event_entries", "event_participants", "product_access", "group_members",
+                      "group_invites", "training_access", "manual_access", "manual_progress", "profile_requests",
+                      "user_grants", "user_contacts", "call_log"):
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         conn.execute("UPDATE call_log SET caller_id = NULL WHERE caller_id = ?", (user_id,))  # his calls stay, without the name
         conn.execute("DELETE FROM alice_photos WHERE task_id IN (SELECT id FROM alice_tasks WHERE user_id = ?)", (user_id,))

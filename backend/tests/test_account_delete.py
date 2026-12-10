@@ -106,6 +106,38 @@ def test_delete_takes_everything_and_nulls_references(conn, make_user):
                         (other["telegram_id"],)).fetchone()[0] == 0
 
 
+def test_an_event_participant_and_the_wheel_winner_are_deleted_too(conn, make_user):
+    """10.12 (регрессия к миграции 72): участник события, победитель колеса и получатель бонуса — записи в таблицах
+    событий ссылаются на человека. До исправления удаление такого аккаунта падало по FOREIGN KEY."""
+    from app import events
+    from .test_events_rework import confirm, over, the_team, wheel
+    from .test_features import THU, at
+
+    (owner,), (anya, borya) = the_team(conn, make_user, 2)
+    ev = wheel(conn, owner)
+    for u in (anya, borya):
+        confirm(conn, owner, u, ev, 20, at(THU, "12:00"))
+    events.sync_participants(conn, at(THU, "10:00"))  # оба вступили в событие сами
+    over(conn)
+    t = at(THU, "20:00")
+    events.raffle_invite(conn, owner, ev["id"], key(), now=t)
+    _, spin, _ = events.raffle_spin(conn, owner, ev["id"], False, key(), now=t + timedelta(seconds=1))
+    events.raffle_bonus(conn, owner, ev["id"], 1500, key())
+    winner, other = spin["winner_id"], next(iter({anya["id"], borya["id"]} - {spin["winner_id"]}))
+    assert svc.delete_account(conn, owner, winner, key()) == (True, True)
+    assert svc.get_user(conn, winner) is None and conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    for table, col in (("event_participants", "user_id"), ("event_entries", "user_id"), ("event_prizes", "user_id"),
+                       ("event_raffles", "winner_id"), ("financial_transactions", "user_id")):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {col} = ?", (winner,)).fetchone()[0] == 0, table
+    # the wheel of that event still opens for the other one
+    raffle = events.view(conn, events.get(conn, ev["id"]), svc.get_user(conn, other),
+                         now=t + timedelta(seconds=30))["raffle"]
+    assert raffle["state"] == "done" and all(h["user_id"] != winner for h in raffle["history"])
+    # the second participant goes the same way
+    svc.delete_account(conn, owner, other, key())
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_delete_guards_and_the_grant(conn, make_user):
     owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
     u = make_user(first="Жертв", last="Удаления")
