@@ -987,7 +987,9 @@ def _write_payout(conn, actor: dict, batch_id: int, plan: dict) -> None:
              profile["bank"] if profile else None, profile["recipient"] if profile else None, p["count"],
              p["base"], p["base"], p["bonuses"], p["fines"], p["deductions"], p["total"], p["carried_debt"], p["base"],
              plan["rate"]))
-        payouts.settle_txs(conn, batch_id, p["tx_ids"], actor)
+        # 10.12: a fine or a deduction bigger than this pay is eaten partly — the rest must stay with the
+        # smaller amount (as in the regular payout); before, it kept the whole sum and was taken again in full
+        payouts.settle_txs(conn, batch_id, p["tx_ids"], actor, p.get("partial") or {})
         marked = conn.execute(
             f"""UPDATE alice_tasks SET status = 'paid', payout_id = ?, paid_at = ?
                 WHERE id IN ({','.join('?' * len(p['task_ids']))}) AND status = 'accepted'""",
@@ -1068,11 +1070,12 @@ def edit_payout(conn: sqlite3.Connection, actor: dict, batch_id: int, confirmed:
             raise ServiceError("Сначала измените более позднюю выплату: " + ", ".join(later), 409, "not_latest")
         payouts.snapshot(conn, b, actor, note)
         payouts.revert(conn, b, 1)
+        conn.execute("UPDATE payout_batches SET version = version + 1 WHERE id = ?", (batch_id,))
         plan = reconcile(conn, date.fromisoformat(b["period_from"]), date.fromisoformat(b["period_to"]), confirmed,
                          batch_rate(b), product=b["product"])
         _write_payout(conn, actor, batch_id, plan)
         rates = {**json.loads(b["rates"]), "confirmed": {str(k): v for k, v in confirmed.items()}}
-        conn.execute("""UPDATE payout_batches SET total = ?, rates = ?, version = version + 1, updated_at = ?, updated_by = ?
+        conn.execute("""UPDATE payout_batches SET total = ?, rates = ?, updated_at = ?, updated_by = ?
                         WHERE id = ?""", (plan["total"], json.dumps(rates), now_iso(), actor["telegram_id"], batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ALICE_PAYOUT_EDITED", key=key,
                   old={"total": b["total"]}, new={"batch": batch_id, "total": plan["total"]}, description=note)

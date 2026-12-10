@@ -18,6 +18,7 @@ common one), kept in `pieces` and `rate`; `amount` holds the rubles for the payo
 staff see both. Fines from before the change have no units and keep their rubles (nothing is guessed).
 """
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
@@ -33,6 +34,7 @@ from .timeutil import now_iso, today_local
 TYPES = ("fine", "bonus", "deduction")
 LIVE = ("draft", "pending_admin_approval", "active", "paid", "offset")
 HAPPENED = ("active", "paid", "offset")  # real money events: stats, Excel
+SETTLED = ("paid", "offset")  # taken by «Погасить» or by a payout: history only, never changed again
 TYPE_TITLES = {"fine": "Штраф", "bonus": "Бонус", "deduction": "Вычет", "payout_offset": "Зачёт в выплате"}
 STATUS_TITLES = {
     "draft": "ждёт суммы",
@@ -324,18 +326,58 @@ def _fine_clawback(conn: sqlite3.Connection, tx: dict, actor_tg: int) -> None:
                actor_tg=actor_tg, event_date=day, pieces=tx["pieces"], rate=rate, linked_tx_id=tx["id"])
 
 
+def _eaten_by_payouts(conn: sqlite3.Connection, tx: dict) -> int:
+    """What payouts wrote down as taken from this entry: the sum of TX_PARTIAL (payouts.settle_txs). Only the
+    lines of a payout's current version count — an edited or annulled version gave its part back (payouts.revert)."""
+    total = 0
+    for r in conn.execute("SELECT new_value FROM event_logs WHERE user_id = ? AND event_type = 'TX_PARTIAL'",
+                          (tx["user_id"],)):
+        data = json.loads(r[0] or "{}")
+        if data.get("tx") != tx["id"]:
+            continue
+        live = conn.execute("SELECT status, version FROM payout_batches WHERE id = ?", (data.get("batch"),)).fetchone()
+        if live is not None and live["status"] != "annulled" and live["version"] == data.get("version"):
+            total += int(data.get("taken") or 0)
+    return total
+
+
+def _taken(conn: sqlite3.Connection, tx: dict) -> int:
+    """10.12: what has already been withheld of a fine or a deduction — all of it when it is settled, and of one
+    that is still active the part a payout ate before it ran out (18.11: the remainder is written back with the
+    smaller amount). A fine in units keeps its full price in pieces × rate; one in rubles is read from the journal."""
+    if tx["status"] in SETTLED:
+        return (tx["amount"] or 0) + _eaten_by_payouts(conn, tx)
+    if tx["status"] != "active":
+        return 0
+    full = tx["pieces"] * tx["rate"] if tx["pieces"] and tx["rate"] else 0
+    return max(0, full - (tx["amount"] or 0), _eaten_by_payouts(conn, tx))
+
+
+def _refuse_if_taken(conn: sqlite3.Connection, shift_id: int, sources: tuple[str, ...]) -> None:
+    """10.12: a fine that «Погасить» or a payout already took is history — a new decision about the same shift
+    and the same kind must not charge it a second time (before: the new fine was written next to the old one,
+    or the old one came back active with the new amount)."""
+    taken = [t for t in linked(conn, shift_id, sources) if _taken(conn, t) > 0]
+    if taken:
+        raise ServiceError(
+            f"Этот штраф уже удержан выплатой или погашен ({sum(_taken(conn, t) for t in taken)} ₽) — изменить его "
+            "нельзя. Вернуть деньги можно бонусом, добавить — новым штрафом в «Финансах».", 409, "fine_taken")
+
+
 def _release_linked(conn: sqlite3.Connection, tx_id: int, actor_tg: int, reason: str) -> None:
     """09.12: отмена штрафа/вычета возвращает тренеру/инструктору его долю: открытый связанный вычет
-    гасится, уже удержанный (paid/offset) — возвращается бонусом на ту же сумму."""
+    гасится, уже удержанный (paid/offset) — возвращается бонусом на ту же сумму.
+    10.12: доля, которую выплата уже успела удержать из ещё открытого вычета, возвращается тоже."""
     for r in conn.execute(
             "SELECT * FROM financial_transactions WHERE linked_tx_id = ? AND status IN ('active','paid','offset')",
             (tx_id,)):
         r = dict(r)
+        eaten = _taken(conn, r)
         if r["status"] == "active":
             conn.execute("UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, "
                          "decision_comment = ? WHERE id = ?", (actor_tg, now_iso(), reason, r["id"]))
-        else:
-            record(conn, user_id=r["user_id"], type="bonus", amount=r["amount"],
+        if eaten > 0:
+            record(conn, user_id=r["user_id"], type="bonus", amount=eaten,
                    reason=f"Возврат вычета: {reason}", actor_tg=actor_tg, linked_tx_id=tx_id)
 
 
@@ -364,6 +406,7 @@ def for_employee(tx: dict) -> dict:
 def link_fine(conn: sqlite3.Connection, shift: dict, source: str, units: int, reason: str, actor_tg: int,
               status: str = "active") -> dict:
     """The one live fine of this kind for a shift: replaces an earlier one (e.g. a decision changed)."""
+    _refuse_if_taken(conn, shift["id"], (source,))
     cancel_linked(conn, shift["id"], (source,), actor_tg, "Заменён новым решением")
     return record_fine(conn, user_id=shift["user_id"], units=units, reason=reason, actor_tg=actor_tg,
                        status=status, source=source, shift_id=shift["id"], event_date=shift["shift_date"])
@@ -380,6 +423,10 @@ def final_cancel_draft(conn: sqlite3.Connection, shift: dict, actor_tg: int) -> 
 
 
 def set_final_cancel_amount(conn: sqlite3.Connection, shift: dict, amount: int, actor_tg: int) -> dict:
+    """The amount of a final cancellation's fine. 10.12: a fine that was already taken stays in history —
+    before, a new amount switched it back to active (the person would have paid twice), and zero marked
+    the withheld money as «Без штрафа»."""
+    _refuse_if_taken(conn, shift["id"], ("final_cancel",))
     tx = final_cancel_draft(conn, shift, actor_tg)
     if amount == 0:
         conn.execute("UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, "
@@ -425,6 +472,17 @@ def _target(conn, user_id: int) -> dict:
     return user
 
 
+def _txs_of_key(conn: sqlite3.Connection, key: str) -> list[dict]:
+    """10.12: what a repeated request made — by its own key. Before, «the person's last entry of any kind»
+    came back: another fine or bonus made in between was shown under a foreign id."""
+    row = conn.execute("SELECT new_value FROM event_logs WHERE idempotency_key = ?", (key,)).fetchone()
+    if row is None:
+        return []
+    tx = json.loads(row[0] or "{}").get("tx")
+    found = [get(conn, i) for i in (tx if isinstance(tx, list) else [tx]) if i]
+    return [t for t in found if t is not None]
+
+
 def create(conn: sqlite3.Connection, actor: dict, user_id: int, type: str, amount: int | None, reason: str, key: str,
            event_date: date | None = None, media: str | None = None, units: int | None = None,
            product: str | None = None, alice_task_id: int | None = None) -> TxResult:
@@ -447,9 +505,9 @@ def create(conn: sqlite3.Connection, actor: dict, user_id: int, type: str, amoun
     _check_key(key)
     with transaction(conn):
         if _seen(conn, key):
-            row = conn.execute("SELECT * FROM financial_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
-                               (user_id,)).fetchone()
-            return TxResult(dict(row), False)
+            row = (_txs_of_key(conn, key) or [dict(r) for r in conn.execute(
+                "SELECT * FROM financial_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user_id,))])[0]
+            return TxResult(row, False)
         actor = _fresh_actor(conn, actor)
         target = _target(conn, user_id)
         if target["id"] == actor["id"] and not perms.is_owner(actor):
@@ -511,7 +569,7 @@ def piece_deduction(conn: sqlite3.Connection, actor: dict, user_id: int, day: da
     _check_key(key)
     with transaction(conn):
         if _seen(conn, key):
-            return [dict(r) for r in conn.execute(
+            return _txs_of_key(conn, key) or [dict(r) for r in conn.execute(
                 "SELECT * FROM financial_transactions WHERE user_id = ? AND pieces IS NOT NULL ORDER BY id DESC LIMIT 1",
                 (user_id,))]
         actor = _fresh_actor(conn, actor)

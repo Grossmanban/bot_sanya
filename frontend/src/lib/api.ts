@@ -1073,6 +1073,8 @@ export interface Day {
   points_load: Record<string, number>;
 }
 
+/** 10.12: «как в прошлый раз» — the person's latest shift with a time and a volume, the template of a new booking */
+export interface LastShift { date: string; start_time: string; end_time: string; location: string | null; volume: number }
 export interface Week {
   offset: number;
   start: string;
@@ -1081,6 +1083,7 @@ export interface Week {
   days: Day[];
   /** 01.12: team daily limits — present when the system is enabled */
   limits?: LimitsInfo;
+  last_shift?: LastShift | null;
 }
 
 /** 01.12: an individual «выйти сверх лимита» request */
@@ -1198,7 +1201,13 @@ export interface LeaderboardRow {
   /** 09.12: the viewer's own row — works under the anonymity protections too (no identifiers needed) */
   mine?: boolean;
 }
-export interface Leaderboard { enabled: boolean; protected: boolean; hide_names: boolean; items: LeaderboardRow[] }
+export interface Leaderboard {
+  enabled: boolean; protected: boolean; hide_names: boolean; items: LeaderboardRow[];
+  /** 10.12: «моя сеть» — the rating of the viewer's own network; `network` is set while it is open,
+   * `can_network` — the viewer has a network to filter by */
+  network?: { id: number; name: string } | null;
+  can_network?: boolean;
+}
 /** 10.12: достижения человека из строки рейтинга */
 export interface CareerOcrRow {
   text: string; name: string | null; matched: boolean; user_id: number | null; role: string | null;
@@ -2011,7 +2020,8 @@ export const api = {
   ladderMe: () => request<LadderMe>("/api/ladder/me"),
   ladderHistory: (period: "week" | "month" | "all") => request<LpJournal>(`/api/ladder/me/history?period=${period}`),
   ladderStatusHistory: () => request<{ items: LadderHistoryItem[] }>("/api/ladder/me/status-history"),
-  ladderLeaderboard: () => request<Leaderboard>("/api/ladder/leaderboard"),
+  ladderLeaderboard: (network = false) =>
+    request<Leaderboard>(`/api/ladder/leaderboard${network ? "?network=true" : ""}`),
   ladderUserAchievements: (userId: number) => request<{ name: string; items: UserAchievement[] }>(`/api/ladder/user/${userId}/achievements`),
   ladderMyAchievements: () => request<MyAchievements>("/api/ladder/me/achievements"),
 

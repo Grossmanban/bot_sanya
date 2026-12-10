@@ -188,7 +188,7 @@ function Delta({ d, quiet, className }: { d: number | null; quiet?: boolean; cla
  * 10.12 (hotfix): the card is a button opening the same achievements sheet as the rows — the leaders' medals were
  * not to be seen anywhere (the customer gave the first place an achievement and could not find it in the rating).
  * Under the protection an employee gets no user_id — then the card is not pressable, like a row. */
-function PodiumCard({ r, alone, onOpen }: { r: LeaderboardRow; alone: boolean; onOpen?: () => void }) {
+function PodiumCard({ r, alone, moves = true, onOpen }: { r: LeaderboardRow; alone: boolean; moves?: boolean; onOpen?: () => void }) {
   return (
     <button type="button" disabled={!onOpen} onClick={onOpen}
             className={cn("podium press flex flex-col items-center gap-1.5 rounded-3xl p-3 text-center", alone && "col-start-2",
@@ -202,7 +202,7 @@ function PodiumCard({ r, alone, onOpen }: { r: LeaderboardRow; alone: boolean; o
         {r.lp.total} <span className="text-xs font-semibold text-card-foreground/60">LP</span>
       </span>
       {/* the leaders' moves are the news of the week — the same pill as in the rows, under the balance */}
-      <Delta d={r.week_delta} quiet />
+      {moves && <Delta d={r.week_delta} quiet />}
     </button>
   );
 }
@@ -210,7 +210,7 @@ function PodiumCard({ r, alone, onOpen }: { r: LeaderboardRow; alone: boolean; o
 /** 09.12 (BUG-7): two lines — the name with the status, under it the balance; «защищено» and «бонус» are whole
  * pieces: short of room the second one steps to the next line, a number never breaks inside.
  * 10.12: the row opens the person's achievements sheet; the Telegram profile moved inside it. */
-function RatingRow({ r, onOpen, pinned }: { r: LeaderboardRow; onOpen: () => void; pinned?: boolean }) {
+function RatingRow({ r, onOpen, pinned, moves = true }: { r: LeaderboardRow; onOpen: () => void; pinned?: boolean; moves?: boolean }) {
   const soft = pinned ? "text-primary-foreground/70" : "text-muted-foreground";
   const canOpen = !!r.user_id;
   return (
@@ -245,8 +245,8 @@ function RatingRow({ r, onOpen, pinned }: { r: LeaderboardRow; onOpen: () => voi
           </span>
         )}
       </span>
-      <span className="flex shrink-0 flex-col items-end gap-1">
-        <Delta d={r.week_delta} />
+      <span className={cn("flex shrink-0 flex-col items-end gap-1", !moves && "justify-center")}>
+        {moves && <Delta d={r.week_delta} />}
         {canOpen && <ChevronRight className={cn("size-4", soft)} />}
       </span>
     </button>
@@ -303,10 +303,14 @@ function PersonAchievements({ row, canJump, onJump, onClose }: {
 }
 
 export function LeaderboardView({ onBack }: { onBack?: () => void }) {
-  const { data } = useLoad(() => api.ladderLeaderboard(), []);
+  // 10.12 (этап 3 дорожной карты): «моя сеть» — the rating of one's own network; the general one is the default.
+  // Inside the network the places are its own, so there are no weekly moves there (no misleading dashes)
+  const [scope, setScope] = useState<"all" | "network">("all");
+  const { data } = useLoad(() => api.ladderLeaderboard(scope === "network"), [scope]);
   const [all, setAll] = useState(false);
   const [viewing, setViewing] = useState<LeaderboardRow | null>(null);
   const rows = data?.items ?? [];
+  const moves = !data?.network;
   const podium = [rows.find((r) => r.place === 2), rows.find((r) => r.place === 1), rows.find((r) => r.place === 3)]
     .filter((r): r is LeaderboardRow => !!r);
   const rest = rows.filter((r) => r.place > 3);
@@ -319,30 +323,46 @@ export function LeaderboardView({ onBack }: { onBack?: () => void }) {
   const jump = (r: LeaderboardRow) => {
     if (canJump && r.username && r.telegram_id) { tapHaptic(); openProfile(r.username, r.telegram_id, r.name); }
   };
+  const pick = (next: "all" | "network") => { tapHaptic(); setAll(false); setViewing(null); setScope(next); };
   return (
     <div className="mx-auto max-w-2xl space-y-4">
-      <BackHeader title="Рейтинг команды" onBack={onBack} />
+      <BackHeader title={data?.network ? `Рейтинг сети «${data.network.name}»` : "Рейтинг команды"} onBack={onBack} />
+      {data?.can_network && (
+        <div className="flex flex-wrap gap-2">
+          {([["all", "Вся команда"], ["network", "Моя сеть"]] as const).map(([v, label]) => (
+            <button key={v} type="button" onClick={() => pick(v)} aria-pressed={scope === v}
+                    className={cn("press rounded-full px-3.5 py-2 text-sm font-semibold transition-colors",
+                                  scope === v ? "bg-primary text-primary-foreground" : "bg-card text-muted-foreground shadow-lift")}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {rows.length > 0 && (
         <>
           <p className="text-sm text-muted-foreground">
-            Сортировка по общему балансу LP.
-            {/* 10.12: what the arrows are — the customer did not recognise the indicator */}
-            {" "}↑ 2 — поднялся на 2 места за неделю, ↓ 1 — опустился.
+            {data?.network
+              ? "Только люди вашей сети — места считаются внутри неё."
+              : <>
+                  Сортировка по общему балансу LP.
+                  {/* 10.12: what the arrows are — the customer did not recognise the indicator */}
+                  {" "}↑ 2 — поднялся на 2 места за неделю, ↓ 1 — опустился.
+                </>}
           </p>
           <div className="grid grid-cols-3 items-end gap-2">
             {podium.map((r) => (
-              <PodiumCard key={r.place} r={r} alone={rows.length === 1}
+              <PodiumCard key={r.place} r={r} alone={rows.length === 1} moves={moves}
                           onOpen={r.user_id ? () => { tapHaptic(); setViewing(r); } : undefined} />
             ))}
           </div>
         </>
       )}
       <div className="space-y-2">
-        {list.map((r) => <RatingRow key={r.place} r={r} onOpen={() => { tapHaptic(); setViewing(r); }} />)}
+        {list.map((r) => <RatingRow key={r.place} r={r} moves={moves} onOpen={() => { tapHaptic(); setViewing(r); }} />)}
         {pinned && (
           <>
             <p className="pt-1 text-xs font-semibold text-muted-foreground">Моё место</p>
-            <RatingRow r={pinned} onOpen={() => { tapHaptic(); setViewing(pinned); }} pinned />
+            <RatingRow r={pinned} moves={moves} onOpen={() => { tapHaptic(); setViewing(pinned); }} pinned />
           </>
         )}
         {hidden > 0 && (

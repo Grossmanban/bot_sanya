@@ -492,11 +492,14 @@ def overview(conn: sqlite3.Connection, actor: dict) -> list[dict]:
     return out
 
 
-def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
+def leaderboard(conn: sqlite3.Connection, viewer: dict, network: bool = False) -> dict:
     """The LP ranking (§12–13). Recomputed on every request (no cache) so it is fresh after each LP operation.
     Two independent protections: block_profiles strips identifiers (no profile jump), hide_names replaces the name
     with a stable anonymous number. Staff always see real data; a plain employee gets neither id/username/avatar
-    when either protection is on — the server, not just the UI, closes the profile."""
+    when either protection is on — the server, not just the UI, closes the profile.
+    10.12 (этап 3 дорожной карты): `network` — «моя сеть»: only the viewer's own network, the viewer's own row
+    always included; the places are counted inside the network, so there are no weekly moves here (the snapshot
+    keeps the general places). The filter is the server's: no network of another person reaches the client."""
     from . import achievements  # local: achievements imports ladder
 
     s = app_settings.get_all(conn)
@@ -509,8 +512,14 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
     prev = {r["user_id"]: r["place"] for r in conn.execute(
         "SELECT user_id, place FROM ladder_rank_snapshots WHERE week_start = ?", (prev_ws,))}
     first = ws.isoformat()
+    mine_net = (viewer or {}).get("network_id")
+    net_row = conn.execute("SELECT name FROM networks WHERE id = ?", (mine_net,)).fetchone() if mine_net else None
+    scoped = bool(network and net_row)
+    ranked = _ranked(conn)
+    if scoped:
+        ranked = [u for u in ranked if u["network_id"] == mine_net or u["id"] == viewer["id"]]
     rows = []
-    for place, user in enumerate(_ranked(conn), start=1):
+    for place, user in enumerate(ranked, start=1):
         week_tx = conn.execute(
             """SELECT COALESCE(SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END), 0) AS awarded,
                       COALESCE(SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END), 0) AS deducted
@@ -521,7 +530,7 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
             # 08.12: the ranking is an employee screen — «Имя Ф.» for everyone, anonymity unchanged
             "name": (f"Сотрудник №{user['ladder_anon_no']}" if hide_names else svc.short_name(user)),
             "inactive": user["account_state"] == "paused" or user["work_status"] == "not_working",
-            "week_delta": (prev[user["id"]] - place) if user["id"] in prev else None,
+            "week_delta": None if scoped else ((prev[user["id"]] - place) if user["id"] in prev else None),
             "week": {"awarded": week_tx["awarded"], "deducted": week_tx["deducted"],
                      "net": week_tx["awarded"] - week_tx["deducted"]},
             "achievements": achievements.top5(conn, user["id"]),
@@ -531,7 +540,9 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
         if not protected:
             item.update({"user_id": user["id"], "telegram_id": user["telegram_id"], "username": user["username"]})
         rows.append(item)
-    return {"enabled": s["ladder_enabled"], "protected": protected, "hide_names": hide_names, "items": rows}
+    return {"enabled": s["ladder_enabled"], "protected": protected, "hide_names": hide_names, "items": rows,
+            "network": {"id": mine_net, "name": net_row["name"]} if scoped else None,
+            "can_network": net_row is not None}
 
 
 def list_recommendations(conn: sqlite3.Connection, status: str | None = None) -> list[dict]:

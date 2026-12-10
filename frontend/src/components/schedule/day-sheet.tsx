@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Clock3, Coins, LoaderCircle, MapPin } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
-import { api, type Day, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
+import { api, type Day, type LastShift, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
 import { STATUS_META, WEEKDAYS, bonusText, dayMonth, dayState, parseDay, rub, timeRange, weekdaysText } from "@/lib/format";
 import { readLocal, useAction, writeLocal } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
@@ -36,6 +36,8 @@ export interface DetailProps {
   onOpenProfile: () => void;
   /** 01.12: the team-limit picture of this day (null when the system is off) */
   limit?: LimitDay | null;
+  /** 10.12: the person's latest shift — a new booking starts from it («как в прошлый раз») */
+  lastShift?: LastShift | null;
 }
 
 /** «22:00» out of the deadline's ISO. */
@@ -108,10 +110,23 @@ export function DaySheet({ day, onClose, ...props }: DetailProps & { day: Day | 
 }
 
 /** Everything about one day: who works when, my shift and its actions. */
-export function DayDetail({ day, user, pricing, locations, points, onChanged, onOpenProfile, limit }: DetailProps & { day: Day }) {
+export function DayDetail({ day, user, pricing, locations, points, onChanged, onOpenProfile, limit, lastShift }: DetailProps & { day: Day }) {
   const shift = day.my_shift;
   const [mode, setMode] = useState<Mode>(shift ? "view" : "create");
-  const [form, setForm] = useState<FormState>(() => initialForm(null, readLocal("last-location") ?? undefined));
+  // 10.12 (этап 6 дорожной карты): «как в прошлый раз» — a new booking starts from the person's latest shift:
+  // time, point and volume are already filled in. A point that is full on this day isn't suggested
+  const template = useMemo(() => {
+    const last = lastShift ?? null;
+    if (!last) return null;
+    // the point is the manager's to assign — the old one isn't shown as «assigned»
+    if (pricing.point_locked || !last.location) return { ...last, location: null };
+    const point = points.find((p) => p.name.toLocaleLowerCase("ru") === last.location!.toLocaleLowerCase("ru"));
+    const full = !!point?.capacity && (day.points_load?.[point.name] ?? 0) >= point.capacity;
+    // a point that has been closed since isn't among the offered ones — the person picks another
+    const gone = points.length > 0 && !point;
+    return full || gone ? { ...last, location: null } : last;
+  }, [lastShift, day, points, pricing.point_locked]);
+  const [form, setForm] = useState<FormState>(() => initialForm(template, readLocal("last-location") ?? undefined));
   const [confirm, setConfirm] = useState<null | "cancel">(null);
   const [message, setMessage] = useState("");
   const [requesting, setRequesting] = useState(false);
@@ -124,7 +139,7 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
   const stateKey = `${day.date}:${shift?.id ?? "none"}:${shift?.status ?? "none"}`;
   useEffect(() => {
     setMode(shift ? "view" : "create");
-    setForm(initialForm(null, readLocal("last-location") ?? undefined));
+    setForm(initialForm(template, readLocal("last-location") ?? undefined));
     setConfirm(null);
   }, [stateKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -282,6 +297,9 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
           )}
           {mode === "create" && day.is_today && (
             <Notice tone="wait">Запись на сегодня срочная: администратор подтвердит её в боте.</Notice>
+          )}
+          {mode === "create" && template && (
+            <p className="text-sm text-muted-foreground">Как в прошлый раз — поменяйте, если нужно</p>
           )}
           {blocked && (
             <Notice tone="cancel">

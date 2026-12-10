@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   CalendarCheck, CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
-  Lock, MapPin, Megaphone, PhoneCall, RefreshCw, Search, Settings, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, type LucideIcon,
+  Lock, MapPin, Megaphone, PhoneCall, RefreshCw, Search, Settings, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
+  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,8 @@ import { Pane, usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
 import { DayLanes, DayTrack, type Lane } from "../day-line";
 import { AdminShiftSheet, type EditableShift } from "./admin-shift-sheet";
-import { TeamSection } from "./team-section";
+import { TeamSection, MemberSheet } from "./team-section";
+import { Avatar } from "../avatar";
 import { CallListSection } from "./call-list-section";
 import { PlanFactBar } from "./shortfall";
 import { ReportsSection } from "./reports";
@@ -213,7 +215,8 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   /** The content of one section (asked for the open one only; the pane keeps it for the next time). */
   function screen(id: Section) {
     switch (id) {
-      case "decisions": return <DecisionsSection counts={counts} visible={visible} onOpen={setSection} tabLabel={tabLabel} />;
+      case "decisions": return <DecisionsSection counts={counts} visible={visible} onOpen={setSection} tabLabel={tabLabel}
+                                                 me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
       case "raspred": return <RaspredSection version={version} onEdit={setEditing} />;
       case "assign": return <AssignSection version={version} me={me} onEdit={setEditing} />;
       case "limits": return <LimitsSection onChanged={() => setVersion((v) => v + 1)} />;
@@ -359,17 +362,96 @@ const SHORT: Partial<Record<Section, string>> = { assign: "Точки", analytic
 const HOME: Section[] = ["team", "calllist", "assign", "day", "reports", "payouts", "analytics", "broadcast", "settings"];
 const EMOJI = /^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+\s*/u;
 
+/** 10.12 (этап 4 дорожной карты): поиск на главной руководителя — раздел по названию, человек по имени или
+ * @username; карточка человека открывается прямо отсюда. Список людей грузится при первом обращении к полю. */
+function HomeSearch({ visible, onOpen, me, caps, onChanged }: {
+  visible: Set<Section>; onOpen: (s: Section) => void; me: User; caps: Capability[]; onChanged: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [selected, setSelected] = useState<User | null>(null);
+  const needle = q.trim().toLowerCase();
+  const sections = !needle ? [] : SECTIONS.filter((s) => visible.has(s.id) && s.id !== "decisions"
+    && (s.label.toLowerCase().includes(needle) || (SHORT[s.id] ?? "").toLowerCase().includes(needle))).slice(0, 5);
+  return (
+    <section className="rounded-3xl bg-card p-4 shadow-lift">
+      <label className="flex h-12 items-center gap-2 rounded-2xl bg-muted px-4">
+        <Search className="size-4 shrink-0 text-muted-foreground" />
+        <input className="w-full bg-transparent text-[15px] outline-none placeholder:text-muted-foreground"
+               placeholder="Найти раздел или сотрудника" value={q} onChange={(e) => setQ(e.target.value)}
+               onFocus={() => setTouched(true)} />
+        {q && (
+          <button type="button" aria-label="Очистить" onClick={() => setQ("")}
+                  className="press grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-card">
+            <X className="size-4" />
+          </button>
+        )}
+      </label>
+      {needle && (
+        <div className="mt-2 space-y-1">
+          {sections.map((s) => {
+            const Icon = SECTION_ICON[s.id] ?? LayoutGrid;
+            return (
+              <button key={s.id} type="button" onClick={() => { tapHaptic(); setQ(""); onOpen(s.id); }}
+                      className="press flex w-full items-center gap-3 rounded-2xl p-2 text-left hover:bg-muted/60">
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-foreground">
+                  <Icon className="size-4" />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{s.label}</span>
+                <span className="text-xs text-muted-foreground">раздел</span>
+              </button>
+            );
+          })}
+          {touched && <People needle={needle} onPick={(u) => { setSelected(u); setQ(""); }} />}
+        </div>
+      )}
+      {selected && (
+        <MemberSheet user={selected} me={me} caps={caps} onClose={() => setSelected(null)}
+                     onChanged={() => { setSelected(null); onChanged(); }} onUpdated={() => undefined} />
+      )}
+    </section>
+  );
+}
+
+/** The people matching the letters typed — the first eight. */
+function People({ needle, onPick }: { needle: string; onPick: (u: User) => void }) {
+  const { data, loading, error } = useLoad(() => api.admin.team(), []);
+  const found = useMemo(() => (data?.items ?? []).filter((u) =>
+    u.name.toLowerCase().includes(needle) || (u.username ?? "").toLowerCase().includes(needle)), [data, needle]);
+  if (error) return <p className="px-2 py-2 text-sm text-muted-foreground">Список людей сейчас недоступен.</p>;
+  if (loading && !data) return <p className="px-2 py-2 text-sm text-muted-foreground">Ищем…</p>;
+  if (found.length === 0) return <p className="px-2 py-2 text-sm text-muted-foreground">Сотрудника с таким именем нет.</p>;
+  return (
+    <>
+      {found.slice(0, 8).map((u) => (
+        <button key={u.id} type="button" onClick={() => { tapHaptic(); onPick(u); }}
+                className="press flex w-full items-center gap-3 rounded-2xl p-2 text-left hover:bg-muted/60">
+          <Avatar user={u} className="size-9 shrink-0 rounded-xl text-xs" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[15px] font-semibold">{u.name}</span>
+            <span className="block truncate text-xs text-muted-foreground">
+              {[u.network, u.username ? `@${u.username}` : null].filter(Boolean).join(" · ")}
+            </span>
+          </span>
+        </button>
+      ))}
+    </>
+  );
+}
+
 /** §27 «Решения»: everything that waits for this person's decision (the same counts and words as the bot's /pending).
  * 09.12 — the manager's home: what waits as tiles with the number large, under them the short way to the main
  * sections. Before it was a list of lines with small numbers. A tile opens the section where it is decided. */
-function DecisionsSection({ counts, visible, onOpen, tabLabel }: {
+function DecisionsSection({ counts, visible, onOpen, tabLabel, me, caps, onChanged }: {
   counts: ReportCounts | null; visible: Set<Section>; onOpen: (s: Section) => void; tabLabel: string;
+  me: User; caps: Capability[]; onChanged: () => void;
 }) {
   if (!counts) return <Skeleton className="h-48 rounded-3xl" />;
   const rows = PENDING_LABELS.filter(([k]) => (Number(counts[k]) || 0) > 0);
   const quick = HOME.filter((id) => visible.has(id));
   return (
     <div className="space-y-5">
+      <HomeSearch visible={visible} onOpen={onOpen} me={me} caps={caps} onChanged={onChanged} />
       <section className="space-y-3">
         <div>
           <h2 className="font-display text-xl font-semibold">Ждут решения</h2>

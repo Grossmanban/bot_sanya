@@ -142,6 +142,12 @@ export function planText(s: { location: string | null; volume: number | null }, 
 
 export const isGoing = (s: Shift | null) => !!s && (s.status === "active" || s.status === "restored");
 
+/** 10.12: the pay of a shift whose report is accepted — the rouble twin of the limits' «Сделано» (the same states
+ *  as `limits.ACCEPTED` on the server). 0 while the report waits, for a trainee's shift and without a fact. */
+const ACCEPTED_REPORT: readonly string[] = ["approved", "auto_approved", "approved_team"];
+export const accepted = (s: Shift | null | undefined) => !!s && ACCEPTED_REPORT.includes(s.report_state ?? "");
+export const earnedPay = (s: Shift | null | undefined) => (s && accepted(s) && !s.training && s.fact_pay != null ? s.fact_pay : 0);
+
 /** «не работает 12 дн.» — how long a person has been off (null — just today or unknown). */
 export function offFor(days: number | null | undefined): string | null {
   if (days == null) return null;

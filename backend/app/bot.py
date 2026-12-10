@@ -268,6 +268,22 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
     async def registration_send_stale(call: CallbackQuery):
         await call.answer("Начните регистрацию заново: /start", show_alert=True)
 
+    async def stamp_card(call: CallbackQuery, verdict_text: str) -> None:
+        """The verdict under the card and the answer to the press. 10.12: a card that can't be edited any more
+        (older than Telegram's 48 hours, deleted) must not cut off what follows — the decision is already saved,
+        the person still has to be told. Before, the error stopped the handler right there."""
+        try:
+            await call.message.edit_text(
+                f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
+                parse_mode="HTML",
+            )
+        except Exception:
+            log.debug("could not mark the decision on the card", exc_info=True)
+        try:
+            await call.answer(verdict_text)
+        except Exception:
+            log.debug("could not answer the press", exc_info=True)
+
     @router.callback_query(F.data.startswith("reg:"))
     async def registration_decide(call: CallbackQuery):
         actor = allowed(call.from_user.id, "registrations")
@@ -284,12 +300,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
             status = {"approved": "уже одобрена", "rejected": "уже отклонена"}.get(user["status"], user["status"])
             await call.answer(f"Заявка {status}", show_alert=True)
             return
-        verdict_text = "✅ Принята" if approve else "❌ Отклонена"
-        await call.message.edit_text(
-            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
-            parse_mode="HTML",
-        )
-        await call.answer(verdict_text)
+        await stamp_card(call, "✅ Принята" if approve else "❌ Отклонена")
         await set_menu(call.bot, user["telegram_id"], user)
         await notifier.access_changed(user, "pending", open_app_keyboard(), actor)
 
@@ -309,12 +320,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         if not result.changed:
             await call.answer(f"Уже решено: {notify.svc_status_ru(result.shift['status'])}", show_alert=True)
             return
-        verdict_text = "✅ Разрешено" if approve else "⛔ Запрещено"
-        await call.message.edit_text(
-            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
-            parse_mode="HTML",
-        )
-        await call.answer(verdict_text)
+        await stamp_card(call, "✅ Разрешено" if approve else "⛔ Запрещено")
         await notifier.urgent_decided(result.shift, approve)
 
     # ------------------------------------------------------------ team-limit exceptions (01.12)
@@ -336,12 +342,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         if not changed:
             await call.answer("Уже решено", show_alert=True)
             return
-        verdict_text = "✅ Разрешено" if approve else "⛔ Отклонено"
-        await call.message.edit_text(
-            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
-            parse_mode="HTML",
-        )
-        await call.answer(verdict_text)
+        await stamp_card(call, "✅ Разрешено" if approve else "⛔ Отклонено")
         await notifier.limit_request_decided(row, actor)
 
     # ------------------------------------------------------------ LADDER status recommendations (01.12)
@@ -364,12 +365,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         if not changed:
             await call.answer("Уже решено", show_alert=True)
             return
-        verdict_text = "✅ Подтверждено" if approve else "⛔ Отклонено"
-        await call.message.edit_text(
-            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
-            parse_mode="HTML",
-        )
-        await call.answer(verdict_text)
+        await stamp_card(call, "✅ Подтверждено" if approve else "⛔ Отклонено")
         if approve and history:
             user = svc.get_user(conn, rec["user_id"])
             await notifier.ladder_status_changed(user, history)
@@ -394,12 +390,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         if not changed:
             await call.answer("Уже решено", show_alert=True)
             return
-        verdict_text = "🏅 Выдано" if approve else "⛔ Отклонено"
-        await call.message.edit_text(
-            f"{call.message.html_text}\n\n<b>{verdict_text}</b> — {escape(call.from_user.full_name)}",
-            parse_mode="HTML",
-        )
-        await call.answer(verdict_text)
+        await stamp_card(call, "🏅 Выдано" if approve else "⛔ Отклонено")
         if approve and info:
             await notifier.achievement_confirmed(svc.get_user(conn, claim["user_id"]), info["achievement"], None)
 
@@ -440,7 +431,10 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
             return
         ok, text = await apply_penalty(call.from_user.id, call.from_user.full_name, int(shift_id), int(amount))
         if ok:
-            await call.message.edit_text(f"{call.message.html_text}\n\n<b>{escape(text)}</b>", parse_mode="HTML")
+            try:
+                await call.message.edit_text(f"{call.message.html_text}\n\n<b>{escape(text)}</b>", parse_mode="HTML")
+            except Exception:  # the card is too old or gone — the fine is already set and the person is told
+                log.debug("could not mark the fine on the card", exc_info=True)
         await call.answer(text, show_alert=True)
 
     @router.message(StateFilter(PenaltyInput.amount), F.text)

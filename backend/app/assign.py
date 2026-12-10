@@ -29,6 +29,7 @@ from .timeutil import now_iso, today_local
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 SOURCE = "location_bonus"  # financial_transactions.source of the allowance
 CORRECTED = "Факт исправлен — надбавка пересчитана"
+WITHDRAWN = "Отчёт не принят — надбавка снята"
 # broadcasts.audience of a sent schedule notice: «assign:<date>:<all|point>»
 ASSIGN_AUDIENCE = "assign"
 ASSIGN_VARIABLES = ("имя", "дата", "точка", "коллеги", "надбавка", "отправитель", "распределение")
@@ -46,11 +47,13 @@ def _point(conn, location: str | None) -> dict | None:
 
 def _refused_by_hand(conn, shift_id: int) -> bool:
     """The allowance of this shift was annulled by a person, not by a correction of the fact (those carry
-    CORRECTED as their comment) — it stays annulled whatever happens to the fact later."""
+    CORRECTED as their comment) or by the report being sent back (WITHDRAWN) — it stays annulled whatever
+    happens to the fact later."""
     last = conn.execute(
         "SELECT status, decision_comment FROM financial_transactions WHERE shift_id = ? AND source = ? "
         "ORDER BY id DESC LIMIT 1", (shift_id, SOURCE)).fetchone()
-    return last is not None and last["status"] == "cancelled" and last["decision_comment"] != CORRECTED
+    return (last is not None and last["status"] == "cancelled"
+            and last["decision_comment"] not in (CORRECTED, WITHDRAWN))
 
 
 def award(conn, shift: dict, actor_tg: int, key: str, corrected: bool = False) -> dict | None:
@@ -58,7 +61,8 @@ def award(conn, shift: dict, actor_tg: int, key: str, corrected: bool = False) -
     non-training fact). One live bonus per shift: a repeated button or a re-approval never pays twice.
     `corrected` — the manager has just entered the fact by hand over an approved one: the bonus follows the new
     figure — re-made by the new step, annulled when the step is no longer reached, made when there was none to
-    reach before. One thing never happens: a bonus a person annulled by hand doesn't come back.
+    reach before. One thing never happens: a bonus a person annulled by hand doesn't come back (10.12: not by
+    a re-approval after the report was returned either).
     Returns the transaction made or None (no point, no steps, the weekday doesn't count, the step isn't reached)."""
     if shift.get("training"):  # a trainee's day is not paid — and earns no allowance
         return None
@@ -72,7 +76,7 @@ def award(conn, shift: dict, actor_tg: int, key: str, corrected: bool = False) -
         conn.execute(
             "UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, decision_comment = ? "
             "WHERE id = ?", (actor_tg, now_iso(), CORRECTED, live[0]["id"]))
-    elif corrected and _refused_by_hand(conn, shift["id"]):
+    elif _refused_by_hand(conn, shift["id"]):
         return None
     if tier is None:
         return None
@@ -83,6 +87,24 @@ def award(conn, shift: dict, actor_tg: int, key: str, corrected: bool = False) -
               shift_id=shift["id"],
               new={"tx": tx["id"], "amount": tier["amount"], "from": tier["from"], "point": point["name"]})
     return tx
+
+
+def withdraw(conn, shift: dict, actor_tg: int) -> list[dict]:
+    """10.12: the approval is taken back — the report is returned for fixing or fined — and the day's allowance
+    goes with it: the live bonus is annulled, the next approval makes it again. One already taken by a payout
+    (paid/offset) is history, as everywhere. Runs inside the caller's transaction; returns what was annulled."""
+    done = []
+    for t in finance.linked(conn, shift["id"], (SOURCE,)):
+        if t["status"] != "active":
+            continue
+        conn.execute(
+            "UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, decision_comment = ? "
+            "WHERE id = ?", (actor_tg, now_iso(), WITHDRAWN, t["id"]))
+        log_event(conn, user_id=shift["user_id"], actor_id=actor_tg, event_type="LOCATION_BONUS_WITHDRAWN",
+                  key=svc.new_key(), shift_id=shift["id"], old={"tx": t["id"], "amount": t["amount"]},
+                  description=WITHDRAWN)
+        done.append(finance.get(conn, t["id"]))
+    return done
 
 
 # ---------------------------------------------------------------- who may distribute whom

@@ -108,6 +108,7 @@ export function ScheduleScreen({
     points: pointsList.data?.items ?? [],
     onChanged: reload,
     onOpenProfile,
+    lastShift: week?.last_shift,
   };
 
   return (

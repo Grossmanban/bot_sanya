@@ -64,6 +64,16 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
             except Exception:
                 log.exception("job %s failed", name)
 
+    async def safe(name: str, fn, *args):
+        """10.12: one periodic job failing must not starve the ones after it — before, an error in the middle of the
+        tick (one notice, one task) threw the rest out of it, every tick again. The error is logged, the tick goes on."""
+        try:
+            return await fn(*args)
+        except Exception:
+            log.exception("job %s failed", name)
+            ran.append(f"{name}:failed")
+            return None
+
     await daily("eve_reminder", cfg["eve_reminder_enabled"], cfg["eve_reminder_time"],
                 lambda: eve_reminders(conn, notifier, today + timedelta(days=1)))
     await daily("auto_raspred", cfg["auto_raspred_enabled"], cfg["auto_raspred_time"],
@@ -87,7 +97,7 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
 
         for c in achievements.detect(conn):
             ran.append("achievement")
-            await notifier.achievement_claim_new(c)
+            await safe("achievement", notifier.achievement_claim_new, c)
     await daily("daily_mark_reminder", cfg["daily_mark_enabled"], cfg["daily_mark_reminder_time"],
                 lambda: notifier.mark_reminders(violations.unmarked(conn, today + timedelta(days=1)), today + timedelta(days=1),
                                                 cfg["daily_mark_deadline"]))
@@ -101,16 +111,18 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     await daily("report_digest", cfg["report_digest_enabled"], cfg["report_digest_time"],
                 lambda: report_digest(conn, notifier, today, cfg["report_digest_to"]))
     since = reports_since(conn, today)
-    if cfg["fact_request_enabled"] and await fact_requests(conn, notifier, now, cfg["fact_request_delay"], since):
+    if cfg["fact_request_enabled"] and await safe("fact_request", fact_requests, conn, notifier, now,
+                                                  cfg["fact_request_delay"], since):
         ran.append("fact_request")
-    if cfg["report_reminder_enabled"] and await report_reminders(conn, notifier, now, cfg["report_reminder_lead"], since):
+    if cfg["report_reminder_enabled"] and await safe("report_reminder", report_reminders, conn, notifier, now,
+                                                     cfg["report_reminder_lead"], since):
         ran.append("report_reminder")
-    if await no_shows(conn, notifier, now, since):
+    if await safe("no_show", no_shows, conn, notifier, now, since):
         ran.append("no_show")
     # ТЗ 28.10 §14: an urgent request for a day that has passed can't be decided any more — it closes by itself
     for shift in svc.expire_urgent(conn, today):
         ran.append("urgent_expired")
-        await notifier.urgent_expired(shift)
+        await safe("urgent_expired", notifier.urgent_expired, shift)
     # 01.12: an approved over-limit exception nobody used by the end of its date expires (once)
     from . import limits
 
@@ -119,40 +131,44 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     for event in events.finish_due(conn, now):
         ran.append("event_finished")
         if event["visibility"] != "hidden":  # a hidden event finishes quietly
-            await notifier.event_finished(event)
+            await safe("event_finished", notifier.event_finished, event)
     # 19.11: a broadcast's read deadline passed — the unread ones get the fine the author set (once per broadcast)
-    for done in await broadcasts.enforce_deadlines(conn, notifier, now):
+    for done in await safe("ack_fine", broadcasts.enforce_deadlines, conn, notifier, now) or []:
         ran.append(f"ack_fine:{done['broadcast']}x{done['fined']}")
     # 19.11: grouped staff notifications — each chat's queued notices go as one digest at most once per the
     # configured interval; during the quiet hours they only accumulate and come right after they end
     if not digest.quiet_now(conn, now) and _every(conn, "digest_flush", now, minutes=int(cfg["staff_digest_every_min"])):
-        messaged = await digest.flush(conn, notifier, now)
+        messaged = await safe("digest", digest.flush, conn, notifier, now) or 0
         if messaged:
             ran.append(f"digest:{messaged}")
     # recruiting: training reminders and trainees who reached a stage (each once)
     for application, kind in recruiting.training_reminders(conn, now):
         ran.append("training_reminder")
-        await notifier.training_reminder(application, kind)
+        await safe("training_reminder", notifier.training_reminder, application, kind)
     for application in recruiting.reached(conn):
         ran.append("stage_reached")
-        await notifier.stage_reached(application)
+        await safe("stage_reached", notifier.stage_reached, application)
     # ТЗ 27.10 §26–27: the daily check of both groups, and personal invitations when someone reaches a group
     if notifier.bot is not None and any(groups.chat(conn, k) for k in groups.KINDS):
         await daily("groups_check", True, cfg["groups_check_time"], lambda: groups.check(conn, notifier.bot))
         if _every(conn, "groups_auto", now, minutes=10):
-            for _ in await groups.auto_invites(conn, notifier.bot, notifier.group_invited):
+            for _ in await safe("group_invite", groups.auto_invites, conn, notifier.bot, notifier.group_invited) or []:
                 ran.append("group_invite")
     # ТЗ 27.10 §36: an execution whose photos didn't reach the group is sent again (never left as «sent»)
     # 18.11: the products are switched off — no retries, no queries (tasks stay as they are)
     if notifier.bot is not None and products.PRODUCTS_ENABLED and _every(conn, "alice_retry", now, minutes=10):
         for task_id in alice.to_retry(conn):
-            task = await alice.deliver(conn, notifier.bot, task_id, notifier)
+            task = await safe("alice_sent", alice.deliver, conn, notifier.bot, task_id, notifier)
             if task and task["status"] == "moderation":
                 ran.append("alice_sent")
-    done = goals.check_completions(conn, today, now)
+    try:
+        done = goals.check_completions(conn, today, now)
+    except Exception:
+        log.exception("job goals failed")
+        done = []
     if done:
         ran.append("goals")
-        await notifier.goals_completed(done)
+        await safe("goals", notifier.goals_completed, done)
     return ran
 
 

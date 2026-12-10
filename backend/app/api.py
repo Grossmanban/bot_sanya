@@ -1791,8 +1791,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"items": ladder.status_history(conn, user["id"], staff_view=False)}
 
     @api.get("/ladder/leaderboard")
-    async def ladder_leaderboard(user: dict = Depends(current_user)):
-        return ladder.leaderboard(conn, user)
+    async def ladder_leaderboard(user: dict = Depends(current_user), network: bool = False):
+        """10.12: `network=true` — «моя сеть»: the rating of the viewer's own network (their own row included)."""
+        return ladder.leaderboard(conn, user, network)
 
     @api.get("/ladder/me/achievements")
     async def ladder_my_achievements(user: dict = Depends(current_user)):

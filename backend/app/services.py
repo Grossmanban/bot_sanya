@@ -1071,7 +1071,23 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
     from . import limits as limits_mod
 
     return {"offset": offset, "start": first, "end": last, "today": today.isoformat(), "days": result,
-            "limits": limits_mod.week_limits(conn, user, days)}
+            "limits": limits_mod.week_limits(conn, user, days),
+            # 10.12 (этап 6 дорожной карты): «как в прошлый раз» — a new booking starts from this
+            "last_shift": last_shift_template(conn, user["id"], today)}
+
+
+def last_shift_template(conn, user_id: int, today: date | None = None) -> dict | None:
+    """10.12: the person's latest shift that has a time and a volume — the template of a next booking (time,
+    point and volume are filled in at once). The cancelled ones count too: the habit is what matters, not the
+    outcome. Null for a person without such shifts — the form keeps its plain defaults."""
+    row = conn.execute(
+        """SELECT shift_date, start_time, end_time, location, volume FROM shifts
+           WHERE user_id = ? AND shift_date <= ? AND start_time IS NOT NULL AND volume > 0 AND training = 0
+             AND status NOT IN ('withdrawn', 'removed')
+           ORDER BY shift_date DESC, id DESC LIMIT 1""",
+        (user_id, (today or today_local()).isoformat())).fetchone()
+    return {"date": row["shift_date"], "start_time": row["start_time"], "end_time": row["end_time"],
+            "location": row["location"], "volume": row["volume"]} if row else None
 
 
 def history(conn, user: dict, weeks_back: int, today: date | None = None) -> list[dict]:

@@ -3,7 +3,7 @@
 import { useRef } from "react";
 import { Camera, Check, ChevronLeft, ChevronRight, Lock, RotateCcw } from "lucide-react";
 import type { Day, LimitDay, Week } from "@/lib/api";
-import { STATUS_META, WEEKDAYS_SHORT, dayMonth, dayState, isGoing, parseDay, planText, plural, rub, timeRange, weekRange } from "@/lib/format";
+import { STATUS_META, WEEKDAYS_SHORT, accepted, dayMonth, dayState, earnedPay, isGoing, parseDay, planText, plural, rub, timeRange, weekRange } from "@/lib/format";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { LIMITS } from "./limits-hero";
@@ -36,6 +36,12 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
     : going.length
       ? `${going.length} ${plural(going.length, "смена", "смены", "смен")} · ${volume} шт.${pay ? ` · ≈ ${rub(pay)}` : ""}`
       : offset === 0 ? "Выходов на этой неделе нет" : "Выходов на следующей неделе нет";
+
+  // 10.12: «Сколько я заработал на этой неделе» (решение заказчика 09.12) — the pay of the week's accepted reports,
+  // one line under the summary. Only on the current week, and only when there is a shift to earn on or one already
+  // paid: a week without shifts says so in the summary, and the next one can't have been paid yet
+  const earned = week?.days.reduce((s, d) => s + earnedPay(d.my_shift), 0) ?? 0;
+  const showEarned = offset === 0 && !!week?.days.some((d) => isGoing(d.my_shift) || accepted(d.my_shift));
 
   const limit = info?.week?.limit ?? null;
   const requested = info?.week?.requested ?? null;
@@ -85,8 +91,15 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
         </div>
       </div>
 
+      {showEarned && (
+        <div className="mt-4 flex items-baseline justify-between gap-3">
+          <span className="text-[13px] font-medium text-hero-muted">Заработано по отчётам</span>
+          <span className={cn("text-sm font-semibold tabular", !earned && "text-hero-muted")}>{rub(earned)}</span>
+        </div>
+      )}
+
       {info && (
-        <div className="mt-4">
+        <div className={cn("mt-4", showEarned && "mt-3")}>
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-[13px] font-medium text-hero-muted">Лимит недели</span>
             <span className="text-sm font-semibold tabular">

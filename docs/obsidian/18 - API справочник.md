@@ -40,6 +40,8 @@
 (`enabled, show_numbers, is_staff, week{done, requested, limit}, days[{date, limit, reserved, available, done, over, state, my_request}]`).
 Запросы исключения: `POST /api/limit-requests` `{date, volume, comment?, idempotency_key}` (409 `already_pending`,
 409 `limits_off`), `POST /api/limit-requests/{id}/cancel` (своя, только pending), `GET /api/limit-requests/mine`.
+10.12: `GET /api/schedule/week` несёт `last_shift` — последняя смена человека с временем и объёмом (`{date, start_time,
+end_time, location, volume}` или `null`), шаблон новой записи «как в прошлый раз» ([[04 - Смены и график]]).
 
 ## Контакты для связи и «Обзвон» (10.12)
 
@@ -214,7 +216,10 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 (статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей) ·
 `GET /api/ladder/leaderboard` (место/статус/LP/недельная динамика; имя — «Имя Ф.» для всех смотрящих (08.12);
 при защите не-стаффу без идентификаторов, при `ladder_hide_names` — анонимные имена; в каждой строке `mine` —
-строка самого смотрящего, 09.12, есть и при защите — идентификаторов не отдаёт).
+строка самого смотрящего, 09.12, есть и при защите — идентификаторов не отдаёт). 10.12: параметр `?network=true` —
+рейтинг «моя сеть»: только сеть смотрящего (его строка всегда есть), места считаются внутри сети, `week_delta`
+всегда `null` (снимок прошлой недели хранит общие места), в ответе `network {id, name}`; `network: null`, если у
+человека нет сети (общий рейтинг), `can_network` — есть ли у него сеть ([[24 - LADDER (статусы, LP, достижения)]]).
 Админ: `GET /api/admin/ladder` (право `ladder`; обзор людей) · `GET /api/admin/ladder/recommendations?status=` ·
 `POST /api/admin/ladder/recommendations/{id}/decide` `{approve, target_status?, reason?, idempotency_key}`
 (повышение — на предложенный статус, 409 `lp_insufficient`; понижение — целевой ниже текущего) ·
@@ -243,6 +248,12 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
+- 2026-12-10 (вторая машина, упрощения) — `GET /api/schedule/week`: поле `last_shift` (шаблон новой записи «как в прошлый
+  раз»); `GET /api/ladder/leaderboard?network=true` — рейтинг своей сети, в ответе `network` и `can_network`.
+- 2026-12-10 (вторая машина, деньги) — изменение штрафа или суммы окончательной отмены, которые уже удержаны выплатой или
+  погашены, — 409 `fine_taken` с подсказкой; `payouts.edit`/`annul` возвращают факту сниженное выплатой значение и приводят
+  его к новой оплаченной сумме (`FACT_RESTORED_BY_PAYOUT`), события `TX_PARTIAL` (съеденная выплатой часть долга) и
+  `LOCATION_BONUS_WITHDRAWN` (надбавка снята при возврате отчёта на доработку или штрафе) — [[06 - Финансы, ставки и вычеты]], [[07 - Выплаты и реквизиты]].
 - 2026-12-10 (вторая машина, контакты и «Обзвон») — новые маршруты `GET/POST /api/me/contacts`, `GET/PUT /api/admin/users/{uid}/contacts`,
   `GET /api/admin/call-list`, `POST /api/admin/call-list/{uid}/call|result|schedule|ask-number`, `GET /api/admin/call-list/{uid}/history`;
   `GET /api/admin/team` читает состояния, анкеты и доступ к обучению одним проходом по команде; `GET /api/admin/profile-requests`

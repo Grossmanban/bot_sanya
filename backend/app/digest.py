@@ -87,9 +87,9 @@ async def flush(conn: sqlite3.Connection, notifier, now: datetime | None = None)
     rows = [dict(r) for r in conn.execute("SELECT * FROM notify_queue ORDER BY id")]
     if not rows:
         return 0
-    by_chat: dict[int, dict[str, list[str]]] = {}
+    by_chat: dict[int, dict[str, list[tuple[int, str]]]] = {}
     for r in rows:
-        by_chat.setdefault(r["chat_id"], {}).setdefault(r["category"], []).append(r["text"])
+        by_chat.setdefault(r["chat_id"], {}).setdefault(r["category"], []).append((r["id"], r["text"]))
     stamp = now.strftime("%d.%m %H:%M")
     for chat, sections in by_chat.items():
         # the fixed category order; long digests continue in the next message, the section is named again there
@@ -97,7 +97,7 @@ async def flush(conn: sqlite3.Connection, notifier, now: datetime | None = None)
         chunks: list[str] = []
         current, last_category = head, None
         for category in CATEGORIES:
-            for raw in sections.get(category, []):
+            for _, raw in sections.get(category, []):
                 item = raw if len(raw) <= MAX_ITEM else raw[:MAX_ITEM - 1] + "…"
                 title = f"\n{CATEGORIES[category]}:" if category != last_category else ""
                 if len(current) + len(title) + len(item) + 4 > MAX_MESSAGE:
@@ -109,5 +109,8 @@ async def flush(conn: sqlite3.Connection, notifier, now: datetime | None = None)
         chunks.append(current)
         for chunk in chunks:
             await notifier.send(chat, chunk, silent=silent(conn))
-        conn.execute("DELETE FROM notify_queue WHERE chat_id = ?", (chat,))
+        # 10.12: only the lines that were read are removed — a notice that came in while this digest was being
+        # sent waits for the next one (before, the whole chat was cleared, the fresh notices included: lost)
+        ids = [line_id for lines in sections.values() for line_id, _ in lines]
+        conn.execute(f"DELETE FROM notify_queue WHERE id IN ({','.join('?' * len(ids))})", ids)
     return len(by_chat)

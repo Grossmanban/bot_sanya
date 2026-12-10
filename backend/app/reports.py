@@ -340,9 +340,12 @@ def review(conn: sqlite3.Connection, actor: dict, shift_id: int, action: str, ke
                               svc.report_fine_reason(svc.get_shift(conn, shift_id)), actor["telegram_id"], fine_status)
         else:
             finance.cancel_linked(conn, shift_id, ("report",), actor["telegram_id"], "Отчёт принят")
-        # 19.11: an approved day on a point with an allowance pays its step (a bonus, one per shift)
+        # 19.11: an approved day on a point with an allowance pays its step (a bonus, one per shift);
+        # 10.12: a report sent back or fined is no longer an approved day — the allowance goes with the approval
         if action == "approve":
             assign.award(conn, svc.get_shift(conn, shift_id), actor["telegram_id"], key)
+        else:
+            assign.withdraw(conn, shift, actor["telegram_id"])
         event = {"approve": "REPORT_APPROVED", "return": "REPORT_RETURNED", "fine": "REPORT_FINED"}[action]
         log_event(conn, user_id=shift["user_id"], actor_id=actor["telegram_id"], event_type=event, key=key,
                   shift_id=shift_id, old={"report_state": shift["report_state"]},

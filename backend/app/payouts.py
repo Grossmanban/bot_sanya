@@ -544,14 +544,28 @@ def _write_regular(conn, actor: dict, batch_id: int, rows: list[dict], picked: d
 
 def settle_txs(conn, batch_id: int, tx_ids: list[int], actor: dict, partial: dict[int, int] | None = None) -> None:
     """Fines, deductions and bonuses taken by a payout: «учтён в выплате». Who approved a fine stays (§25).
-    18.11: a partly eaten entry keeps what's left active with the smaller amount — the next payout takes the rest."""
+    18.11: a partly eaten entry keeps what's left active with the smaller amount — the next payout takes the rest.
+    10.12: what was eaten goes to the journal (TX_PARTIAL): the entry is still active, and a later decision
+    about it must know that part of it was already withheld (finance._taken)."""
     if tx_ids:
         conn.execute(
             f"""UPDATE financial_transactions SET status = 'offset', payout_id = ?, settled_by = ?, settled_at = ?
                 WHERE id IN ({','.join('?' * len(tx_ids))}) AND status = 'active'""",
             (batch_id, actor["telegram_id"], now_iso(), *tx_ids))
-    for tx_id, leftover in (partial or {}).items():
+    if not partial:
+        return
+    version = conn.execute("SELECT version FROM payout_batches WHERE id = ?", (batch_id,)).fetchone()[0]
+    for tx_id, leftover in partial.items():
+        row = conn.execute("SELECT user_id, amount, shift_id FROM financial_transactions WHERE id = ? AND status = 'active'",
+                           (tx_id,)).fetchone()
+        if row is None:
+            continue
         conn.execute("UPDATE financial_transactions SET amount = ? WHERE id = ? AND status = 'active'", (leftover, tx_id))
+        eaten = (row["amount"] or 0) - leftover
+        if eaten > 0:
+            log_event(conn, user_id=row["user_id"], actor_id=actor["telegram_id"], event_type="TX_PARTIAL",
+                      key=svc.new_key(), shift_id=row["shift_id"],
+                      new={"tx": tx_id, "taken": eaten, "left": leftover, "batch": batch_id, "version": version})
 
 
 def _check_rows(rows: list[dict], picked: dict) -> None:
@@ -636,6 +650,48 @@ def apply_paid_facts(conn: sqlite3.Connection, user_id: int, date_from: date, da
     return changes
 
 
+def _apply_paid_facts(conn: sqlite3.Connection, items: list[dict], date_from: date, date_to: date, batch_id: int,
+                      actor: dict) -> None:
+    """09.12: the facts of the paid period are brought down to the really paid pieces — by the committed items
+    (the units of the entered amount minus the debts, in pieces by the person's rate). Called for a new payout
+    and (10.12) for each new version of an edited one: before, the corrected figure of the first version stayed
+    even when the second paid less."""
+    for it in items:
+        if it["entered_amount"] and it["entered_units"]:
+            rate = it["rate_base"] or 0
+            debts = (it["fines"] or 0) + (it["deductions"] or 0)
+            paid = max(0, int(it["entered_units"]) - (-(-debts // rate) if rate else 0))
+            apply_paid_facts(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
+
+
+def restore_paid_facts(conn: sqlite3.Connection, batch_id: int, actor_tg: int) -> list[dict]:
+    """10.12: the payout is annulled (or a person leaves it in a new version) — what it lowered comes back:
+    a fact lowered to the paid pieces returns to the reported figure. Only a fact that still has the lowered
+    value: one changed again since (by hand, by another payout) is left alone. Newest change first, so the
+    versions of one payout unfold in reverse order. Returns what was returned; the original stays in the
+    event FACT_CORRECTED_BY_PAYOUT, the return is FACT_RESTORED_BY_PAYOUT."""
+    from . import ladder
+
+    done = []
+    for r in conn.execute("SELECT new_value FROM event_logs WHERE event_type = 'FACT_CORRECTED_BY_PAYOUT' "
+                          "ORDER BY id DESC"):
+        data = json.loads(r[0] or "{}")
+        if data.get("batch") != batch_id:
+            continue
+        for ch in reversed(data.get("shifts") or []):
+            shift = svc.get_shift(conn, ch["shift"])
+            if shift is None or shift["fact_volume"] != ch["now"]:
+                continue
+            conn.execute("UPDATE shifts SET fact_volume = ?, updated_at = ? WHERE id = ?", (ch["was"], now_iso(), shift["id"]))
+            done.append({"user": shift["user_id"], "shift": shift["id"], "date": ch["date"], "was": ch["now"], "now": ch["was"]})
+            ladder.touch_shift_week(conn, shift)
+    for uid in sorted({d["user"] for d in done}):
+        mine = [{k: v for k, v in d.items() if k != "user"} for d in done if d["user"] == uid]
+        log_event(conn, user_id=uid, actor_id=actor_tg, event_type="FACT_RESTORED_BY_PAYOUT", key=svc.new_key(),
+                  new={"batch": batch_id, "shifts": mine})
+    return done
+
+
 def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, date_to: date, rates: Rates,
            network_id: int | None, choices: list[dict], proof: list[str], deduction_proof: list[str], key: str) -> dict:
     """«Зафиксировать выплату» (ТЗ 11.3): recalculated on the server; the checkbox-chosen people with their
@@ -677,14 +733,7 @@ def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, d
         grand = _write_regular(conn, actor, batch_id, rows, picked, date_from, date_to)
         closed = _close_internships(conn, actor, rows, batch_id)
         committed = [dict(i) for i in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
-        # 09.12: факт выплаченного периода приводится к реально оплаченным штукам (только вниз):
-        # штуки из суммы минус долги, пересчитанные в штуки по ставке человека
-        for it in committed:
-            if it["entered_amount"] and it["entered_units"]:
-                rate = it["rate_base"] or 0
-                debts = (it["fines"] or 0) + (it["deductions"] or 0)
-                paid = max(0, int(it["entered_units"]) - (-(-debts // rate) if rate else 0))
-                apply_paid_facts(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
+        _apply_paid_facts(conn, committed, date_from, date_to, batch_id, actor)
         conn.execute("UPDATE payout_batches SET total = ?, summary = ? WHERE id = ?",
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, network_id)), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_COMMITTED", key=key,
@@ -726,12 +775,20 @@ def _later(conn, b: dict) -> list[str]:
 
 def revert(conn, b: dict, voided: int) -> None:
     """Undo what a payout did, inside the caller's transaction: its money back to active (to be taken again only
-    once), its lazy pieces back to the pool, its «Алиса» tasks back to «Принято, ожидает оплаты»."""
+    once), its lazy pieces back to the pool, its «Алиса» tasks back to «Принято, ожидает оплаты».
+    10.12: a debt the payout could only take partly is made whole again — the part it ate is given back; the
+    journal lines of the undone version (TX_PARTIAL) stop counting (finance._eaten_by_payouts looks at the
+    payout's current version)."""
     conn.execute("""UPDATE financial_transactions SET status = 'active', payout_id = NULL, settled_by = NULL, settled_at = NULL
                     WHERE payout_id = ? AND status = 'offset'""", (b["id"],))
     conn.execute("UPDATE payout_items SET voided = ? WHERE batch_id = ? AND voided = 0", (voided, b["id"]))
     conn.execute("""UPDATE alice_tasks SET status = 'accepted', payout_id = NULL, paid_at = NULL
                     WHERE payout_id = ? AND status IN ('paid', 'yandex_rejected')""", (b["id"],))
+    for r in conn.execute("SELECT new_value FROM event_logs WHERE event_type = 'TX_PARTIAL' ORDER BY id"):
+        d = json.loads(r[0] or "{}")
+        if d.get("batch") == b["id"] and d.get("version") == b["version"]:
+            conn.execute("UPDATE financial_transactions SET amount = amount + ? WHERE id = ? AND status = 'active'",
+                         (int(d["taken"]), d["tx"]))
 
 
 def snapshot(conn, b: dict, actor: dict, note: str | None) -> None:
@@ -766,6 +823,11 @@ def edit(conn: sqlite3.Connection, actor: dict, batch_id: int, choices: list[dic
             raise ServiceError("Сначала измените более позднюю выплату: " + ", ".join(later), 409, "not_latest")
         snapshot(conn, b, actor, note)
         revert(conn, b, 1)
+        # the new version is counted from here: the journal lines of what it takes belong to it
+        conn.execute("UPDATE payout_batches SET version = version + 1 WHERE id = ?", (batch_id,))
+        # 10.12: the facts the previous version lowered are returned first — a person who leaves the payout
+        # keeps the reported figure, the rest are lowered again by what the new version really pays
+        restore_paid_facts(conn, batch_id, actor["telegram_id"])
         date_from, date_to = date.fromisoformat(b["period_from"]), date.fromisoformat(b["period_to"])
         rows = [r for r in calculate(conn, date_from, date_to, Rates.from_dict(json.loads(b["rates"])), b["network_id"],
                                      amounts, included, show_blocked=True)
@@ -781,7 +843,8 @@ def edit(conn: sqlite3.Connection, actor: dict, batch_id: int, choices: list[dic
         grand = _write_regular(conn, actor, batch_id, rows, picked, date_from, date_to)
         closed = _close_internships(conn, actor, rows, batch_id)
         committed = [dict(i) for i in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
-        conn.execute("""UPDATE payout_batches SET total = ?, summary = ?, version = version + 1, updated_at = ?, updated_by = ?
+        _apply_paid_facts(conn, committed, date_from, date_to, batch_id, actor)
+        conn.execute("""UPDATE payout_batches SET total = ?, summary = ?, updated_at = ?, updated_by = ?
                         WHERE id = ?""",
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, b["network_id"])), now_iso(),
                       actor["telegram_id"], batch_id))
@@ -802,6 +865,7 @@ def annul(conn: sqlite3.Connection, actor: dict, batch_id: int, reason: str | No
 
     reason = templates.require_reason(reason, "Укажите причину аннулирования")
     _check_key(key)
+    made: list[dict] = []
     with transaction(conn):
         if _seen(conn, key):
             return batch(conn, batch_id), []
@@ -814,17 +878,24 @@ def annul(conn: sqlite3.Connection, actor: dict, batch_id: int, reason: str | No
             raise ServiceError("Сначала аннулируйте более позднюю выплату: " + ", ".join(later), 409, "not_latest")
         items = [dict(r) for r in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
         revert(conn, b, 2)
+        # 10.12: the facts the payout lowered to the paid pieces are the reported ones again — the payout is gone,
+        # the next one for these days lowers them by what it really pays
+        restore_paid_facts(conn, batch_id, actor["telegram_id"])
         conn.execute("""UPDATE payout_batches SET status = 'annulled', annulled_at = ?, annulled_by = ?, annul_reason = ?,
                         money_sent = ? WHERE id = ?""", (now_iso(), actor["telegram_id"], reason, int(money_sent), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_ANNULLED", key=key,
                   new={"batch": batch_id, "total": b["total"], "money_sent": money_sent}, description=reason)
-    made = []
-    if money_sent:
+        # 10.12: the overpayment deductions are written in the same transaction — before, they were made after the
+        # annulment had been committed, and a failure on one of them left the payout annulled without the rest
         for it in items:
-            if it["total"] > 0:
-                made.append(finance.create(conn, actor, it["user_id"], "deduction", it["total"],
-                                           f"Переплата по аннулированной выплате №{batch_id} «{b['title']}»",
-                                           f"{key}:{it['user_id']}").tx)
+            if money_sent and it["total"] > 0:
+                tx = finance.record(conn, user_id=it["user_id"], type="deduction", amount=it["total"],
+                                    reason=f"Переплата по аннулированной выплате №{batch_id} «{b['title']}»",
+                                    actor_tg=actor["telegram_id"])
+                log_event(conn, user_id=it["user_id"], actor_id=actor["telegram_id"], event_type="DEDUCTION_CREATED",
+                          key=f"{key}:{it['user_id']}", new={"tx": tx["id"], "amount": it["total"], "status": "active"},
+                          description=tx["reason"])
+                made.append(tx)
     return batch(conn, batch_id), made
 
 

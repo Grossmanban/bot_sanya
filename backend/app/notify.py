@@ -679,9 +679,12 @@ class Notifier:
         for r in rows:
             message_id = await self._deliver(r["telegram_id"], body, b["media_file_id"],
                                              broadcast_keyboard(broadcast_id, True, bool(b["allow_reply"])), b["media_kind"])
-            sent += message_id is not None
-            self.conn.execute("UPDATE broadcast_deliveries SET reminded_at = ?, reminders = reminders + 1 WHERE id = ?",
-                              (svc.now_iso(), r["id"]))
+            # 10.12: only a reminder that reached the person is counted — before, an undelivered one showed in the
+            # receipts as «напоминали» too
+            if message_id is not None:
+                sent += 1
+                self.conn.execute("UPDATE broadcast_deliveries SET reminded_at = ?, reminders = reminders + 1 WHERE id = ?",
+                                  (svc.now_iso(), r["id"]))
             await asyncio.sleep(0.05)
         return sent
 
