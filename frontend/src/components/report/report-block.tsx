@@ -154,7 +154,9 @@ function ReportForm({
   const [photo, setPhoto] = useState<Blob | null>(null);
   const { busy, run } = useAction();
   const n = Number(value) || 0;
-  const rate = n > 0 && n < pricing.lazy_threshold ? pricing.lazy_rate : pricing.base_rate;
+  // 10.12: налог — сделано меньше порога ИЛИ меньше своего запроса (оценка при сдаче отчёта)
+  const rate = n > 0 && pricing.lazy_threshold > 0 && (n < pricing.lazy_threshold || n < plan)
+    ? pricing.lazy_rate : pricing.base_rate;
   const ready = /^\d+$/.test(value) && !!photo;
 
   async function send() {

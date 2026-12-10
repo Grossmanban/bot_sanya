@@ -388,13 +388,14 @@ export function PersonMoney({ person, onClose, onChanged }: {
                 </button>
                 {histOpen && (
                   hist === null ? <p className="mt-2 text-xs text-muted-foreground">Загрузка…</p> :
-                  hist.length === 0 ? <p className="mt-2 text-xs text-muted-foreground">Дней ниже личного запроса нет.</p> : (
+                  hist.length === 0 ? <p className="mt-2 text-xs text-muted-foreground">Дней с налогом на лень нет.</p> : (
                     <ul className="mt-2 space-y-2">
                       {hist.map((d) => (
                         <li key={d.shift_date} className="text-xs">
                           <span className="font-semibold">{ddmm(d.shift_date)}</span> · запрос {d.plan}, факт {d.fact} (порог {d.threshold})
                           <span className="block text-muted-foreground">
-                            Команда: запрос {d.team_plan}, выдано {d.issued ?? "не внесено"} —{" "}
+                            Команда: запрос {d.team_plan}, выдано {d.issued ?? "не внесено"}
+                            {d.tolerance > 0 ? ` (допуск ${d.tolerance}%)` : ""} —{" "}
                             {d.accrued ? `налог +${d.fact} шт.` : d.issued == null ? "налога нет: выдача не внесена" : "налога нет: объёма не хватило"}
                           </span>
                         </li>

@@ -184,6 +184,9 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 уведомление не дублирует),
 `GET /api/admin/payouts(/{id})` (в списке — флаг `ocr`),
 `POST /api/admin/payouts/{id}/edit|annul|excel` · `POST /api/admin/lazy-pool/reset` (18.11: обнулить копилки налога на лень) ·
+`GET /api/admin/lazy-history?user_id=` (10.12: дни отбираются по правилу своего дня — v2 «ниже порога ИЛИ запроса»,
+в строках `tolerance` — допуск выдачи команды этого дня, у старых дней 0; копилка — `payouts.lazy_pool` с границей
+`raw:lazy_rule_v2_since`, допуск `lazy_day_tolerance` меняется `PATCH /api/admin/settings`, право `money`) ·
 `POST /api/admin/payouts/parse-photo?network_id=` (18.11: raw-картинка ведомости → строки с сопоставлением; 409 `ocr_not_configured`) ·
 продуктовые выплаты `POST /api/admin/alice/payout/preview|commit`.
 
@@ -293,6 +296,9 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-10 (вечер, налог v2) — `lazy-history`: дни по правилу своего дня (v2 — ниже порога ИЛИ запроса), поле
+  `tolerance`; настройка `lazy_day_tolerance` (percent 0–100, по умолчанию 5, право `money`) в `PATCH /admin/settings`;
+  копилка считается с границей `raw:lazy_rule_v2_since` (миграция 73) — [[06 - Финансы, ставки и вычеты]].
 - 2026-12-10 (вторая машина) — события: третий вид `raffle` («Колесо удачи»), состав `audience` и `raffle_auto_min`
   в теле события; `POST /api/admin/events/{id}/raffle/invite|spin|bonus`; блок `raffle` и новые поля `leaderboard`/`my`
   (`elapsed_min`, `pace`, `participants`, `summary`, `server_now`, `audience`); пока колесо крутится, победитель не выдаётся

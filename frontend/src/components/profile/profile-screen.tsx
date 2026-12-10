@@ -224,7 +224,7 @@ export function ProfileScreen({
             </div>
             {pricing.lazy_threshold > 0 && (
               <div className="flex items-baseline justify-between gap-4">
-                <dt className="text-muted-foreground">Меньше {pricing.lazy_threshold} шт. за день</dt>
+                <dt className="text-muted-foreground">Меньше {pricing.lazy_threshold} шт. за день или меньше своего запроса</dt>
                 <dd className="font-display font-semibold">{pricing.lazy_rate} ₽ за шт.</dd>
               </div>
             )}

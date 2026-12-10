@@ -39,6 +39,9 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "rate_base": ("120", "rub"),
     "rate_lazy": ("100", "rub"),
     "lazy_threshold": ("20", "count"),
+    # 10.12 (правило владельца v2): допуск недобора выдачи команды, % — день копится, если выдали не меньше
+    # (100 − допуск)% запрошенного командой; 5% — «погрешность учёта», не лазейка
+    "lazy_day_tolerance": ("5", "percent"),
     "trainer_commission": ("10", "rub"),
     # ТЗ 27.10 §24–25: instructors' common rate per piece of their people; a piece costs at most piece_cap in all
     "instructor_commission": ("10", "rub"),
@@ -116,7 +119,7 @@ SCHEMA: dict[str, tuple[str, str]] = {
 def _parse(kind: str, raw: str):
     if kind == "bool":
         return raw == "1"
-    if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit"):
+    if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit", "percent"):
         return int(raw)
     if kind == "hours":
         return float(raw)
@@ -154,8 +157,8 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 7:
                 raise ServiceError("Дней в неделю — от 0 до 7", 422, "bad_setting")
             raw = str(value)
-        elif kind in ("rub", "count"):
-            top = 100_000 if kind == "rub" else 1_000
+        elif kind in ("rub", "count", "percent"):
+            top = 100_000 if kind == "rub" else 100 if kind == "percent" else 1_000
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= top:
                 raise ServiceError(f"Число от 0 до {top}", 422, "bad_setting")
             raw = str(value)

@@ -1052,6 +1052,8 @@ export interface LazyDay {
   team_plan: number;
   issued: number | null;
   threshold: number;
+  /** 10.12: допуск недобора выдачи команды, % (у дней до правила v2 — 0) */
+  tolerance: number;
   accrued: boolean;
 }
 
@@ -1578,6 +1580,8 @@ export interface ScheduleSettings {
   rate_base: number;
   rate_lazy: number;
   lazy_threshold: number;
+  /** 10.12: допуск недобора выдачи команды, % — день копится при выдаче ≥ (100 − допуск)% плана */
+  lazy_day_tolerance: number;
   trainer_commission: number;
   instructor_commission: number;
   /** ТЗ 27.10 §25: a piece costs at most this, the trainer and the instructor share what's above the common rate */

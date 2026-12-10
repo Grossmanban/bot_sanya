@@ -213,9 +213,9 @@ export function ShiftForm({
             ? "Учебная смена: не оплачивается, штуки идут в стажировку."
             : !hasVolume
             ? `${pricing.base_rate} ₽ за штуку.` +
-              (pricing.lazy_threshold > 0 ? ` Меньше ${pricing.lazy_threshold} шт. за день — ${pricing.lazy_rate} ₽.` : "")
+              (pricing.lazy_threshold > 0 ? ` Меньше ${pricing.lazy_threshold} шт. за день или меньше своего запроса — ${pricing.lazy_rate} ₽.` : "")
             : lazy
-              ? `Налог на лень: меньше ${pricing.lazy_threshold} шт., ставка ${pricing.lazy_rate} ₽. План ${rub(volume * rate)}.`
+              ? `Налог на лень: меньше ${pricing.lazy_threshold} шт. или меньше запроса, ставка ${pricing.lazy_rate} ₽. План ${rub(volume * rate)}.`
               : `${volume} × ${rate} ₽, план ${rub(volume * rate)}`}
         </p>
       </div>

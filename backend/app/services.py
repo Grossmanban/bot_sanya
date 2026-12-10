@@ -975,7 +975,7 @@ def serialize_shift(shift: dict | None, today: date, conn: sqlite3.Connection | 
             lazy=pricing.is_lazy(volume, own)
         )
     if shift.get("fact_volume") is not None and not shift.get("training"):
-        data["fact_pay"] = pricing.expected_pay(shift["fact_volume"], own)
+        data["fact_pay"] = pricing.expected_pay(shift["fact_volume"], own, shift.get("volume"))
     if conn is not None:
         # 19.11: the point's allowance as of this shift's date — the day sheet shows the plate, the
         # «до бонуса» progress and the «+ надбавка при N+ шт» line in the earnings plan
@@ -1705,7 +1705,7 @@ def stats(conn, user_id: int, date_from: date, date_to: date) -> dict:
             if s["fact_volume"] is not None:
                 fact_volume += s["fact_volume"]
                 if not s["training"]:
-                    fact_pay += pricing.expected_pay(s["fact_volume"], own)
+                    fact_pay += pricing.expected_pay(s["fact_volume"], own, s["volume"])
             elif s["shift_date"] < today_local().isoformat():
                 fact_missing += 1
         elif s["status"] in ("cancelled", "finally_cancelled") and s["volume"]:

@@ -2178,3 +2178,15 @@ def _events_rework(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_events_rework)
+
+
+def _lazy_rule_v2(conn: sqlite3.Connection) -> None:
+    """73 (10.12): правило налога на лень v2 («меньше порога ИЛИ меньше запроса», допуск выдачи команды
+    `lazy_day_tolerance`) действует с дня выкладки — прошлые дни не пересчитываются (решение владельца).
+    Граница хранится в raw:lazy_rule_v2_since; повторный накат её не двигает."""
+    from .timeutil import now_local
+    conn.execute("INSERT INTO app_settings (key, value) VALUES ('raw:lazy_rule_v2_since', ?) "
+                 "ON CONFLICT(key) DO NOTHING", (now_local().date().isoformat(),))
+
+
+MIGRATIONS.append(_lazy_rule_v2)

@@ -234,25 +234,40 @@ def _lazy_since(conn, user_id: int) -> str | None:
     return row[0]
 
 
+def _rule_v2_since(conn: sqlite3.Connection) -> str:
+    """10.12: день вступления правила v2 (миграция 73); более ранние дни считаются по старому правилу —
+    прошлое не переписывается (решение владельца)."""
+    return app_settings.get_raw(conn, "lazy_rule_v2_since") or ""
+
+
+def _day_tolerance(conn: sqlite3.Connection) -> int:
+    """10.12: допуск недобора выдачи команды, % — день копится при выдаче ≥ (100 − допуск)% плана дня."""
+    return app_settings.get_all(conn)["lazy_day_tolerance"]
+
+
 def lazy_pool(conn: sqlite3.Connection, user_id: int, threshold: int, upto: date) -> int:
-    """L: pieces of approved days below the threshold up to `upto`, minus what payouts took at the lazy rate.
+    """L: pieces of approved lazy days up to `upto`, minus what payouts took at the lazy rate.
     Kept across weeks and months; a person with «не применять налог на лень» (threshold 0) has none.
     18.11: days before the owner's pool reset never count (a changed threshold must not rewrite the past).
-    09.12 (правило владельца): день копится ТОЛЬКО когда сделано меньше порога И меньше своего запроса,
-    И команде в тот день выдали не меньше запрошенного (`day_actuals.actual` >= план дня); без внесённой
-    выдачи день не копится — нет доказательства, что объёма хватило."""
+    10.12 (правило владельца v2, с raw:lazy_rule_v2_since): день копится, когда сделано меньше порога
+    ИЛИ меньше своего запроса, И команде выдали не меньше (100 − lazy_day_tolerance)% плана дня.
+    Более ранние дни — по старому правилу 09.12: меньше порога И меньше запроса, выдача ≥ плана.
+    Без внесённой выдачи день не копится — нет доказательства, что объёма хватило."""
     if threshold <= 0:
         return 0
     since = max(_lazy_since(conn, user_id) or "", _pool_since(conn), _pool_since_user(conn, user_id))
+    v2, tol = _rule_v2_since(conn), _day_tolerance(conn)
     accrued = conn.execute(
         f"""SELECT COALESCE(SUM(s.fact_volume), 0) FROM shifts s WHERE s.user_id = ? AND s.status IN {ACTIVE}
-            AND s.report_state = 'approved' AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.fact_volume < ?
-            AND s.volume IS NOT NULL AND s.fact_volume < s.volume
+            AND s.report_state = 'approved' AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.volume IS NOT NULL
             AND s.shift_date > ? AND s.shift_date <= ?
-            AND EXISTS (SELECT 1 FROM day_actuals da WHERE da.day = s.shift_date AND da.actual >=
+            AND (CASE WHEN s.shift_date >= ? THEN (s.fact_volume < ? OR s.fact_volume < s.volume)
+                      ELSE (s.fact_volume < ? AND s.fact_volume < s.volume) END)
+            AND EXISTS (SELECT 1 FROM day_actuals da WHERE da.day = s.shift_date AND da.actual * 100 >=
                 (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
-                 AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL))
-            """, (user_id, threshold, since, upto.isoformat())).fetchone()[0]
+                 AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL)
+                * (CASE WHEN s.shift_date >= ? THEN 100 - ? ELSE 100 END))
+            """, (user_id, since, upto.isoformat(), v2, threshold, threshold, v2, tol)).fetchone()[0]
     # an edited or annulled payout gives its lazy pieces back (ТЗ 28.10 §25): only live rows count
     taken = conn.execute("SELECT COALESCE(SUM(lazy_units), 0) FROM payout_items WHERE user_id = ? AND voided = 0",
                          (user_id,)).fetchone()[0]
@@ -260,8 +275,10 @@ def lazy_pool(conn: sqlite3.Connection, user_id: int, threshold: int, upto: date
 
 
 def lazy_history(conn: sqlite3.Connection, user_id: int, threshold: int, limit: int = 120) -> list[dict]:
-    """09.12: история налога на лень с причинами — по каждому дню ниже личного запроса: запрос команды,
-    выдано, личный план/факт, порог и копится ли день (выдачи нет или не хватило — не копится)."""
+    """09.12: история налога на лень с причинами — запрос команды, выдано, личный план/факт, порог и копится ли день.
+    10.12: дни отбираются по правилу своего дня (v2 — ниже порога ИЛИ запроса, выдача с допуском), `tolerance`
+    показывает допуск этого дня (у старых дней 0)."""
+    v2, tol = _rule_v2_since(conn), _day_tolerance(conn)
     rows = conn.execute(
         f"""SELECT s.shift_date, s.volume AS plan, s.fact_volume AS fact,
                    (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
@@ -269,14 +286,17 @@ def lazy_history(conn: sqlite3.Connection, user_id: int, threshold: int, limit: 
                    (SELECT da.actual FROM day_actuals da WHERE da.day = s.shift_date) AS issued
             FROM shifts s WHERE s.user_id = ? AND s.status IN {ACTIVE} AND s.report_state = 'approved'
               AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.volume IS NOT NULL
-              AND s.fact_volume < s.volume AND s.fact_volume < ? AND s.shift_date <= ?
+              AND (CASE WHEN s.shift_date >= ? THEN (s.fact_volume < ? OR s.fact_volume < s.volume)
+                        ELSE (s.fact_volume < ? AND s.fact_volume < s.volume) END)
+              AND s.shift_date <= ?
             ORDER BY s.shift_date DESC LIMIT ?""",
-        (user_id, threshold, today_local().isoformat(), limit)).fetchall()
+        (user_id, v2, threshold, threshold, today_local().isoformat(), limit)).fetchall()
     out = []
     for r in rows:
         r = dict(r)
         r["threshold"] = threshold
-        r["accrued"] = r["issued"] is not None and r["issued"] >= r["team_plan"]
+        r["tolerance"] = tol if r["shift_date"] >= v2 else 0
+        r["accrued"] = r["issued"] is not None and r["issued"] * 100 >= r["team_plan"] * (100 - r["tolerance"])
         out.append(r)
     return out
 

@@ -2143,7 +2143,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"point": svc.public_point(svc.update_point(conn, admin, point_id, changes))}
 
     # money settings: only owners see and change them (customer round B)
-    OWNER_SETTINGS = set(pricing.DEFAULTS) | {"revenue_per_piece", "alice_rate", "plus_rate"}
+    OWNER_SETTINGS = set(pricing.DEFAULTS) | {"revenue_per_piece", "alice_rate", "plus_rate", "lazy_day_tolerance"}
 
     def settings_view(viewer: dict) -> dict:
         archive = app_settings.get_raw(conn, "archive_chat_id")

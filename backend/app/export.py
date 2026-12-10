@@ -84,7 +84,7 @@ def build_xlsx(conn: sqlite3.Connection, date_from: date, date_to: date, user_id
                 t["plan_pay"] += pricing.expected_pay(s["volume"], own(s))
             if s["fact_volume"] is not None:
                 t["fact"] += s["fact_volume"]
-                t["fact_pay"] += pricing.expected_pay(s["fact_volume"], own(s))
+                t["fact_pay"] += pricing.expected_pay(s["fact_volume"], own(s), s["volume"])
             else:
                 t["no_fact"] += 1
         elif s["status"] in ("cancelled", "finally_cancelled"):
@@ -139,7 +139,7 @@ def build_xlsx(conn: sqlite3.Connection, date_from: date, date_to: date, user_id
                 pricing.calculate_rate(s["volume"], own(s)) if s["volume"] else "",
                 pricing.expected_pay(s["volume"], own(s)) if s["volume"] and s["status"] in ACTIVE else "",
                 s["fact_volume"] if s["fact_volume"] is not None else "",
-                pricing.expected_pay(s["fact_volume"], own(s)) if s["fact_volume"] is not None else "",
+                pricing.expected_pay(s["fact_volume"], own(s), s["volume"]) if s["fact_volume"] is not None else "",
                 shortfall(s) or "",
                 s["shortfall_penalty"] if s["shortfall_penalty"] is not None else ("без штрафа" if s["shortfall_status"] == "waived" else ""),
                 s["penalty_amount"] if s["penalty_amount"] is not None else "",

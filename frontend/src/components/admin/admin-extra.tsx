@@ -846,12 +846,13 @@ function ArchiveCard({ archive }: { archive: SettingsResponse["archive"] }) {
   );
 }
 
-type RateKey = "rate_base" | "rate_lazy" | "lazy_threshold" | "trainer_commission" | "instructor_commission" | "piece_cap"
+type RateKey = "rate_base" | "rate_lazy" | "lazy_threshold" | "lazy_day_tolerance" | "trainer_commission" | "instructor_commission" | "piece_cap"
   | "revenue_per_piece" | "alice_rate" | "plus_rate";
 const RATES: { key: RateKey; label: string; unit: string }[] = [
   { key: "rate_base", label: "Ставка", unit: "₽ за шт." },
   { key: "rate_lazy", label: "Налог на лень: ставка", unit: "₽ за шт." },
   { key: "lazy_threshold", label: "Налог на лень, если меньше", unit: "шт. за день" },
+  { key: "lazy_day_tolerance", label: "Налог на лень: допуск выдачи команды", unit: "% недобора — в пределах нормы" },
   { key: "trainer_commission", label: "Тренеру с объёма сети", unit: "₽ за шт." },
   { key: "instructor_commission", label: "Инструктору с его людей", unit: "₽ за шт." },
   { key: "piece_cap", label: "Предел за штуку", unit: "₽ — ставка + тренер + инструктор" },
@@ -880,7 +881,7 @@ function RatesCard({ cfg, set }: { cfg: ScheduleSettings; set: (p: Partial<Sched
               <span className="flex items-center gap-2">
                 <input inputMode="numeric" className="h-11 w-24 rounded-xl border-0 bg-muted px-3 tabular outline-none focus:ring-2 focus:ring-ring/25"
                        value={String(cfg[r.key])}
-                       onChange={(e) => set({ [r.key]: Math.min(100000, Number(e.target.value.replace(/\D/g, "") || 0)) } as Partial<ScheduleSettings>)} />
+                       onChange={(e) => set({ [r.key]: Math.min(r.key === "lazy_day_tolerance" ? 100 : 100000, Number(e.target.value.replace(/\D/g, "") || 0)) } as Partial<ScheduleSettings>)} />
                 {beside && <span className="whitespace-nowrap text-sm text-muted-foreground">{r.unit}</span>}
               </span>
               {!beside && <span className="block text-xs leading-snug text-muted-foreground">{r.unit}</span>}
