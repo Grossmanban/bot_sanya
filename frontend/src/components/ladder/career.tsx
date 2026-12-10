@@ -160,11 +160,23 @@ export function CareerView({ onBack }: { onBack?: () => void }) {
   );
 }
 
-function Delta({ d }: { d: number | null }) {
-  if (d == null || d === 0) return <span className="text-xs text-muted-foreground">—</span>;
-  return d > 0
-    ? <span className="flex items-center gap-0.5 text-xs font-semibold text-go"><TrendingUp className="size-3.5" />{d}</span>
-    : <span className="flex items-center gap-0.5 text-xs font-semibold text-cancel"><TrendingDown className="size-3.5" />{-d}</span>;
+/** 10.12: how the place moved against the snapshot of last week (ladder.weekly_job writes it on Mondays) — a small
+ * pill: green with an up arrow, red with a down one, the number is the places. In the rows a place that did not
+ * move is a dash; on the podium (`quiet`) that line simply stays empty, so the three cards keep one height.
+ * Before it was bare green or red text — hard to notice and to read (the customer asked what it was). */
+function Delta({ d, quiet, className }: { d: number | null; quiet?: boolean; className?: string }) {
+  if (d == null || d === 0) {
+    return quiet ? <span className={cn("inline-block h-5", className)} />
+                 : <span className={cn("text-xs text-muted-foreground", className)}>—</span>;
+  }
+  const up = d > 0;
+  return (
+    <span className={cn("inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] leading-4 font-bold tabular",
+                       up ? "bg-go-soft text-go" : "bg-cancel-soft text-cancel", className)}>
+      {up ? <TrendingUp className="size-3" /> : <TrendingDown className="size-3" />}
+      {Math.abs(d)}
+    </span>
+  );
 }
 
 /** 09.12: the podium is a podium — the place decides the metal, the card and the number are of the same one
@@ -172,11 +184,15 @@ function Delta({ d }: { d: number | null }) {
  * and an outline of the card, not a bright plate (the customer: too flashy); the drawing lives in globals.css
  * (.podium), so the cards stay dark in the dark theme. */
 
-/** 09.12: the prize three — big, on their own pedestals (second, first, third). */
-function PodiumCard({ r, alone }: { r: LeaderboardRow; alone: boolean }) {
+/** 09.12: the prize three — big, on their own pedestals (second, first, third).
+ * 10.12 (hotfix): the card is a button opening the same achievements sheet as the rows — the leaders' medals were
+ * not to be seen anywhere (the customer gave the first place an achievement and could not find it in the rating).
+ * Under the protection an employee gets no user_id — then the card is not pressable, like a row. */
+function PodiumCard({ r, alone, onOpen }: { r: LeaderboardRow; alone: boolean; onOpen?: () => void }) {
   return (
-    <div className={cn("podium flex flex-col items-center gap-1.5 rounded-3xl p-3 text-center", alone && "col-start-2",
-                      r.place <= 3 && `podium-${r.place}`)}>
+    <button type="button" disabled={!onOpen} onClick={onOpen}
+            className={cn("podium press flex flex-col items-center gap-1.5 rounded-3xl p-3 text-center", alone && "col-start-2",
+                          r.place <= 3 && `podium-${r.place}`)}>
       <span className="podium-badge grid size-7 place-items-center rounded-full text-sm font-bold text-white tabular shadow-[0_2px_6px_rgba(0,0,0,0.25)]">
         {r.place}
       </span>
@@ -185,7 +201,9 @@ function PodiumCard({ r, alone }: { r: LeaderboardRow; alone: boolean }) {
       <span className="text-base font-bold tabular">
         {r.lp.total} <span className="text-xs font-semibold text-card-foreground/60">LP</span>
       </span>
-    </div>
+      {/* the leaders' moves are the news of the week — the same pill as in the rows, under the balance */}
+      <Delta d={r.week_delta} quiet />
+    </button>
   );
 }
 
@@ -306,9 +324,16 @@ export function LeaderboardView({ onBack }: { onBack?: () => void }) {
       <BackHeader title="Рейтинг команды" onBack={onBack} />
       {rows.length > 0 && (
         <>
-          <p className="text-sm text-muted-foreground">Сортировка по общему балансу LP.</p>
+          <p className="text-sm text-muted-foreground">
+            Сортировка по общему балансу LP.
+            {/* 10.12: what the arrows are — the customer did not recognise the indicator */}
+            {" "}↑ 2 — поднялся на 2 места за неделю, ↓ 1 — опустился.
+          </p>
           <div className="grid grid-cols-3 items-end gap-2">
-            {podium.map((r) => <PodiumCard key={r.place} r={r} alone={rows.length === 1} />)}
+            {podium.map((r) => (
+              <PodiumCard key={r.place} r={r} alone={rows.length === 1}
+                          onOpen={r.user_id ? () => { tapHaptic(); setViewing(r); } : undefined} />
+            ))}
           </div>
         </>
       )}
@@ -328,7 +353,8 @@ export function LeaderboardView({ onBack }: { onBack?: () => void }) {
         )}
         {data && rows.length === 0 && <p className="rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift">Рейтинг пуст.</p>}
       </div>
-      {rows.length > 0 && <p className="text-xs text-muted-foreground">Нажмите на строку — откроются достижения человека.</p>}
+      {/* 10.12: the prize three are pressed too — the words cover both the podium and the rows */}
+      {rows.length > 0 && <p className="text-xs text-muted-foreground">Нажмите на человека — откроются его достижения.</p>}
       {viewing && (
         <PersonAchievements row={viewing} canJump={canJump} onJump={() => jump(viewing)} onClose={() => setViewing(null)} />
       )}

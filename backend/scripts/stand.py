@@ -45,6 +45,7 @@ from app.auth import sign_init_data  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import connect  # noqa: E402
 from app.notify import Notifier  # noqa: E402
+from app.timeutil import week_start  # noqa: E402
 
 # the three people the stand can be opened as (their Telegram objects)
 PEOPLE = {
@@ -148,6 +149,14 @@ def seed(conn) -> dict:
         lp.op(conn, owner, who["id"], "award", None, "Демо стенда", total, "Демо-баланс рейтинга", None, svc.new_key())
         conn.execute("UPDATE users SET ladder_status = ? WHERE id = ?", (status, who["id"]))
     lp.op(conn, owner, artem["id"], "deduct", None, "Дисциплина", 10, "Опоздание на смену", None, svc.new_key())
+    # the rating shows how a place moved against last week's snapshot — the Monday job writes that snapshot
+    # (ladder.snapshot_ranks); here last week's order differs from today's, so the arrows have something to say:
+    # the owner gained 400 LP this week and passed two, Olga passed Artyom, he lost 10 for being late
+    last_week = ((vera, 610), (pyotr, 470), (owner, 460), (artem, 275), (olga, 240), (dmitry, 90), (maria, 0))
+    prev_ws = (week_start(today) - timedelta(days=7)).isoformat()
+    for place, (who, total) in enumerate(last_week, start=1):
+        conn.execute("INSERT INTO ladder_rank_snapshots (user_id, week_start, place, lp_total) VALUES (?, ?, ?, ?)",
+                     (who["id"], prev_ws, place, total))
     catalog = []
     for title, rarity, icon in (("Неделя без опозданий", "rare", "star"), ("План перевыполнен ×3", "epic", "zap"),
                                 ("Наставник новичка", "common", "trophy")):

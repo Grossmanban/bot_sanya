@@ -164,6 +164,8 @@ def test_demo_rating(conn):
         (5, "GRINDER", 265), (6, "BROKE", 90), (7, "BROKE", 0)]
     assert [len(r["achievements"]) for r in rows] == [3, 2, 2, 1, 1, 0, 0]
     assert [r["place"] for r in rows if r["mine"]] == [5]
+    # the moves against last week's snapshot (10.12): the owner passed two, Olga passed Artyom, he lost a place
+    assert [r["week_delta"] for r in rows] == [2, -1, -1, 1, -1, 0, 0]
 
 
 async def page(scope, receive, send):
