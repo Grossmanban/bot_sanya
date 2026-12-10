@@ -211,6 +211,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
+- 2026-12-10 (ночь) — `GET /api/me`: поле `festive_theme` — включён ли «новогодний» тумблер владельца (настройка
+  `festive_theme`, снег поверх экранов приложения).
 - 2026-12-10 (ночь) — `GET /api/ladder/leaderboard`: в каждой строке поле `mine` (строка самого смотрящего).
 - 2026-12-09 — `POST /api/admin/team/{uid}/assign-exempt` — тумблер «Не показывать в распределении» (`users.assign_exempt`, миграция 63); `public_user.assign_exempt`.
 - 2026-12-09 — `POST /api/admin/team/{uid}/rating-exempt` — тумблер «Не учитывать в рейтинге» (`users.rating_exempt`, миграция 64); `public_user.rating_exempt`; скрытые исключены из `ladder.overview`.

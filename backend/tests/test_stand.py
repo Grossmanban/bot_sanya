@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_settings, limits, permissions as perms, reports
+from app import app_settings, ladder, limits, permissions as perms, reports
 from app import services as svc
 from app.api import create_app
 from app.auth import validate_init_data
@@ -133,6 +133,10 @@ def test_stand_opens_as_each_person(conn):
     week = client.get("/api/schedule/week", headers=header("employee")).json()
     assert week["limits"]["enabled"] and not week["limits"]["is_staff"] and len(week["days"]) == 7
     assert client.get("/api/schedule/week", headers=header("owner")).json()["limits"]["is_staff"]
+    # the «New Year mood» switch reaches the app and is off until the owner turns it on
+    assert client.get("/api/me", headers=header("employee")).json()["festive_theme"] is False
+    app_settings.update(conn, {"festive_theme": True})
+    assert client.get("/api/me", headers=header("employee")).json()["festive_theme"] is True
     # «моё место» in the rating: one own row for everyone, under the anonymity protections too
     app_settings.update(conn, {"ladder_hide_names": True, "ladder_block_profiles": True})
     for role in stand.PEOPLE:
@@ -142,6 +146,17 @@ def test_stand_opens_as_each_person(conn):
         assert len(mine) == 1
         assert ("user_id" in mine[0]) == (role != "employee")   # staff see identifiers, a plain employee — not
         assert (mine[0]["name"].startswith("Сотрудник №")) == (role == "employee")
+
+
+def test_demo_rating(conn):
+    """The stand's rating has something to look at: different statuses, balances and achievements (09.12)."""
+    people = stand.seed(conn)
+    rows = ladder.leaderboard(conn, people["employee"])["items"]
+    assert [(r["place"], r["status"], r["lp"]["total"]) for r in rows] == [
+        (1, "PRIME", 860), (2, "HUSTLER", 610), (3, "CHAMP", 470), (4, "GRINDER", 310),
+        (5, "GRINDER", 265), (6, "BROKE", 90), (7, "BROKE", 0)]
+    assert [len(r["achievements"]) for r in rows] == [3, 2, 2, 1, 1, 0, 0]
+    assert [r["place"] for r in rows if r["mine"]] == [5]
 
 
 async def page(scope, receive, send):

@@ -250,9 +250,11 @@ export function MiniApp() {
                 <span className={cn("size-1.5 shrink-0 rounded-full", ROLE_DOT[user.role])} />
                 <span className="truncate">{ROLE_TITLES[user.role]}{me.network ? ` · ${me.network}` : ""}</span>
                 {me.global_link && <GlobalLink link={me.global_link} />}
+                {/* 09.12: the career chip stands in line with the role — before it hung under «Работаю» (the customer: crooked) */}
+                {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} />}
               </span>
             </div>
-            <div className="flex shrink-0 flex-col items-end gap-1">
+            <div className="flex shrink-0 items-center gap-2">
               <div className="flex items-center gap-2">
                 <ThemeButton />
                 <button
@@ -266,7 +268,6 @@ export function MiniApp() {
                   <Avatar user={user} className="size-7 rounded-full text-[11px]" />
                 </button>
               </div>
-              {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} />}
             </div>
           </header>
 

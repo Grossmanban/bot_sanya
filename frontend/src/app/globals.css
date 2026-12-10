@@ -258,7 +258,8 @@ html {
   0% {
     transform: translateX(-160%) skewX(-18deg);
   }
-  55%,
+  /* 09.12: one calm sweep and a long pause — before, the band was moving most of the time (55% of a 3.2 s loop) */
+  22%,
   100% {
     transform: translateX(360%) skewX(-18deg);
   }
@@ -276,11 +277,11 @@ html {
   bottom: -10%;
   left: 0;
   width: 45%;
-  background: linear-gradient(105deg, transparent, rgb(255 255 255 / 0.4), transparent);
-  animation: ladder-shine 3.2s ease-in-out infinite;
+  background: linear-gradient(105deg, transparent, rgb(255 255 255 / 0.28), transparent);
+  animation: ladder-shine 8s ease-in-out infinite;
 }
 .ladder-shine-fast::after {
-  animation-duration: 2.2s;
+  animation-duration: 5s;
 }
 
 .press {

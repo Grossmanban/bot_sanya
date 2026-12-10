@@ -165,18 +165,32 @@ function Delta({ d }: { d: number | null }) {
     : <span className="flex items-center gap-0.5 text-xs font-semibold text-cancel"><TrendingDown className="size-3.5" />{-d}</span>;
 }
 
+/** 09.12: the podium is a podium — the place decides the metal, the card and the number are of the same one
+ * (the customer: the three places must differ in colour, like a real podium) */
+const MEDAL: Record<number, { card: string; ink: string; soft: string; badge: string }> = {
+  1: { card: "linear-gradient(165deg, #FFEBAA 0%, #F3C452 52%, #D9971B 100%)", ink: "#3A2700", soft: "rgba(58,39,0,0.62)",
+       badge: "radial-gradient(circle at 32% 28%, #FFF7D6, #E3A61A 74%)" },
+  2: { card: "linear-gradient(165deg, #F6F8FB 0%, #D0D6E0 52%, #A6AFBF 100%)", ink: "#1E2430", soft: "rgba(30,36,48,0.6)",
+       badge: "radial-gradient(circle at 32% 28%, #FFFFFF, #A9B2C1 74%)" },
+  3: { card: "linear-gradient(165deg, #F8D8BC 0%, #DDA06A 52%, #B6743C 100%)", ink: "#3B1F0C", soft: "rgba(59,31,12,0.62)",
+       badge: "radial-gradient(circle at 32% 28%, #FCE4CF, #B6743C 74%)" },
+};
+
 /** 09.12: the prize three — big, on their own pedestals (second, first, third). */
 function PodiumCard({ r, alone }: { r: LeaderboardRow; alone: boolean }) {
-  const first = r.place === 1;
-  const soft = first ? "text-white/70" : "text-muted-foreground";
+  const medal = MEDAL[r.place];
   return (
-    <div className={cn("flex flex-col items-center gap-1.5 rounded-2xl p-3 text-center", first ? "bg-hero text-white shadow-lift-strong" : "bg-card shadow-lift",
-                     alone && "col-start-2")}>
-      <span className={cn("grid size-6 place-items-center rounded-full text-xs font-bold tabular",
-                        first ? "bg-final text-white" : "bg-muted text-muted-foreground")}>{r.place}</span>
-      <StatusEmblem status={r.status} size={first ? 64 : 48} animated={first} />
+    <div className={cn("flex flex-col items-center gap-1.5 rounded-3xl p-3 text-center shadow-lift-strong", alone && "col-start-2")}
+         style={{ background: medal.card, color: medal.ink }}>
+      <span className="grid size-7 place-items-center rounded-full text-sm font-bold text-white tabular shadow-[inset_0_0_0_2px_rgba(255,255,255,0.55),0_2px_6px_rgba(0,0,0,0.25)]"
+            style={{ background: medal.badge }}>
+        {r.place}
+      </span>
+      <StatusEmblem status={r.status} size={r.place === 1 ? 64 : 48} animated={r.place === 1} />
       <span className="w-full truncate text-sm font-semibold">{r.name}</span>
-      <span className="text-base font-bold tabular">{r.lp.total} <span className={cn("text-xs font-semibold", soft)}>LP</span></span>
+      <span className="text-base font-bold tabular">
+        {r.lp.total} <span className="text-xs font-semibold" style={{ color: medal.soft }}>LP</span>
+      </span>
     </div>
   );
 }
