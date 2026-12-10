@@ -1921,7 +1921,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/achievement-claims/{claim_id}/revoke")
     async def admin_achievement_revoke(claim_id: int, body: KeyOnly, admin: dict = Depends(staff("achievement_confirm"))):
         """10.12: отзыв ошибочной выдачи — достижение и награда LP уходят, условие можно выполнить снова."""
-        claim, changed = achievements.revoke_claim(conn, admin, claim_id, body.idempotency_key)
+        claim, changed, info = achievements.revoke_claim(conn, admin, claim_id, body.idempotency_key)
+        if changed and info:
+            notifier.spawn(notifier.achievement_revoked(svc.get_user(conn, claim["user_id"]),
+                                                        info["achievement"], info["deducted_lp"]))
         return {"claim": claim, "changed": changed}
 
     @api.post("/shifts/{shift_id}/report")

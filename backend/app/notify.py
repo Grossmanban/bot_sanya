@@ -1746,25 +1746,39 @@ class Notifier:
         await groups.sync_tags(self.conn, self.bot, self, user)
 
     async def achievement_claim_new(self, claim: dict) -> None:
+        from .achievements import RARITY_RU
+
         user, ach = claim["user"], claim["achievement"]
         text = (
             f"🏅 <b>Достижение на выдачу</b>\n"
             f"{who(user)}\n"
-            f"<b>{escape(ach['title'])}</b> ({ach['rarity']})\n"
+            f"<b>{escape(ach['title'])}</b> ({RARITY_RU.get(ach['rarity'], ach['rarity'])})\n"
             f"{escape(ach['description'] or '')}\n"
             "Условие выполнено — проверьте и подтвердите выдачу."
         )
         await self.to_managers(user, text, achievement_keyboard(claim["claim"]))
 
     async def achievement_confirmed(self, user: dict, ach: dict, reason: str | None) -> None:
+        from .achievements import RARITY_RU
+
         text = (
             f"🏅 <b>Новое достижение!</b>\n"
             f"<b>{escape(ach['title'])}</b>\n"
             f"{escape(ach['description'] or '')}\n"
-            f"Редкость: {ach['rarity']}"
+            f"Редкость: {RARITY_RU.get(ach['rarity'], ach['rarity'])}"
         )
         if reason:
             text += f"\nОснование: {escape(reason)}"
+        await self.send(user["telegram_id"], text)
+
+    async def achievement_revoked(self, user: dict, ach: dict, deducted_lp: int) -> None:
+        text = (
+            f"↩️ <b>Достижение отозвано</b>\n"
+            f"<b>{escape(ach['title'])}</b>\n"
+            f"Выдача отменена руководителем — достижение больше не учитывается в карьере и рейтинге."
+        )
+        if deducted_lp:
+            text += f"\nНаграда −{deducted_lp} LP списана из бонусных."
         await self.send(user["telegram_id"], text)
 
     async def penalty_assigned(self, shift: dict, actor_name: str | None = None) -> None:

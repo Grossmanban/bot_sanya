@@ -16,6 +16,9 @@ from .timeutil import now_iso, today_local
 
 RARITY = ("common", "uncommon", "rare", "epic", "legendary")
 RARITY_RANK = {r: i for i, r in enumerate(RARITY)}
+# подписи как во фронтенде (ladder/achievements.tsx) — в уведомлениях редкость только по-русски
+RARITY_RU = {"common": "Обычное", "uncommon": "Необычное", "rare": "Редкое",
+             "epic": "Эпическое", "legendary": "Легендарное"}
 HELP_CATEGORIES = ("Помощь коллеге", "Помощь команде в сложной ситуации")
 # the condition catalog the owner picks from ([ТП] — an extensible technical set, not new business rules)
 CONDITIONS = {
@@ -356,7 +359,7 @@ def revoke_claim(conn: sqlite3.Connection, actor: dict, claim_id: int, key: str)
     with transaction(conn):
         if _seen(conn, key):
             row = conn.execute("SELECT * FROM ladder_achievement_claims WHERE id = ?", (claim_id,)).fetchone()
-            return (dict(row) if row else None), False
+            return (dict(row) if row else None), False, None
         actor = _fresh_actor(conn, actor)
         claim = conn.execute("SELECT * FROM ladder_achievement_claims WHERE id = ?", (claim_id,)).fetchone()
         if claim is None:
@@ -372,13 +375,16 @@ def revoke_claim(conn: sqlite3.Connection, actor: dict, claim_id: int, key: str)
                      "decision_reason = ? WHERE id = ? AND status = 'confirmed'",
                      (actor["telegram_id"], now_iso(), "Отозвано руководителем", claim_id))
         reward = _obj(ach["reward"])
-        if reward.get("lp") and ladder.bonus_of(target) > 0:
+        deducted = 0
+        bonus = ladder.bonus_of(target)
+        if reward.get("lp") and bonus > 0:
+            deducted = min(int(reward["lp"]), bonus)  # _apply_op списывает не больше бонусных
             lp._apply_op(conn, actor, target, "deduct", None, "Отзыв достижения", int(reward["lp"]),
                          f"Отзыв достижения «{ach['title']}»", None, f"{key}:revoke")
         log_event(conn, user_id=target["id"], actor_id=actor["telegram_id"], event_type="ACHIEVEMENT_REVOKED", key=key,
                   new={"claim": claim_id, "achievement": ach["id"]})
         claim = dict(conn.execute("SELECT * FROM ladder_achievement_claims WHERE id = ?", (claim_id,)).fetchone())
-    return claim, True
+    return claim, True, {"achievement": ach, "deducted_lp": deducted}
 
 
 def my_achievements(conn: sqlite3.Connection, user: dict) -> dict:

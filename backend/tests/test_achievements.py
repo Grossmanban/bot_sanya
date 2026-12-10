@@ -206,14 +206,51 @@ def test_icon_image_public_list_and_revoke(conn, make_user):
     assert svc.get_user(conn, u["id"])["lp_total"] == 150
     pub = achievements.user_achievements(conn, u["id"])
     assert len(pub) == 1 and pub[0]["icon_url"] and pub[0]["earned_at"]
-    revoked, changed = achievements.revoke_claim(conn, owner, claim["id"], key())
-    assert changed and revoked["status"] == "revoked"
+    revoked, changed, info = achievements.revoke_claim(conn, owner, claim["id"], key())
+    assert changed and revoked["status"] == "revoked" and info["deducted_lp"] == 50
     assert svc.get_user(conn, u["id"])["lp_total"] == 100      # награда списана, защищённые не тронуты
     assert achievements.user_achievements(conn, u["id"]) == [] and achievements.top5(conn, u["id"]) == []
     assert len(achievements.detect(conn)) == 1                 # выполненное условие снова предлагается
     with pytest.raises(svc.ServiceError) as e:
         achievements.revoke_claim(conn, owner, claim["id"], key())
     assert e.value.code == "not_confirmed"
+
+
+def test_notifications_russian_rarity_and_revoke(conn, make_user):
+    """10.12 хотфикс: редкость в уведомлениях по-русски; при отзыве человеку уходит сообщение
+    с реально списанной суммой (не больше бонусных LP)."""
+    import asyncio
+
+    from .test_features import FakeNotifier
+    owner = setup(conn)
+    u = make_user()
+    trainer = trainer_of(conn, make_user, u)
+    ach = mkach(conn, owner, rarity="legendary", reward={"lp": 50})
+    conn.execute("UPDATE users SET lp_total = 100 WHERE id = ?", (u["id"],))
+    claim, _, _ = achievements.decide_claim(conn, trainer, achievements.detect(conn)[0]["claim"], True, None, key())
+    n = FakeNotifier(conn)
+    asyncio.run(n.achievement_confirmed(svc.get_user(conn, u["id"]), ach, None))
+    text = n.sent[-1][1]
+    assert "Редкость: Легендарное" in text and "legendary" not in text
+
+    _, changed, info = achievements.revoke_claim(conn, owner, claim["id"], key())
+    assert changed and info["deducted_lp"] == 50
+    asyncio.run(n.achievement_revoked(svc.get_user(conn, u["id"]), info["achievement"], info["deducted_lp"]))
+    text = n.sent[-1][1]
+    assert "Достижение отозвано" in text and "−50 LP" in text
+
+    # бонусных меньше награды — списывается остаток, сообщение о фактической сумме
+    v = make_user(first="Мало")
+    conn.execute("UPDATE users SET network_id = 1 WHERE id = ?", (v["id"],))
+    conn.execute("UPDATE users SET lp_total = 100 WHERE id = ?", (v["id"],))
+    mkach(conn, owner, reward={"lp": 50}, title="Второе")
+    cand = [c for c in achievements.detect(conn) if c["user"]["id"] == v["id"] and c["achievement"]["title"] == "Второе"]
+    claim2, _, _ = achievements.decide_claim(conn, trainer, cand[0]["claim"], True, None, key())
+    conn.execute("UPDATE users SET lp_total = 20 WHERE id = ?", (v["id"],))
+    _, changed2, info2 = achievements.revoke_claim(conn, owner, claim2["id"], key())
+    assert changed2 and info2["deducted_lp"] == 20
+    asyncio.run(n.achievement_revoked(svc.get_user(conn, v["id"]), info2["achievement"], info2["deducted_lp"]))
+    assert "−20 LP" in n.sent[-1][1]
 
 
 def test_user_achievements_endpoint_protection(conn, make_user):
