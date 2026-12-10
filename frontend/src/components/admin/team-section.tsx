@@ -550,7 +550,7 @@ export function MemberSheet({
 
               {approved && <PersonData key={`d-${user.id}`} userId={user.id} />}
               {approved && <Requisites userId={user.id} />}
-              {approved && <ContactsBlock key={`c-${user.id}`} userId={user.id} />}
+              {approved && <ContactsBlock key={`c-${user.id}`} userId={user.id} name={user.name} />}
 
               {!isSelf && user.username && (
                 <Button variant="secondary" className="press mt-5 h-12 w-full rounded-2xl text-[15px] font-semibold"
@@ -881,7 +881,7 @@ function ProfileRequests({ onDone }: { onDone: () => void }) {
                 <p className="text-sm text-muted-foreground">Позвоните по номеру, убедитесь, что это нужный человек, и подтвердите.</p>
                 <div className="flex flex-wrap gap-2">
                   {(r.data as { contacts: { phone: string; pretty?: string; label?: string | null }[] }).contacts.map((c, i) => (
-                    <PhonePill key={i} pretty={c.pretty ?? c.phone} tel={`tel:${c.phone}`} label={i === 0 ? "основной" : c.label ?? undefined} solid={i === 0} />
+                    <PhonePill key={i} pretty={c.pretty ?? c.phone} tel={`tel:${c.phone}`} label={i === 0 ? "основной" : c.label ?? undefined} name={r.name} solid={i === 0} />
                   ))}
                 </div>
                 {r.old && (r.old as { contacts: unknown[] }).contacts.length > 0 && (
@@ -1022,7 +1022,7 @@ const CONTACT_STATE: Record<ProfileStatus, { label: string; tone: string }> = {
 
 /** 10.12: the numbers the person is called by — right in the card. Whoever holds the right may write them at
  * once (learned by phone, a slip of a finger corrected); the journal keeps who and when. */
-function ContactsBlock({ userId }: { userId: number }) {
+function ContactsBlock({ userId, name }: { userId: number; name?: string }) {
   const { data, setData } = useLoad(() => api.admin.userContacts(userId), [userId]);
   const [editing, setEditing] = useState(false);
   const [rows, setRows] = useState<ContactRow[]>([]);
@@ -1062,7 +1062,7 @@ function ContactsBlock({ userId }: { userId: number }) {
       ) : data.contacts.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {data.contacts.map((c) => (
-            <PhonePill key={c.id} pretty={c.pretty} tel={c.tel} label={c.primary ? "основной" : c.label} solid={c.primary} />
+            <PhonePill key={c.id} pretty={c.pretty} tel={c.tel} label={c.primary ? "основной" : c.label} name={name} solid={c.primary} />
           ))}
         </div>
       ) : (

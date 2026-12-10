@@ -526,9 +526,15 @@ def test_header_image(client, conn):
 
 
 def test_call_page_redirects_to_the_dialer(client):
-    """10.12: запасной путь звонка — https-страница переводит в набор; номер строго проверяется."""
+    """10.12: запасной путь звонка — https-страница переводит в набор; номер строго проверяется.
+    11.12: имя человека (экранируется), аватар с инициалами и кнопка возврата в Telegram."""
     r = client.get("/api/call?tel=%2B79001234567")
     assert r.status_code == 200 and 'location.replace("tel:+79001234567")' in r.text
     assert r.headers["cache-control"] == "no-store"
+    assert 'href="tg://"' in r.text
     assert client.get("/api/call?tel=javascript:alert(1)").status_code == 422
     assert client.get("/api/call?tel=123").status_code == 422
+    r = client.get("/api/call", params={"tel": "+79001234567", "name": "Боксовая Екатерина"})
+    assert "Боксовая Екатерина" in r.text and ">БЕ<" in r.text
+    r = client.get("/api/call", params={"tel": "+79001234567", "name": "<script>alert(1)</script>"})
+    assert "<script>alert" not in r.text and "&lt;script&gt;" in r.text

@@ -383,7 +383,7 @@ function PersonCard({ p, past, open, wrong, historyOpen, history, asked, onOpen,
       {p.contacts.length > 0 && (
         <div className="mt-2.5 flex flex-wrap gap-2">
           {p.contacts.map((c) => (
-            <PhonePill key={c.id} pretty={c.pretty} tel={c.tel} label={c.primary ? "основной" : c.label} solid={c.primary}
+            <PhonePill key={c.id} pretty={c.pretty} tel={c.tel} label={c.primary ? "основной" : c.label} name={p.name} solid={c.primary}
                        onCall={() => onCall(c)} copy={false} />
           ))}
         </div>

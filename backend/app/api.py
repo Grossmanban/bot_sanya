@@ -1,6 +1,7 @@
 import base64
 import binascii
 import hashlib
+import html
 import json
 import logging
 import sqlite3
@@ -3565,24 +3566,54 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"image_url": None}
 
     @api.get("/call")
-    async def call_page(tel: str):
+    async def call_page(tel: str, name: str = ""):
         """10.12: запасной путь звонка — клиенты, которые молча глотают tel:-нажатие, открывают эту https-страницу
-        во внешнем браузере, а она переводит в набор номера (система предлагает звонок)."""
+        во внешнем браузере, а она переводит в набор номера (система предлагает звонок).
+        11.12: имя человека (name, экранируется) и кнопка возврата в Telegram (tg://)."""
         digits = tel[1:] if tel.startswith("+") else tel
         if not (7 <= len(digits) <= 15 and digits.isdigit()):
             raise svc.ServiceError("Некорректный номер", 422, "bad_phone")
-        # Safari разрешает tel: только по явному нажатию — большая кнопка; автопереход пробуем для других браузеров
-        html = (
-            '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<meta http-equiv="refresh" content="1;url=tel:+{digits}"><title>Звонок</title>'
-            '<body style="font-family:sans-serif;padding:2rem;text-align:center;background:#f5f5f5">'
-            f'<p style="color:#666">Нажмите кнопку — телефон предложит звонок</p>'
-            f'<p><a href="tel:+{digits}" style="display:inline-block;background:#2ea6ff;color:#fff;'
-            f'text-decoration:none;font-size:1.3rem;font-weight:600;padding:1rem 2rem;border-radius:1rem">'
-            f'📞 Позвонить: +{digits}</a></p>'
-            f'<script>setTimeout(function(){{location.replace("tel:+{digits}")}},300)</script>'
+        clean = name.strip()[:80]
+        who = html.escape(clean)
+        initials = html.escape("".join(w[0].upper() for w in clean.split()[:2])) if clean else "📞"
+        # Safari разрешает tel: только по явному нажатию — большая кнопка; автопереход пробуем для других браузеров.
+        # Оформление — в стиле Telegram: синяя кнопка, карточка, аватар с инициалами, тёмная тема по системе.
+        style = (
+            "*{box-sizing:border-box;margin:0}"
+            "body{font-family:-apple-system,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;min-height:100vh;"
+            "display:flex;align-items:center;justify-content:center;background:#f4f4f5;padding:1.5rem}"
+            ".card{width:100%;max-width:22rem;background:#fff;border-radius:1.25rem;padding:2rem 1.5rem;"
+            "text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}"
+            ".avatar{width:5rem;height:5rem;margin:0 auto 1rem;border-radius:50%;"
+            "background:linear-gradient(135deg,#2aabee,#229ed9);color:#fff;display:flex;align-items:center;"
+            "justify-content:center;font-size:1.9rem;font-weight:600}"
+            ".name{font-size:1.25rem;font-weight:700;color:#0f1419;word-break:break-word}"
+            ".number{margin-top:.3rem;color:#707579;font-size:1.05rem;font-variant-numeric:tabular-nums}"
+            ".hint{margin-top:.6rem;color:#707579;font-size:.9rem}"
+            ".call{display:block;margin-top:1.4rem;background:linear-gradient(135deg,#2aabee,#229ed9);color:#fff;"
+            "text-decoration:none;font-size:1.1rem;font-weight:600;padding:1rem;border-radius:.9rem;"
+            "box-shadow:0 4px 14px rgba(42,171,238,.35)}"
+            ".call:active{transform:scale(.98)}"
+            ".back{display:inline-block;margin-top:1.3rem;color:#229ed9;text-decoration:none;font-size:.95rem;font-weight:600}"
+            "@media (prefers-color-scheme:dark){body{background:#0e1621}.card{background:#17212b;box-shadow:none}"
+            ".name{color:#f5f5f5}.number,.hint{color:#7d8b99}.back{color:#6ab3f3}}"
         )
-        return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
+        page = (
+            '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<meta http-equiv="refresh" content="1;url=tel:+{digits}"><title>Звонок</title>'
+            f'<style>{style}</style></head><body><div class="card">'
+            f'<div class="avatar">{initials}</div>'
+            f'<p class="name">{who or "Звонок"}</p>'
+            f'<p class="number">+{digits}</p>'
+            '<p class="hint">Нажмите кнопку — телефон предложит звонок</p>'
+            f'<a class="call" href="tel:+{digits}">📞 Позвонить</a>'
+            '<a class="back" href="tg://">← Вернуться в Telegram</a>'
+            '</div>'
+            f'<script>setTimeout(function(){{location.replace("tel:+{digits}")}},300)</script>'
+            '</body></html>'
+        )
+        return Response(page, media_type="text/html", headers={"Cache-Control": "no-store"})
 
     @api.get("/media/header")
     async def header_image(v: str):

@@ -9,10 +9,12 @@ import { cn } from "@/lib/utils";
  * The main number of a person is solid, the spare ones are quiet; the copy icon is the way out when the
  * client does not open tel: links. The number is a real tel: anchor — iOS shows its own call dialog and
  * Android opens the dialer; WebApp.openLink and JS navigation do nothing for tel: inside Telegram. */
-export function PhonePill({ pretty, tel, label, solid, onCall, className, copy = true }: {
+export function PhonePill({ pretty, tel, label, name, solid, onCall, className, copy = true }: {
   pretty: string;
   tel: string;
   label?: string | null;
+  /** чьё имя показать на странице звонка (iOS) */
+  name?: string | null;
   /** the main number — the solid button */
   solid?: boolean;
   /** runs before the dialer opens (the call list writes down the attempt) */
@@ -24,7 +26,7 @@ export function PhonePill({ pretty, tel, label, solid, onCall, className, copy =
     <span className={cn("inline-flex max-w-full items-center rounded-full", solid ? "bg-primary text-primary-foreground" : "bg-muted", className)}>
       <a href={tel} onClick={(e) => {
         onCall?.(); tapHaptic();
-        if (isIosTelegram()) { e.preventDefault(); openCallPage(tel); } else callFallback(tel);
+        if (isIosTelegram()) { e.preventDefault(); openCallPage(tel, name ?? undefined); } else callFallback(tel, name ?? undefined);
       }}
          aria-label={`Позвонить: ${label ? `${label}, ` : ""}${pretty}`}
          className="press inline-flex h-11 min-w-0 items-center gap-2 rounded-full pl-4 text-[15px] font-semibold tabular"

@@ -142,13 +142,14 @@ export function isIosTelegram(): boolean {
   return !!app && app.platform === "ios";
 }
 
-export function openCallPage(tel: string) {
-  openExternal(`${window.location.origin}/api/call?tel=${encodeURIComponent(tel.replace(/^tel:/i, ""))}`);
+export function openCallPage(tel: string, name?: string) {
+  const q = name ? `&name=${encodeURIComponent(name)}` : "";
+  openExternal(`${window.location.origin}/api/call?tel=${encodeURIComponent(tel.replace(/^tel:/i, ""))}${q}`);
 }
 
 /** For clients that are not iOS Telegram but still swallow the tel: tap: if the page is still here 1.5 s after
  * the tap (no blur/hide — the system call dialog never appeared), offer the call page. */
-export function callFallback(tel: string) {
+export function callFallback(tel: string, name?: string) {
   let left = false;
   const mark = () => { left = true; };
   const vis = () => { if (document.visibilityState === "hidden") left = true; };
@@ -160,7 +161,7 @@ export function callFallback(tel: string) {
     window.removeEventListener("pagehide", mark);
     document.removeEventListener("visibilitychange", vis);
     if (left) return;
-    toast("Звонок не начался?", { action: { label: "Открыть набор", onClick: () => openCallPage(tel) } });
+    toast("Звонок не начался?", { action: { label: "Открыть набор", onClick: () => openCallPage(tel, name) } });
   }, 1500);
 }
 
