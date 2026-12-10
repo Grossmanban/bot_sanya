@@ -1530,6 +1530,9 @@ export interface PayoutRow {
   /** 30.11: the person is blocked — shown only with «Показывать заблокированных», badge in the row */
   blocked?: boolean;
   network: string | null;
+  /** 09.12: группировка в мастере — сеть и инструктор человека */
+  network_id?: number | null;
+  instructor_id?: number | null;
   phone: string | null;
   bank: string | null;
   recipient: string | null;

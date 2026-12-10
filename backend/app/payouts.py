@@ -369,6 +369,8 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             "role": perms.role_of(u),
             "blocked": u["account_state"] == "blocked",
             "network": nets.get(u["network_id"]),
+            "network_id": u["network_id"],
+            "instructor_id": u.get("instructor_id"),
             "phone": pretty_phone(profile["phone"]) if profile else None,
             "bank": profile["bank"] if profile else None,
             "recipient": profile["recipient"] if profile else None,

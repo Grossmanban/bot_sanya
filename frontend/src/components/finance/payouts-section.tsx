@@ -347,12 +347,9 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
             {rows.length === 0 ? (
               <p className="px-5 pb-5 text-sm text-muted-foreground md:px-6">За период нет людей: ни планов, ни начислений.</p>
             ) : (
-              <ul className="divide-y border-t">{rows.map((r) => (
-                <PayoutRowCard key={r.user_id} row={r} on={!!include[r.user_id]} total={shown(r)}
-                               amount={amounts[r.user_id] ?? ""}
-                               onToggle={() => setInclude({ ...include, [r.user_id]: !include[r.user_id] })}
-                               onAmount={(v) => setAmounts({ ...amounts, [r.user_id]: v })} onMoney={() => recalc()} />
-              ))}</ul>
+              <PayoutGroups rows={rows} include={include} amounts={amounts} shown={shown}
+                            onToggle={(id) => setInclude({ ...include, [id]: !include[id] })}
+                            onAmount={(id, v) => setAmounts({ ...amounts, [id]: v })} onMoney={() => recalc()} />
             )}
           </section>
           {summary && <OwnerSummary s={summary} picked={total} />}
@@ -509,6 +506,63 @@ function settleDebts(row: PayoutRow, amount: number) {
     }
   }
   return { total: Math.max(0, available), fines, deductions, carried, fineUnits };
+}
+
+/** 09.12: группировка шага «Команда и суммы» — сеть (тренер → инструктора со своими людьми → остальные),
+ * люди без сети — отдельной группой ниже. Внутри групп — порядок сервера (по имени). */
+function PayoutGroups({ rows, include, amounts, shown, onToggle, onAmount, onMoney }: {
+  rows: PayoutRow[]; include: Record<number, boolean>; amounts: Record<number, string>;
+  shown: (r: PayoutRow) => number; onToggle: (id: number) => void; onAmount: (id: number, v: string) => void;
+  onMoney: () => void;
+}) {
+  const card = (r: PayoutRow) => (
+    <PayoutRowCard key={r.user_id} row={r} on={!!include[r.user_id]} total={shown(r)}
+                   amount={amounts[r.user_id] ?? ""}
+                   onToggle={() => onToggle(r.user_id)} onAmount={(v) => onAmount(r.user_id, v)} onMoney={onMoney} />
+  );
+  const netIds = [...new Set(rows.map((r) => r.network_id).filter((id): id is number => id != null))];
+  const groups = netIds
+    .map((id) => ({ id, title: rows.find((r) => r.network_id === id)?.network ?? `Сеть ${id}`,
+                    people: rows.filter((r) => r.network_id === id) }))
+    .sort((a, b) => a.title.localeCompare(b.title, "ru"));
+  const noNet = rows.filter((r) => r.network_id == null);
+  const head = (text: string, count: number) => (
+    <p className="flex items-center gap-2 border-t bg-muted/40 px-5 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground md:px-6">
+      {text} <span className="font-normal tabular">{count}</span>
+    </p>
+  );
+  return (
+    <div>
+      {groups.map((g) => {
+        const trainer = g.people.find((r) => r.role === "trainer");
+        const instructors = g.people.filter((r) => r.role === "instructor");
+        const under = (i: PayoutRow) => g.people.filter((r) => r.instructor_id === i.user_id && r.role !== "trainer" && r.role !== "instructor");
+        const direct = g.people.filter((r) => r.role !== "trainer" && r.role !== "instructor"
+          && !instructors.some((i) => i.user_id === r.instructor_id));
+        return (
+          <div key={g.id}>
+            {head(`Сеть «${g.title}»`, g.people.length)}
+            {trainer && <ul className="divide-y">{card(trainer)}</ul>}
+            {instructors.map((i) => (
+              <div key={i.user_id}>
+                <ul className="divide-y">{card(i)}</ul>
+                {under(i).length > 0 && (
+                  <ul className="ml-5 divide-y border-l-2 border-primary/25 pl-2">{under(i).map(card)}</ul>
+                )}
+              </div>
+            ))}
+            {direct.length > 0 && <ul className="divide-y">{direct.map(card)}</ul>}
+          </div>
+        );
+      })}
+      {noNet.length > 0 && (
+        <div>
+          {head("Без сети", noNet.length)}
+          <ul className="divide-y">{noNet.map(card)}</ul>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: {  row: PayoutRow; on: boolean; total: number; amount: string; onToggle: () => void; onAmount: (v: string) => void;
