@@ -266,7 +266,9 @@ export function HeaderTitleCard() {
       <div className="rounded-2xl bg-muted/50 px-5 py-3" aria-label="Предпросмотр шапки">
         <p className="mb-1 text-[11px] font-medium text-muted-foreground">Предпросмотр{pending ? " — новая картинка, ещё не сохранена" : ""}</p>
         {previewUrl ? (
-          <span className="block aspect-video w-full overflow-hidden rounded-lg">
+          /* the header shows the picture as a strip ~8:1 (36 px tall next to the network name), not 16:9 —
+             the preview must crop the same way, otherwise a 16:9 picture looks whole here and cut in the header */
+          <span className="block aspect-[8/1] w-full overflow-hidden rounded-lg">
             <img src={previewUrl} alt={shownInPreview ?? ""} className="size-full object-cover" />
           </span>
         ) : (
@@ -334,9 +336,10 @@ export function HeaderTitleCard() {
         ) : null}
       </div>
       <p className="text-xs text-muted-foreground">
-        PNG, JPEG или WebP до 5 МБ. Ориентир — 16:9: ширина 1280, высота 720 px; длинная сторона сжимается
-        до 1280 px автоматически (максимальная высота — 1280 px). Подойдут и другие пропорции, например 10:1:
-        в шапке картинка высотой с надпись, обрезается по центру. Когда она есть, текст надписи не печатается.
+        PNG, JPEG или WebP до 5 МБ. Шапка показывает картинку полоской высотой с надпись — ориентир 8:1,
+        например 1280×160 px (длинная сторона сжимается до 1280 px автоматически). Другие пропорции принимаются,
+        но обрезаются по центру под полоску: 16:9 обрежется сверху и снизу, 10:1 — по бокам. Важное держите в центре.
+        Когда картинка есть, текст надписи не печатается.
       </p>
       <p className="text-xs text-muted-foreground">У остальных изменится при следующем открытии приложения.</p>
     </section>
