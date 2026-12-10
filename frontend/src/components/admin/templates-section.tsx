@@ -253,6 +253,7 @@ export function HeaderTitleCard() {
   };
   const cancelImage = () => { if (pending) URL.revokeObjectURL(pending.url); setPending(null); };
   const shownInPreview = (text !== null ? text.trim() : h.visible ? h.text : "") || null;
+  const previewUrl = pending?.url ?? data.image_url ?? undefined;
   return (
     <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
       <div>
@@ -264,9 +265,9 @@ export function HeaderTitleCard() {
       </div>
       <div className="rounded-2xl bg-muted/50 px-5 py-3" aria-label="Предпросмотр шапки">
         <p className="mb-1 text-[11px] font-medium text-muted-foreground">Предпросмотр{pending ? " — новая картинка, ещё не сохранена" : ""}</p>
-        {(pending?.url ?? data.image_url) ? (
+        {previewUrl ? (
           <span className="block aspect-video w-full overflow-hidden rounded-lg">
-            <img src={pending?.url ?? data.image_url} alt={shownInPreview ?? ""} className="size-full object-cover" />
+            <img src={previewUrl} alt={shownInPreview ?? ""} className="size-full object-cover" />
           </span>
         ) : (
           <Wordmark className="block text-xl leading-tight" text={shownInPreview} />
