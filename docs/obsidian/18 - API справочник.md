@@ -203,7 +203,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 Настройки: `GET/PATCH /api/admin/settings` · `GET/POST/PATCH /api/admin/reasons(/{id})` · `GET/PUT /api/admin/texts/{key}` ·
 `GET/PUT/DELETE /api/admin/header-title` (10.12: в ответе `image_url` — картинка шапки или null) ·
 `POST /api/admin/header-image` (raw-тело картинки, PNG/JPEG/WebP до 5 МБ; 413 `too_large`, 415 `bad_image`) ·
-`DELETE /api/admin/header-image` · `GET /api/media/header/{oid}?exp&sig` (кэш 1 ч) ·
+`DELETE /api/admin/header-image` · `GET /api/media/header/{oid}?exp&sig&v` (кэш 1 ч; `v` — версия от file_id, хотфикс 10.12: замена картинки меняет URL и браузер не показывает старый кэш; подпись `v` не проверяет) ·
 `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
 Счётчики: `GET /api/admin/pending` (18.11: ключ `no_network` — сотрудники без сети, для владельца/админов). Экспорт: `POST /api/admin/export`.
 

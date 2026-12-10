@@ -503,10 +503,17 @@ def test_header_image(client, conn):
     png = b"\x89PNG\r\n\x1a\n" + b"x" * 100
     r = client.post("/api/admin/header-image", content=png, headers=owner)
     assert r.status_code == 200 and r.json()["image_url"]
+    url1 = r.json()["image_url"]
+    assert "&v=" in url1  # хотфикс 10.12: версия от file_id — замена меняет URL, браузер не показывает старый кэш
     me = client.get("/api/me", headers=owner).json()
-    assert me["header_image_url"]
+    assert me["header_image_url"] and me["header_image_url"].split("&v=")[1] == url1.split("&v=")[1]
     assert client.get(me["header_image_url"]).status_code == 200
-    assert client.get("/api/admin/header-title", headers=owner).json()["image_url"]
+    assert client.get("/api/admin/header-title", headers=owner).json()["image_url"].split("&v=")[1] == url1.split("&v=")[1]
+    # замена картинки — версия другая, ссылка рабочая (лишний параметр подпись не ломает)
+    url2 = client.post("/api/admin/header-image", content=b"\x89PNG\r\n\x1a\n" + b"y" * 100, headers=owner).json()["image_url"]
+    assert url2.split("&v=")[1] != url1.split("&v=")[1]
+    assert client.get(url2).status_code == 200
+    assert client.get("/api/me", headers=owner).json()["header_image_url"].split("&v=")[1] == url2.split("&v=")[1]
     assert client.post("/api/admin/header-image", content=b"not an image", headers=owner).status_code == 415
     assert client.post("/api/admin/header-image", content=b"\x89PNG\r\n\x1a\n" + b"x" * (5 * 1024 * 1024 + 1),
                        headers=owner).status_code == 413

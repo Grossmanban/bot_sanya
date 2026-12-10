@@ -1,5 +1,6 @@
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import sqlite3
@@ -1145,7 +1146,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             # 09.12: the «New Year mood» switch of the owner — the app draws snow while it is on
             "festive_theme": app_settings.get_all(conn)["festive_theme"],
             # 10.12: картинка шапки вместо надписи над ролью (настройка владельца)
-            "header_image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None,
+            "header_image_url": header_url(),
             # ТЗ «Яндекс Плюс» §11: the products this person may tie goals and events to (the server checks it again)
             "manageable_products": products.manageable(conn, user),
             # ТЗ 28.10 §3, §8: «Обучение» — the trainer of a candidate or a grant by an admin
@@ -3432,11 +3433,19 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         h = app_settings.header_title(conn)
         return h["text"] if h["visible"] else None
 
+    def header_url() -> str | None:
+        fid = app_settings.get_raw(conn, "header_image")
+        if not fid:
+            return None
+        # хотфикс 10.12: версия от file_id — замена картинки меняет URL, браузер не показывает старый кэш
+        # (photo_url округляет exp до 10 минут, а отдача кэшируется на час — без версии замена «не применялась»)
+        return media.photo_url(0, kind="header") + "&v=" + hashlib.sha256(fid.encode()).hexdigest()[:8]
+
     # ТЗ 29.10 §7: the label above the role — owners and admins (settings), with a log entry like the button above
     @api.get("/admin/header-title")
     async def admin_header_title(_: dict = Depends(staff("settings"))):
         return {"header": app_settings.header_title(conn), "fallback": app_settings.HEADER_DEFAULT,
-                "image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None}
+                "image_url": header_url()}
 
     @api.put("/admin/header-title")
     async def admin_header_title_save(body: HeaderTitle, admin: dict = Depends(staff("settings"))):
@@ -3446,7 +3455,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             svc.log_event(conn, user_id=admin["id"], actor_id=admin["telegram_id"], event_type="HEADER_TITLE_SAVED",
                           key=svc.new_key(), old=old, new=new)
         return {"header": new, "fallback": app_settings.HEADER_DEFAULT,
-                "image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None}
+                "image_url": header_url()}
 
     @api.delete("/admin/header-title")
     async def admin_header_title_reset(admin: dict = Depends(staff("settings"))):
@@ -3456,7 +3465,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             svc.log_event(conn, user_id=admin["id"], actor_id=admin["telegram_id"], event_type="HEADER_TITLE_RESET",
                           key=svc.new_key(), old=old, new=new)
         return {"header": new, "fallback": app_settings.HEADER_DEFAULT,
-                "image_url": media.photo_url(0, kind="header") if app_settings.get_raw(conn, "header_image") else None}
+                "image_url": header_url()}
 
     @api.post("/admin/header-image")
     async def admin_header_image_save(request: Request, admin: dict = Depends(staff("settings"))):
@@ -3466,7 +3475,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Картинка больше 5 МБ", 413, "too_large")
         file_id = await notifier.store_photo(admin["telegram_id"], data, ext, "🖼 Картинка шапки приложения")
         app_settings.set_raw(conn, "header_image", file_id)
-        return {"image_url": media.photo_url(0, kind="header")}
+        return {"image_url": header_url()}
 
     @api.delete("/admin/header-image")
     async def admin_header_image_reset(admin: dict = Depends(staff("settings"))):

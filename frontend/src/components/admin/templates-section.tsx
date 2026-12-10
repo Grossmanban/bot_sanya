@@ -221,6 +221,7 @@ export function GlobalLinkCard() {
 export function HeaderTitleCard() {
   const { data, setData } = useLoad(() => api.admin.headerTitle(), []);
   const [text, setText] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ blob: Blob; url: string } | null>(null);
   const { busy, run } = useAction();
   if (!data) return <Skeleton className="h-32 rounded-3xl" />;
   const h = data.header;
@@ -239,6 +240,18 @@ export function HeaderTitleCard() {
       /* toast shown */
     }
   };
+  const saveImage = async () => {
+    if (!pending) return;
+    try {
+      const res = await run("himg", () => api.admin.uploadHeaderImage(pending.blob), "Картинка сохранена");
+      if (res) {
+        setData({ ...data, image_url: res.image_url });
+        URL.revokeObjectURL(pending.url);
+        setPending(null);
+      }
+    } catch { /* toast shown */ }
+  };
+  const cancelImage = () => { if (pending) URL.revokeObjectURL(pending.url); setPending(null); };
   const shownInPreview = (text !== null ? text.trim() : h.visible ? h.text : "") || null;
   return (
     <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
@@ -250,10 +263,10 @@ export function HeaderTitleCard() {
         </p>
       </div>
       <div className="rounded-2xl bg-muted/50 px-5 py-3" aria-label="Предпросмотр шапки">
-        <p className="mb-1 text-[11px] font-medium text-muted-foreground">Предпросмотр</p>
-        {data.image_url ? (
+        <p className="mb-1 text-[11px] font-medium text-muted-foreground">Предпросмотр{pending ? " — новая картинка, ещё не сохранена" : ""}</p>
+        {(pending?.url ?? data.image_url) ? (
           <span className="block aspect-video w-full overflow-hidden rounded-lg">
-            <img src={data.image_url} alt={shownInPreview ?? ""} className="size-full object-cover" />
+            <img src={pending?.url ?? data.image_url} alt={shownInPreview ?? ""} className="size-full object-cover" />
           </span>
         ) : (
           <Wordmark className="block text-xl leading-tight" text={shownInPreview} />
@@ -285,7 +298,7 @@ export function HeaderTitleCard() {
       <div className="flex flex-wrap items-center gap-2">
         <label className="press flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-muted px-4 text-sm font-semibold">
           {busy === "himg" && <LoaderCircle className="size-4 animate-spin" />}
-          {data.image_url ? "Заменить картинку" : "Прикрепить картинку"}
+          {data.image_url || pending ? "Заменить картинку" : "Прикрепить картинку"}
           <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={!!busy}
                  onChange={async (e) => {
                    const f = e.target.files?.[0];
@@ -293,12 +306,21 @@ export function HeaderTitleCard() {
                    if (!f) return;
                    try {
                      const blob = await compressImage(f, 1280, 0.85);
-                     const res = await run("himg", () => api.admin.uploadHeaderImage(blob), "Картинка сохранена");
-                     if (res) setData({ ...data, image_url: res.image_url });
+                     // хотфикс 10.12: выбор файла — только предпросмотр, применяется кнопкой «Сохранить картинку»
+                     setPending((cur) => { if (cur) URL.revokeObjectURL(cur.url); return { blob, url: URL.createObjectURL(blob) }; });
                    } catch { /* toast */ }
                  }} />
         </label>
-        {data.image_url && (
+        {pending ? (
+          <>
+            <Button className="press h-11 rounded-xl" disabled={!!busy} onClick={() => void saveImage()}>
+              {busy === "himg" && <LoaderCircle className="animate-spin" />} Сохранить картинку
+            </Button>
+            <Button variant="ghost" className="press h-11 rounded-xl" disabled={!!busy} onClick={cancelImage}>
+              Отмена
+            </Button>
+          </>
+        ) : data.image_url ? (
           <Button variant="ghost" className="press h-11 rounded-xl" disabled={!!busy}
                   onClick={async () => {
                     try {
@@ -308,11 +330,12 @@ export function HeaderTitleCard() {
                   }}>
             Убрать картинку
           </Button>
-        )}
+        ) : null}
       </div>
       <p className="text-xs text-muted-foreground">
-        PNG, JPEG или WebP до 5 МБ, ориентир 16:9 (ширина до 1280 px). В шапке картинка высотой с надпись,
-        обрезается по центру; когда она есть, текст надписи не печатается.
+        PNG, JPEG или WebP до 5 МБ. Ориентир — 16:9: ширина 1280, высота 720 px; длинная сторона сжимается
+        до 1280 px автоматически (максимальная высота — 1280 px). Подойдут и другие пропорции, например 10:1:
+        в шапке картинка высотой с надпись, обрезается по центру. Когда она есть, текст надписи не печатается.
       </p>
       <p className="text-xs text-muted-foreground">У остальных изменится при следующем открытии приложения.</p>
     </section>
