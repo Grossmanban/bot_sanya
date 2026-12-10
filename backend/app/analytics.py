@@ -40,7 +40,7 @@ def people(conn: sqlite3.Connection, only: set[int] | None, show_blocked: bool =
     for u in svc.list_users(conn):
         if only is not None and u["id"] not in only:
             continue
-        if u.get("hidden_at"):
+        if u.get("hidden_at") or u.get("analytics_exempt"):
             continue
         blocked = u["account_state"] == "blocked"
         if blocked and not show_blocked:
@@ -364,13 +364,60 @@ PROBLEM_FINES = 1000    # штрафов за период ≥ 1000 ₽
 PROBLEM_UPH = 3         # производительность ниже 3 шт/ч (но посчитанная)
 
 
+def requests_summary(conn: sqlite3.Connection, only: set[int] | None, date_from: date, date_to: date,
+                     network_id: int = 0) -> dict:
+    """10.12: «Запрошено / Выдано / Недобор» за период — запрос считается автоматом (объёмы живых смен,
+    как в итогах команды), выдачу вводит руководитель вручную и она хранится (`period_actuals`).
+    network_id 0 — вся команда, иначе сеть актёра: у каждой сферы своя сохранённая выдача."""
+    _check_range(date_from, date_to)
+    users = [u for u in svc.list_users(conn)
+             if (only is None or u["id"] in only) and not u.get("hidden_at") and not u.get("analytics_exempt")
+             and u["account_state"] != "blocked"]
+    ids = [u["id"] for u in users]
+    requested = 0
+    if ids:
+        marks = ",".join("?" * len(ids))
+        requested = conn.execute(
+            f"""SELECT COALESCE(SUM(volume), 0) FROM shifts WHERE user_id IN ({marks})
+                AND shift_date BETWEEN ? AND ? AND status IN {ACTIVE}""",
+            (*ids, date_from.isoformat(), date_to.isoformat())).fetchone()[0]
+    row = conn.execute("SELECT * FROM period_actuals WHERE date_from = ? AND date_to = ? AND network_id = ?",
+                       (date_from.isoformat(), date_to.isoformat(), network_id)).fetchone()
+    issued = row["issued"] if row else None
+    pct = round(max(0, requested - issued) / requested * 100, 1) if issued is not None and requested > 0 else None
+    return {"requested": requested, "issued": issued, "shortfall_pct": pct,
+            "set_by": row["set_by"] if row else None, "set_at": row["set_at"] if row else None}
+
+
+def set_period_issued(conn: sqlite3.Connection, actor: dict, date_from: date, date_to: date, issued: int,
+                      network_id: int, key: str) -> dict:
+    """10.12: сохранить вручную введённую выдачу за период (исправление перезаписывает)."""
+    if isinstance(issued, bool) or not isinstance(issued, int) or not 0 <= issued <= 1_000_000:
+        raise ServiceError("Выдано — целое число штук от 0", 422, "bad_issued")
+    _check_range(date_from, date_to)
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return requests_summary(conn, None, date_from, date_to, network_id)
+        conn.execute("""INSERT INTO period_actuals (date_from, date_to, network_id, issued, set_by, set_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(date_from, date_to, network_id) DO UPDATE SET
+                          issued = excluded.issued, set_by = excluded.set_by, set_at = excluded.set_at""",
+                     (date_from.isoformat(), date_to.isoformat(), network_id, issued,
+                      actor["telegram_id"], now_iso()))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PERIOD_ISSUED_SET", key=key,
+                  new={"from": date_from.isoformat(), "to": date_to.isoformat(), "issued": issued,
+                       "network_id": network_id})
+    return requests_summary(conn, None, date_from, date_to, network_id)
+
+
 def team(conn: sqlite3.Connection, only: set[int] | None, date_from: date, date_to: date, tolerance: float,
          show_blocked: bool = False) -> dict:
     """09.12: аналитика команды — сводка по людям, итоги, дни недели, проблемные сотрудники.
     Массовые запросы (смены/отчёты/штрафы одним разом), без N обращений к карточке. Заблокированные — по тумблеру."""
     _check_range(date_from, date_to)
     users = [u for u in svc.list_users(conn)
-             if (only is None or u["id"] in only) and not u.get("hidden_at")
+             if (only is None or u["id"] in only) and not u.get("hidden_at") and not u.get("analytics_exempt")
              and (show_blocked or u["account_state"] != "blocked")]
     ids = [u["id"] for u in users]
     meta = {u["id"]: u for u in users}

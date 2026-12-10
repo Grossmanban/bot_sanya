@@ -752,6 +752,14 @@ class AnalyticsExportBody(BaseModel):
     compare_to: str | None = None
 
 
+class PeriodIssuedBody(BaseModel):
+    """10.12: «Запрошено/Выдано/Недобор» — вручную введённая выдача за период (аналитика)."""
+    date_from: str
+    date_to: str
+    issued: int
+    idempotency_key: str
+
+
 class NotifyBody(BaseModel):
     enabled: bool
 
@@ -992,6 +1000,7 @@ def public_user(user: dict) -> dict:
         "schedule_exempt": bool(user.get("schedule_exempt")),
         "assign_exempt": bool(user.get("assign_exempt")),
         "rating_exempt": bool(user.get("rating_exempt")),
+        "analytics_exempt": bool(user.get("analytics_exempt")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
         "is_owner": svc.is_owner(user),
@@ -2105,6 +2114,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         user = svc.set_rating_exempt(conn, admin, user_id, body.on, body.idempotency_key)
         return {"user": public_user(user)}
 
+    @api.post("/admin/team/{user_id}/analytics-exempt")
+    async def admin_set_analytics_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
+        """10.12: «Не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики."""
+        user = svc.set_analytics_exempt(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user)}
+
     @api.post("/admin/team/{user_id}/hide")
     async def admin_user_hide(user_id: int, body: PriorityBody, admin: dict = Depends(staff("block"))):
         """01.12: «Скрыт из команды» for any approved member — out of the counts, broadcasts and payouts,
@@ -2478,6 +2493,21 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
         return analytics.team(conn, visible_ids(admin, "analytics"), svc.parse_date(date_from),
                               svc.parse_date(date_to), tolerance, show_blocked)
+
+    @api.get("/admin/analytics/requests")
+    async def analytics_requests(date_from: str = Query(..., alias="from"), date_to: str = Query(..., alias="to"),
+                                 admin: dict = Depends(staff("analytics"))):
+        """10.12: «Запрошено / Выдано / Недобор» за период: запрос автоматом из смен, выдача — ручной ввод
+        руководителя (хранится; у каждой сферы своя запись: 0 — вся команда, иначе сеть актёра)."""
+        net = 0 if perms.sees_everyone(admin) else (admin.get("network_id") or 0)
+        return analytics.requests_summary(conn, visible_ids(admin, "analytics"), svc.parse_date(date_from),
+                                          svc.parse_date(date_to), net)
+
+    @api.post("/admin/analytics/requests")
+    async def analytics_requests_save(body: PeriodIssuedBody, admin: dict = Depends(staff("analytics"))):
+        net = 0 if perms.sees_everyone(admin) else (admin.get("network_id") or 0)
+        return analytics.set_period_issued(conn, admin, svc.parse_date(body.date_from), svc.parse_date(body.date_to),
+                                           body.issued, net, body.idempotency_key)
 
     @api.get("/admin/analytics/bounds")
     async def analytics_bounds(admin: dict = Depends(staff("analytics"))):
@@ -3541,12 +3571,16 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         digits = tel[1:] if tel.startswith("+") else tel
         if not (7 <= len(digits) <= 15 and digits.isdigit()):
             raise svc.ServiceError("Некорректный номер", 422, "bad_phone")
+        # Safari разрешает tel: только по явному нажатию — большая кнопка; автопереход пробуем для других браузеров
         html = (
             '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<meta http-equiv="refresh" content="0;url=tel:+{digits}"><title>Звонок</title>'
-            '<body style="font-family:sans-serif;padding:2rem;text-align:center">'
-            f'<p><a href="tel:+{digits}" style="font-size:1.2rem">Позвонить: +{digits}</a></p>'
-            f'<script>location.replace("tel:+{digits}")</script>'
+            f'<meta http-equiv="refresh" content="1;url=tel:+{digits}"><title>Звонок</title>'
+            '<body style="font-family:sans-serif;padding:2rem;text-align:center;background:#f5f5f5">'
+            f'<p style="color:#666">Нажмите кнопку — телефон предложит звонок</p>'
+            f'<p><a href="tel:+{digits}" style="display:inline-block;background:#2ea6ff;color:#fff;'
+            f'text-decoration:none;font-size:1.3rem;font-weight:600;padding:1rem 2rem;border-radius:1rem">'
+            f'📞 Позвонить: +{digits}</a></p>'
+            f'<script>setTimeout(function(){{location.replace("tel:+{digits}")}},300)</script>'
         )
         return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
 

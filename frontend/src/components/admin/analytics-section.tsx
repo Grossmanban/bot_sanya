@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Download, LoaderCircle, Search } from "lucide-react";
+import { Check, Download, LoaderCircle, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -149,7 +149,7 @@ export function AnalyticsSection() {
       {view === "team" ? (
         team.error ? <p className="text-sm text-destructive">{team.error.message}</p>
           : !team.data ? <Skeleton className="h-72 rounded-3xl" />
-            : <TeamView data={team.data} onPick={pickPerson} />
+            : <TeamView data={team.data} onPick={pickPerson} from={range.from} to={range.to} />
       ) : !user ? (
         <section className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift md:p-6">
           Выберите сотрудника — покажем объёмы, штрафы и производительность за период.
@@ -169,7 +169,54 @@ export function AnalyticsSection() {
   );
 }
 
-function TeamView({ data, onPick }: { data: AnalyticsTeam; onPick: (p: AnalyticsTeamPerson) => void }) {
+/** 10.12: «Запрошено / Выдано / Недобор» — запрос автоматом из смен, выдача вручную за период (хранится). */
+function RequestsBlock({ from, to }: { from: string; to: string }) {
+  const { data, reload } = useLoad(() => api.admin.analyticsRequests(from, to), [from, to]);
+  const [issued, setIssued] = useState<string | null>(null);
+  const { busy, run } = useAction();
+  if (!data) return <Skeleton className="h-32 rounded-3xl" />;
+  const value = issued ?? (data.issued != null ? String(data.issued) : "");
+  const save = async () => {
+    if (!value.trim()) return;
+    if (await run("issued", (k) => api.admin.saveAnalyticsRequests(from, to, Number(value), k), "Выдача сохранена")) {
+      setIssued(null);
+      void reload();
+    }
+  };
+  return (
+    <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <h3 className="font-semibold">Запросы и выдача</h3>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Запрошено — сумма объёмов смен команды за период. Выдано введите вручную — сохранится за этот период,
+        процент недобора посчитается сам.
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
+        <Metric label="Запрошено">{data.requested} шт.</Metric>
+        <Metric label="Выдано">{data.issued == null ? "не указано" : `${data.issued} шт.`}</Metric>
+        <Metric label="Недобор">
+          {data.shortfall_pct == null ? "—" :
+            <span className={data.shortfall_pct > 0 ? "text-cancel" : "text-go"}>{data.shortfall_pct}%</span>}
+        </Metric>
+      </div>
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <label className="space-y-1.5">
+          <span className="text-sm text-muted-foreground">Выдано, шт.</span>
+          <input inputMode="numeric"
+                 className="h-12 w-32 rounded-2xl border-0 bg-muted px-4 tabular outline-none focus:ring-2 focus:ring-ring/25"
+                 value={value} onChange={(e) => setIssued(e.target.value.replace(/\D/g, ""))} />
+        </label>
+        <Button className="press h-12 rounded-xl" disabled={!!busy || !value.trim()} onClick={save}>
+          {busy === "issued" ? <LoaderCircle className="animate-spin" /> : <Check />} Сохранить выдачу
+        </Button>
+      </div>
+      {data.set_at && (
+        <p className="mt-2 text-xs text-muted-foreground">Выдачу сохранили {dayMonth(data.set_at.slice(0, 10))}</p>
+      )}
+    </section>
+  );
+}
+
+function TeamView({ data, onPick, from, to }: { data: AnalyticsTeam; onPick: (p: AnalyticsTeamPerson) => void; from: string; to: string }) {
   const t = data.totals;
   const [sort, setSort] = useState("pct_asc");
   const pctTone = (p: number | null) => p == null ? "text-muted-foreground" : p >= 100 ? "text-go" : p >= 70 ? "text-foreground" : "text-cancel";
@@ -197,6 +244,8 @@ function TeamView({ data, onPick }: { data: AnalyticsTeam; onPick: (p: Analytics
           <Metric label="Подтверждено смен">{t.confirmed_shifts}</Metric>
         </div>
       </section>
+
+      <RequestsBlock from={from} to={to} />
 
       {data.problems.length > 0 && (
         <section className="rounded-3xl bg-cancel-soft p-5 shadow-lift md:p-6">

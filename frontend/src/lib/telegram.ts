@@ -135,9 +135,19 @@ export function openTelegramLinkSafe(url: string) {
   }
 }
 
-/** 10.12: some Telegram clients silently swallow a tel: tap. If the page is still here 1.5 s after the tap
- * (no blur/hide — the system call dialog never appeared), offer the external-browser call page: it jumps
- * to tel: and the OS offers the call there. */
+/** 10.12: Telegram on iOS silently swallows tel: taps — the call page opens directly there (one tap in the
+ * browser, and the OS offers the call). Other clients try the native tel: anchor first. */
+export function isIosTelegram(): boolean {
+  const app = webApp();
+  return !!app && app.platform === "ios";
+}
+
+export function openCallPage(tel: string) {
+  openExternal(`${window.location.origin}/api/call?tel=${encodeURIComponent(tel.replace(/^tel:/i, ""))}`);
+}
+
+/** For clients that are not iOS Telegram but still swallow the tel: tap: if the page is still here 1.5 s after
+ * the tap (no blur/hide — the system call dialog never appeared), offer the call page. */
 export function callFallback(tel: string) {
   let left = false;
   const mark = () => { left = true; };
@@ -150,8 +160,7 @@ export function callFallback(tel: string) {
     window.removeEventListener("pagehide", mark);
     document.removeEventListener("visibilitychange", vis);
     if (left) return;
-    const url = `${window.location.origin}/api/call?tel=${encodeURIComponent(tel.replace(/^tel:/i, ""))}`;
-    toast("Звонок не начался?", { action: { label: "Открыть набор", onClick: () => openExternal(url) } });
+    toast("Звонок не начался?", { action: { label: "Открыть набор", onClick: () => openCallPage(tel) } });
   }, 1500);
 }
 

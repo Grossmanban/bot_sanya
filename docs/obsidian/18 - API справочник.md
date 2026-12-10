@@ -235,6 +235,12 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 делает то же. `internship` — ручной запуск для легаси-стадии «Обучение начато» (доступ выдан до 10.12, стажировка нет);
 kind запроса `internship` остался для уже висящих запросов — тренерская кнопка убрана.
 
+Аналитика (10.12): `GET/POST /api/admin/analytics/requests?from=&to=` — «Запрошено/Выдано/Недобор» за период
+(запрос автоматом из смен; POST `{date_from, date_to, issued, idempotency_key}` сохраняет выдачу, 422 `bad_issued`;
+сфера: 0 — вся команда, иначе сеть актёра) · `POST /api/admin/team/{id}/analytics-exempt` `{on, idempotency_key}`
+(право `work_status`, себе — можно) — «Не включать в аналитику»: человек вне списка людей, итогов и экспорта.
+Подробно — [[25 - Аналитика сотрудников]].
+
 ## Админ: Алиса/Плюс, методички, рассылки, настройки
 
 Алиса: `GET /api/admin/alice(/queue|/qr|/queries|/stats)` · `POST /api/admin/alice/{task}/decide|retry|delete` ·
@@ -252,8 +258,9 @@ kind запроса `internship` остался для уже висящих з�
 `POST /api/admin/header-image` (raw-тело картинки, PNG/JPEG/WebP до 5 МБ; 413 `too_large`, 415 `bad_image`) ·
 `DELETE /api/admin/header-image` · `GET /api/media/header?v=…` (хотфикс 10.12: стабильный URL, `v` — 8 знаков sha256(file_id), сверяется с текущим; замена картинки меняет URL, старая ссылка — 403; кэш `public, max-age=31536000, immutable` — холодное открытие берёт шапку из кэша браузера; подпись exp не нужна, картинка общая для всех) ·
 `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
-Публичное: `GET /api/call?tel=+7…` (10.12: запасной путь звонка для клиентов, которые глотают tel:-нажатие, —
-https-страница переводит в набор номера; номер — только `+` и 7–15 цифр, иначе 422 `bad_phone`; `no-store`).
+Публичное: `GET /api/call?tel=+7…` (10.12: страница звонка для клиентов, которые глотают tel:-нажатие, —
+большая кнопка «Позвонить» (Safari разрешает tel: только по явному нажатию) + автопереход для других браузеров;
+номер — только `+` и 7–15 цифр, иначе 422 `bad_phone`; `no-store`).
 Счётчики: `GET /api/admin/pending` (18.11: ключ `no_network` — сотрудники без сети, для владельца/админов). Экспорт: `POST /api/admin/export`.
 
 > [!note] Новые эндпоинты — дописать в эту таблицу (регламент [[00 - Регламент документации]]).

@@ -476,6 +476,29 @@ def set_rating_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> di
     return get_user(conn, user_id)
 
 
+def set_analytics_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> dict:
+    """10.12: «Не включать в аналитику» — человек вне аналитики целиком (список людей, командные итоги, экспорт).
+    Переключает руководитель (право work_status), себе — можно. Скрытые и заблокированные исключены и без флага."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        target = get_user(conn, user_id)
+        if target is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        if _seen(conn, key):
+            return target
+        if target["status"] != "approved":
+            raise ServiceError("Сначала примите заявку", 409, "not_approved")
+        scope = None if target["id"] == actor["id"] else target
+        if not perms.can(actor, "work_status", scope):
+            raise ServiceError("Убирает из аналитики только тот, кто стоит над сотрудником", 403, "forbidden")
+        if bool(target["analytics_exempt"]) != on:
+            conn.execute("UPDATE users SET analytics_exempt = ? WHERE id = ?", (int(on), user_id))
+            log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="ANALYTICS_EXEMPT_SET",
+                      key=key, old={"analytics_exempt": bool(target["analytics_exempt"])}, new={"analytics_exempt": on})
+    return get_user(conn, user_id)
+
+
 def status_days(user: dict, today: date | None = None) -> int | None:
     """How many days the person has had their current work status (since work_status_at)."""
     since = user.get("work_status_at") or user.get("decided_at") or user.get("created_at")

@@ -2190,3 +2190,24 @@ def _lazy_rule_v2(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_lazy_rule_v2)
+
+
+def _analytics_controls(conn: sqlite3.Connection) -> None:
+    """74 (10.12): «Не включать в аналитику» на человеке + период «Запрошено/Выдано/Недобор».
+    `users.analytics_exempt` — человек вне аналитики целиком (список, итоги, экспорт); скрытые и заблокированные
+    исключаются и без него. `period_actuals` — вручную введённая выдача за период (network_id 0 — вся команда,
+    иначе сеть актёра); запрошено считается автоматом из смен."""
+    conn.execute("ALTER TABLE users ADD COLUMN analytics_exempt INTEGER NOT NULL DEFAULT 0")
+    conn.execute("""CREATE TABLE period_actuals (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        date_from  TEXT NOT NULL,
+        date_to    TEXT NOT NULL,
+        network_id INTEGER NOT NULL DEFAULT 0,
+        issued     INTEGER NOT NULL,
+        set_by     INTEGER,
+        set_at     TEXT NOT NULL,
+        UNIQUE (date_from, date_to, network_id)
+    )""")
+
+
+MIGRATIONS.append(_analytics_controls)

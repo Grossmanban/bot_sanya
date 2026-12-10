@@ -352,6 +352,18 @@ export function MemberSheet({
     }
   }
 
+  /** 10.12: «Не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики. */
+  async function setAnalyticsExempt(on: boolean) {
+    if (!user) return;
+    try {
+      const res = await run("analytics-exempt", (k) => api.admin.setAnalyticsExempt(user.id, on, k),
+        on ? "Убран из аналитики" : "Снова в аналитике");
+      if (res) onUpdated(res.user);
+    } catch {
+      /* toast shown */
+    }
+  }
+
   /** 18.11: the superiors switch «Работаю» here; the card stays open and updates the person's row. */
   async function setWork(working: boolean) {
     if (!user) return;
@@ -503,6 +515,20 @@ export function MemberSheet({
                   </span>
                   {busy === "rating-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
                   <Switch checked={!!user.rating_exempt} disabled={!!busy} onCheckedChange={(v) => setRatingExempt(v)} />
+                </label>
+              )}
+
+              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
+                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold">Не включать в аналитику</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Человек не попадает в аналитику целиком: список людей, командные итоги и экспорт.
+                      Скрытые и заблокированные исключены автоматически.
+                    </span>
+                  </span>
+                  {busy === "analytics-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                  <Switch checked={!!user.analytics_exempt} disabled={!!busy} onCheckedChange={(v) => setAnalyticsExempt(v)} />
                 </label>
               )}
 

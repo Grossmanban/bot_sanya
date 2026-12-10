@@ -210,7 +210,14 @@ def sync_participants(conn: sqlite3.Connection, now: datetime | None = None) -> 
         with transaction(conn):
             conn.executemany("INSERT OR IGNORE INTO event_participants (event_id, user_id, joined_at) VALUES (?, ?, ?)",
                              [(event["id"], u["id"], stamp) for u in people])
-        if len(participants(conn, event["id"])) > before:
+            # 10.12 (хотфикс заказчика): заблокированный/скрытый после вступления уходит из участников —
+            # в событии только действующие; «Не работаю» не выгоняем (вступил работающим — остаётся)
+            for p in participants(conn, event["id"]):
+                u = svc.get_user(conn, p["user_id"])
+                if u is None or not eligible(event, u, conn):
+                    conn.execute("DELETE FROM event_participants WHERE event_id = ? AND user_id = ?",
+                                 (event["id"], p["user_id"]))
+        if len(participants(conn, event["id"])) != before:
             changed.append(event["id"])
     return changed
 
@@ -274,10 +281,13 @@ def _new_row(user_id: int, joined_at: str | None) -> dict:
 
 
 def wheel_ids(conn: sqlite3.Connection, event: dict) -> list[int]:
-    """Who is in the wheel: confirmed the threshold. Sorted, so every screen draws the same sectors."""
+    """Who is in the wheel: confirmed the threshold, still an active member (10.12: blocked/hidden are out —
+    they neither spin nor win). Sorted, so every screen draws the same sectors."""
     return [r[0] for r in conn.execute(
-        """SELECT user_id FROM event_entries WHERE event_id = ? AND status = 'confirmed' AND value >= ?
-           GROUP BY user_id ORDER BY user_id""", (event["id"], event["target"] or 1))]
+        """SELECT e.user_id FROM event_entries e JOIN users u ON u.id = e.user_id
+           WHERE e.event_id = ? AND e.status = 'confirmed' AND e.value >= ?
+             AND u.status = 'approved' AND u.account_state = 'active' AND u.hidden_at IS NULL
+           GROUP BY e.user_id ORDER BY e.user_id""", (event["id"], event["target"] or 1))]
 
 
 def leaderboard(conn: sqlite3.Connection, event: dict, now: datetime | None = None) -> list[dict]:
@@ -313,7 +323,8 @@ def leaderboard(conn: sqlite3.Connection, event: dict, now: datetime | None = No
     out = []
     for r in rows.values():
         user = svc.get_user(conn, r["user_id"])
-        if user is None:  # a person deleted from the base — no row without a name
+        # a person deleted from the base — no row without a name; blocked/hidden are out of the event (10.12)
+        if user is None or user["status"] != "approved" or user["account_state"] != "active" or user.get("hidden_at"):
             continue
         score = r["confirmed"] + r["pending"] if event["mode"] == TOTAL else max(r["confirmed"], r["pending"])
         elapsed, pace = _pace(r["confirmed"], event["starts_at"], r["last_at"])

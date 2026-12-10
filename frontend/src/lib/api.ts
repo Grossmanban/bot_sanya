@@ -56,6 +56,8 @@ export interface User {
   assign_exempt?: boolean;
   /** 09.12: «не учитывать в рейтинге» — человек вне рейтинга LADDER и снапшотов мест */
   rating_exempt?: boolean;
+  /** 10.12: «не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики */
+  analytics_exempt?: boolean;
   /** owners only («Команда», 18.11): the accumulated «налог на лень» pool, pieces */
   lazy_pool?: number;
   /** owners only: a trainer's or an instructor's own rate per piece of their people (null — the ladder / common) */
@@ -1462,6 +1464,15 @@ export interface AnalyticsTrends {
   };
 }
 
+/** 10.12: «Запрошено / Выдано / Недобор» за период — запрос автоматом, выдача вручную (хранится) */
+export interface RequestsSummary {
+  requested: number;
+  issued: number | null;
+  shortfall_pct: number | null;
+  set_by: number | null;
+  set_at: string | null;
+}
+
 /** 09.12: первые дни хранения данных (для «всё время» и честных границ) */
 export interface AnalyticsBounds {
   first_shift: string | null;
@@ -2247,6 +2258,8 @@ export const api = {
       post<{ user: User }>(`/api/admin/team/${userId}/assign-exempt`, { on, idempotency_key: key }),
     setRatingExempt: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/rating-exempt`, { on, idempotency_key: key }),
+    setAnalyticsExempt: (userId: number, on: boolean, key: string) =>
+      post<{ user: User }>(`/api/admin/team/${userId}/analytics-exempt`, { on, idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
       post<GroupsBoard>("/api/admin/groups/mode", { user_id, mode, idempotency_key: key }),
     notNewbie: (user_id: number, value: boolean, key: string) =>
@@ -2612,6 +2625,10 @@ export const api = {
     analyticsTeam: (from: string, to: string, showBlocked = false) =>
       request<AnalyticsTeam>(`/api/admin/analytics/team?from=${from}&to=${to}&show_blocked=${showBlocked}`),
     analyticsBounds: () => request<AnalyticsBounds>("/api/admin/analytics/bounds"),
+    analyticsRequests: (from: string, to: string) =>
+      request<RequestsSummary>(`/api/admin/analytics/requests?from=${from}&to=${to}`),
+    saveAnalyticsRequests: (from: string, to: string, issued: number, key: string) =>
+      post<RequestsSummary>("/api/admin/analytics/requests", { date_from: from, date_to: to, issued, idempotency_key: key }),
     analyticsExport: (body: { date_from: string; date_to: string; show_blocked?: boolean; user_id?: number;
       compare_from?: string; compare_to?: string }) => post<{ ok: boolean }>("/api/admin/analytics/export", body),
     analyticsTrends: (userId: number, weeks = 8) =>

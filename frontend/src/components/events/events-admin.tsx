@@ -318,7 +318,8 @@ function EventForm({ initial, preset, types, everyone, myNetwork, myId, onDone, 
   const raceLocked = !!initial && initial.mode === "first_to_reach" && initial.winners_count > 0;
   // the wheel's threshold doesn't move under confirmed results, like a race's goal
   const thresholdLocked = raceLocked || (!!initial && initial.mode === "raffle" && (initial.entries?.length ?? 0) > 0);
-  const people = (users.data?.items ?? []).filter((u) => u.id !== myId);
+  // 10.12: в событии только действующие — заблокированные, скрытые и на паузе не предлагаются
+  const people = (users.data?.items ?? []).filter((u) => u.id !== myId && u.account_state === "active" && !u.hidden);
   // «Сеть» chosen — the first of them is taken at once, so the choice is never empty
   const netsList = nets.data?.items ?? [];
   useEffect(() => {
