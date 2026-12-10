@@ -14,8 +14,9 @@ import { Wordmark } from "./wordmark";
 import { cn } from "@/lib/utils";
 import { AccessScreen, LoadingScreen } from "./access-screens";
 import { ApplicationStatus, Registration } from "./register/register";
-import { readSession, rememberScroll, useScrollMemory, writeSession } from "@/lib/scroll";
+import { readSession, rememberScroll, scrollTop, useScrollMemory, writeSession } from "@/lib/scroll";
 import { takeLink } from "@/lib/link";
+import { Pane } from "@/lib/panes";
 import { ScheduleScreen } from "./schedule/schedule-screen";
 import { ProfileScreen } from "./profile/profile-screen";
 import { AdminScreen } from "./admin/admin-screen";
@@ -185,11 +186,8 @@ export function MiniApp() {
   // ТЗ 28.10 §14: the sum of open requests on the staff tab (only what this person may decide)
   const pending = usePending(!!me?.user && isStaff(me.user) && me.user.status === "approved");
   const pendingTotal = pending?.total ?? 0;
-
-  const go = (id: Tab) => {
-    tapHaptic();
-    setTab(id);
-  };
+  // 10.12: counts the second taps on the open staff tab — each is the way back to «Решения» (AdminScreen)
+  const [home, setHome] = useState(0);
 
   let body: React.ReactNode;
   if (fatal === "outside") {
@@ -226,6 +224,18 @@ export function MiniApp() {
     // a remembered tab that is gone now (no events any more, no admin rights) falls back to the schedule
     const tab = tabs.some((t) => t.id === shown) ? shown : "schedule";
     const activeIndex = tabs.findIndex((t) => t.id === tab);
+    // 10.12: a second tap on the open tab is the way back to its start — the top of the screen, and in the staff
+    // tab «Решения» too (the customer: from a far section there was no short way home). What is filled in on
+    // the way — a mailing, a master — is not lost: the tabs and the sections stay in the page (lib/panes).
+    const go = (id: Tab) => {
+      tapHaptic();
+      if (id === tab) {
+        scrollTop();
+        if (id === "admin") setHome((n) => n + 1);
+        return;
+      }
+      setTab(id);
+    };
 
     body = (
       <div className="lg:grid lg:min-h-dvh lg:grid-cols-[15.5rem_minmax(0,1fr)]">
@@ -324,17 +334,25 @@ export function MiniApp() {
               under the tab bar and the sheets, and never in the way of a touch */}
           {me.festive_theme && <Snow />}
 
-          <main key={tab} className="screen-in mx-auto w-full max-w-2xl flex-1 px-4 pb-36 md:px-6 lg:max-w-6xl lg:px-10 lg:pt-10 lg:pb-12">
-            {tab === "schedule" && (
-              <ScheduleScreen user={user} pricing={me.pricing!} onOpenProfile={() => go("profile")} onUserChange={updateUser}
-                              internship={me.internship} />
-            )}
-            {tab === "events" && <EventsScreen />}
-            {tab === "career" && <CareerScreen />}
-            {tab === "training" && <TrainingScreen trainer={!!me.training} manuals={me.manuals ?? 0} />}
-            {tab === "work" && <WorkScreen products={me.products ?? []} working={working} onOpenProfile={() => go("profile")} />}
-            {tab === "profile" && <ProfileScreen user={user} pricing={me.pricing!} onUserChange={updateUser} botUsername={me.bot_username} />}
-            {tab === "admin" && staff && <AdminScreen me={user} caps={me.capabilities ?? []} network={me.network} manageable={me.manageable_products ?? []} productsEnabled={!!me.products_enabled} />}
+          {/* 10.12: every tab opened once stays here — the open one shown, the others hidden (lib/panes) */}
+          <main className="mx-auto w-full max-w-2xl flex-1 px-4 pb-36 md:px-6 lg:max-w-6xl lg:px-10 lg:pt-10 lg:pb-12">
+            {tabs.map(({ id }) => (
+              <Pane key={id} active={id === tab}>
+                {id === tab && tab === "schedule" && (
+                  <ScheduleScreen user={user} pricing={me.pricing!} onOpenProfile={() => go("profile")} onUserChange={updateUser}
+                                  internship={me.internship} />
+                )}
+                {id === tab && tab === "events" && <EventsScreen />}
+                {id === tab && tab === "career" && <CareerScreen />}
+                {id === tab && tab === "training" && <TrainingScreen trainer={!!me.training} manuals={me.manuals ?? 0} />}
+                {id === tab && tab === "work" && <WorkScreen products={me.products ?? []} working={working} onOpenProfile={() => go("profile")} />}
+                {id === tab && tab === "profile" && <ProfileScreen user={user} pricing={me.pricing!} onUserChange={updateUser} botUsername={me.bot_username} />}
+                {id === tab && tab === "admin" && staff && (
+                  <AdminScreen me={user} caps={me.capabilities ?? []} network={me.network} manageable={me.manageable_products ?? []}
+                               productsEnabled={!!me.products_enabled} home={home} tabLabel={STAFF_TAB[user.role]} />
+                )}
+              </Pane>
+            ))}
           </main>
         </div>
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { bindBackButton, tapHaptic } from "@/lib/telegram";
+import { usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
 import { AchievementsView } from "./achievements";
 import { CareerView, LeaderboardView } from "./career";
@@ -12,7 +13,9 @@ const SEGMENTS: [View, string][] = [["status", "Статус и LP"], ["leaderbo
 /** 08.12: LADDER is its own bottom-menu tab «Карьера», not a corner of the profile. */
 export function CareerScreen() {
   const [view, setView] = useState<View>("status");
-  useEffect(() => bindBackButton(view !== "status", () => setView("status")), [view]);
+  // 10.12: the tab stays in the page while another one is open — the back button belongs to the open screen only
+  const active = usePaneActive();
+  useEffect(() => bindBackButton(view !== "status" && active, () => setView("status")), [view, active]);
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <div className="grid grid-cols-3 gap-1 rounded-2xl bg-muted p-1">

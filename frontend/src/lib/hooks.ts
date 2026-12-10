@@ -1,18 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, newKey } from "./api";
+import { PaneContext } from "./panes";
 import { haptic } from "./telegram";
 
-/** Load data on mount and whenever deps change; keeps previous data while reloading. */
-export function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
+/** Load data on mount and whenever deps change; keeps previous data while reloading.
+ * 10.12: a kept-alive screen (lib/panes) shown again fetches its data afresh — as a screen opened for the
+ * first time does — but quietly: what is already drawn stays, no skeleton, a failed request changes nothing.
+ * `sync = false` — the data feeds a draft the person is editing (the settings, a point's allowance) and a fresh
+ * copy would throw the unsaved part away: such a screen keeps what it loaded. */
+export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], sync = true) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const seq = useRef(0);
+  const again = useContext(PaneContext).again;
+  const shown = useRef(again);
 
   const reload = useCallback(async () => {
     // 09.12: only the newest request may write — a slow outdated answer must not overwrite a fresh one
@@ -35,6 +42,20 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
     void reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+
+  useEffect(() => {
+    // a screen mounted inside a pane that was already shown again is loaded by the effect above, as always
+    if (!sync || shown.current === again) return;
+    shown.current = again;
+    const mine = ++seq.current;
+    fnRef.current()
+      .then((loaded) => {
+        if (mine !== seq.current) return;
+        setData(loaded);
+        setError(null);
+      })
+      .catch(() => undefined);
+  }, [again, sync]);
 
   return { data, error, loading, reload, setData };
 }

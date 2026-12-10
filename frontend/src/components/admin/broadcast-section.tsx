@@ -20,6 +20,7 @@ import { Switch } from "@/components/ui/switch";
 import { api, type Broadcast, type BroadcastPerson, type BroadcastTemplate, type User } from "@/lib/api";
 import { ddmm, plural } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
+import { usePaneActive } from "@/lib/panes";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { RichEditor, type RichEditorHandle } from "./rich-editor";
@@ -47,13 +48,14 @@ export function BroadcastSection({ me }: { me: User }) {
   const [confirm, setConfirm] = useState(false);
   const { busy, run } = useAction();
 
-  // the delivery counter fills in while messages go out
+  // the delivery counter fills in while messages go out (10.12: only while the section is the open screen)
   const sending = data?.items.some((b) => b.delivered < b.recipients && Date.now() - Date.parse(b.created_at) < 120_000);
+  const active = usePaneActive();
   useEffect(() => {
-    if (!sending) return;
+    if (!sending || !active) return;
     const t = setInterval(reload, 2500);
     return () => clearInterval(t);
-  }, [sending, reload]);
+  }, [sending, reload, active]);
 
   const scopeAll = data?.scope !== "network";
   const people = useMemo(() => (data?.people ?? []).filter((p) => scopeAll || p.id !== me.id), [data, scopeAll, me.id]);

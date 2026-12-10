@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Application, type Role, type StageProgress, type TrainingRequest, type User } from "@/lib/api";
 import { ddmm, plural } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
+import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, PriorityBadge, ReasonForm, StageBadge, Submitted, TrainingLine, WaitingBadge, agreedCard,
@@ -54,12 +55,14 @@ export function OnboardingSection({ me }: { me: User }) {
   const [sort, setSort] = useState<Sort>("new");
   const [dir, setDir] = useState<Dir>("desc");
   // ТЗ 30.10 §4: the order follows the confirmations made elsewhere (the bot, the trainer) without a manual reload
+  // (10.12: only while the section is the open screen — kept in the page, it asks nothing)
+  const active = usePaneActive();
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") void reload();
+      if (active && document.visibilityState === "visible") void reload();
     }, 30_000);
     return () => window.clearInterval(id);
-  }, [reload]);
+  }, [reload, active]);
 
   const items = useMemo(() => {
     const metroQ = metro.trim().toLowerCase();

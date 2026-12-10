@@ -49,7 +49,8 @@ export function ThemeChoice({ compact, className }: { compact?: boolean; classNa
             setPref(id);
           }}
           className={cn(
-            "press flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-1 text-[13px] font-semibold whitespace-nowrap transition-colors",
+            // 10.12: flex-auto, not flex-1 — «Как в Telegram» is wider than its neighbours and was cut («Как в Тел…»)
+            "press flex h-9 min-w-0 flex-auto items-center justify-center gap-1.5 rounded-xl px-1 text-[13px] font-semibold whitespace-nowrap transition-colors",
             pref === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
           )}
         >

@@ -10,6 +10,7 @@ import { api, isStaff, type Pricing, type User } from "@/lib/api";
 import { STATUS_META, WEEKDAYS_SHORT, offFor, parseDay, planText, rub, timeRange, weekRange } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { bindBackButton } from "@/lib/telegram";
+import { usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
 import { DayTrack } from "../day-line";
 import { SummaryCard, TxRow, fineShort } from "../finance/money";
@@ -38,7 +39,9 @@ export function ProfileScreen({
   const profile = useLoad(() => api.paymentProfile(), []);
   const person = useLoad(() => api.myProfile(), [view]);
 
-  useEffect(() => bindBackButton(view !== "main", () => setView("main")), [view]);
+  // 10.12: the tab stays in the page while another one is open — the back button belongs to the open screen only
+  const active = usePaneActive();
+  useEffect(() => bindBackButton(view !== "main" && active, () => setView("main")), [view, active]);
 
   if (view === "history") return <HistoryView onBack={() => setView("main")} />;
   if (view === "penalties") return <PenaltiesView onBack={() => setView("main")} />;

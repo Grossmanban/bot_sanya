@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { usePaneActive } from "@/lib/panes";
 import { Camera as CameraIcon, Check, LoaderCircle, Play, RotateCcw, VideoOff, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -48,6 +49,18 @@ export function Camera({ onAttach, busy }: { onAttach: (photo: Blob) => void; bu
   useEffect(() => () => stop(), [stop]);
   useEffect(() => () => { if (shot) URL.revokeObjectURL(shot.url); }, [shot]);
 
+  // 10.12: the screen stays in the page while another tab is open (lib/panes) — the camera does not: leaving the
+  // screen switches a live picture off (a shot already taken stays), and one still starting is let go at once
+  const active = usePaneActive();
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    if (active) return;
+    stop();
+    setNeedsTap(false);
+    setState((s) => (s === "live" || s === "starting" ? "idle" : s));
+  }, [active, stop]);
+
   async function start() {
     if (!navigator.mediaDevices?.getUserMedia) {
       setState("unsupported");
@@ -55,9 +68,14 @@ export function Camera({ onAttach, busy }: { onAttach: (photo: Blob) => void; bu
     }
     setState("starting");
     try {
-      stream.current = await navigator.mediaDevices.getUserMedia({
+      const got = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
       });
+      if (!activeRef.current) {
+        got.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      stream.current = got;
       setState("live");
     } catch (e) {
       const name = e instanceof DOMException ? e.name : "";

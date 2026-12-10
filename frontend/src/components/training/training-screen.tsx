@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Application, type TrainingRequestKind } from "@/lib/api";
 import { ddmm, plural } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
+import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AgreementMark, AttemptsHistory, CancelCounter, PriorityBadge, ReasonForm, StageBadge, Submitted, TrainingLine, agreedCard, field,
@@ -39,12 +40,14 @@ export function TrainingScreen({ trainer, manuals }: { trainer: boolean; manuals
 function Candidates() {
   const { data, reload } = useLoad(() => api.training(), []);
   // ТЗ 30.10 §4: the order follows the candidates' confirmations without a manual reload
+  // (10.12: only while the tab is the open one — kept in the page, it asks nothing)
+  const active = usePaneActive();
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") void reload();
+      if (active && document.visibilityState === "visible") void reload();
     }, 30_000);
     return () => window.clearInterval(id);
-  }, [reload]);
+  }, [reload, active]);
   if (!data) return <Skeleton className="h-64 rounded-3xl" />;
   return (
     <div className="space-y-4">

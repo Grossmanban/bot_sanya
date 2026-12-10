@@ -10,6 +10,7 @@ import { moscowTime, moscowToday, readLocal, useAction, useLoad, writeLocal } fr
 import { linkedDate } from "@/lib/link";
 import { tapHaptic } from "@/lib/telegram";
 import { useWide } from "@/lib/use-media";
+import { usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
 import { MyGoals } from "../goals/goals";
 import { DayTrack, HourAxis } from "../day-line";
@@ -54,19 +55,21 @@ export function ScheduleScreen({
 
   useEffect(() => setShowHint(readLocal(HINT_KEY) !== "1"), []);
 
-  // urgent requests wait for an admin decision in the bot: poll while one is pending
+  // urgent requests wait for an admin decision in the bot: poll while one is pending. 10.12: only while the
+  // schedule is the open tab — it stays in the page when another one is open (lib/panes) and asks nothing then
   const waiting = week?.days.some((d) => d.my_shift?.status === "awaiting_approval");
+  const active = usePaneActive();
   useEffect(() => {
-    if (!waiting) return;
+    if (!waiting || !active) return;
     const t = setInterval(reload, 15000);
     return () => clearInterval(t);
-  }, [waiting, reload]);
+  }, [waiting, reload, active]);
 
   useEffect(() => {
-    const onVisible = () => document.visibilityState === "visible" && reload();
+    const onVisible = () => active && document.visibilityState === "visible" && reload();
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [reload]);
+  }, [reload, active]);
 
   // on wide screens a day is always selected in the side panel
   const firstOpen = week?.days.find((d) => !d.is_past || d.my_shift?.report?.can_submit)?.date ?? null;

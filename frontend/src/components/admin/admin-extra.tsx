@@ -139,7 +139,8 @@ function BonusEditor({ tiers, setTiers, days, setDays }: {
 }
 
 export function PointsSection() {
-  const { data, reload } = useLoad(() => api.admin.points(), []);
+  // no refresh on opening the section again: a point's allowance being edited is compared with the loaded one
+  const { data, reload } = useLoad(() => api.admin.points(), [], false);
   const [name, setName] = useState("");
   const [capacity, setCapacity] = useState("");
   const [newTiers, setNewTiers] = useState<TierInput[]>([]);
@@ -367,7 +368,8 @@ const ROWS: Row[] = [
 
 export function SettingsSection() {
   const canRates = useCan("money"); // rates are money: owners only
-  const { data, setData } = useLoad(() => api.admin.settings(), []);
+  // no refresh on opening the section again: the unsaved switches are kept until «Сохранить настройки»
+  const { data, setData } = useLoad(() => api.admin.settings(), [], false);
   const [cfg, setCfg] = useState<ScheduleSettings | null>(null);
   const { busy, run } = useAction();
   useEffect(() => {

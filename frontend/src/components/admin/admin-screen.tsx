@@ -26,7 +26,8 @@ import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { haptic, openProfile, tapHaptic } from "@/lib/telegram";
 import { CapsContext, ProductsContext, ProductsEnabledContext } from "@/lib/caps";
 import { PENDING_LABELS, refreshPending, sectionCount, sectionOf, usePending } from "@/lib/pending";
-import { readSession, rememberScroll, useScrollMemory, writeSession } from "@/lib/scroll";
+import { readSession, rememberScroll, scrollTop, useScrollMemory, writeSession } from "@/lib/scroll";
+import { Pane, usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
 import { DayLanes, DayTrack, type Lane } from "../day-line";
 import { AdminShiftSheet, type EditableShift } from "./admin-shift-sheet";
@@ -109,8 +110,11 @@ const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s)
 
 const field = "h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none focus:ring-2 focus:ring-ring/25";
 
-export function AdminScreen({ me, caps, network, manageable = [], productsEnabled = false }: { me: User; caps: Capability[];
-  network?: string | null; manageable?: Product[]; productsEnabled?: boolean }) {
+export function AdminScreen({ me, caps, network, manageable = [], productsEnabled = false, home = 0, tabLabel = "Админ" }: {
+  me: User; caps: Capability[]; network?: string | null; manageable?: Product[]; productsEnabled?: boolean;
+  /** 10.12: counts the second taps on the open staff tab; `tabLabel` — its name in the bottom menu («Админ», «Тренер») */
+  home?: number; tabLabel?: string;
+}) {
   // 18.11: «Алиса»/«Яндекс Плюс» are switched off — their sections vanish (the server refuses them anyway)
   const sections = SECTIONS.filter((s) => ((s.id === "alice" || s.id === "plus") && !productsEnabled) ? false
     : (s.id === "decisions" ? DECIDES.some((c) => caps.includes(c))
@@ -137,6 +141,29 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   };
   const group = groups.find((g) => g.sections.includes(section));
   useScrollMemory(`admin:${section}`);
+  // the staff tab itself may be hidden now (another bottom tab is open) — then no section is the open screen
+  const tabActive = usePaneActive();
+  // 10.12: a second tap on the open staff tab — back to «Решения» (or the first section there is) and to the top.
+  // The customer: a tile carries far away (to «Настройки»), and the way back was a long one. The section left
+  // stays in the page with all it was filled with. The scroll to the top waits for the section to change and
+  // comes after useScrollMemory on purpose: the position it starts bringing back for «Решения» ends at once.
+  const afterHome = useRef(false);
+  const target: Section = visible.has("decisions") ? "decisions" : sections[0].id;
+  useEffect(() => {
+    if (!home) return;
+    if (section === target) {
+      scrollTop();
+      return;
+    }
+    afterHome.current = true;
+    setSection(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [home]);
+  useEffect(() => {
+    if (!afterHome.current) return;
+    afterHome.current = false;
+    scrollTop();
+  }, [section]);
   const [editing, setEditing] = useState<EditableShift | null>(null);
   const [version, setVersion] = useState(0);
   // ТЗ 28.10 §14: one shared, auto-refreshing set of counts (the bottom tab shows their sum)
@@ -152,6 +179,40 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   useEffect(() => {
     for (const strip of [groupStrip.current, sectionStrip.current]) revealInStrip(strip);
   }, [section]);
+
+  /** The content of one section (asked for the open one only; the pane keeps it for the next time). */
+  function screen(id: Section) {
+    switch (id) {
+      case "decisions": return <DecisionsSection counts={counts} visible={visible} onOpen={setSection} tabLabel={tabLabel} />;
+      case "raspred": return <RaspredSection version={version} onEdit={setEditing} />;
+      case "assign": return <AssignSection version={version} me={me} onEdit={setEditing} />;
+      case "limits": return <LimitsSection onChanged={() => setVersion((v) => v + 1)} />;
+      case "ladder": return <LadderSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
+      case "lp": return <LpSection me={me} isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
+      case "achievements": return <AchievementsSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
+      case "onboarding": return <OnboardingSection me={me} />;
+      case "reports": return <ReportsSection onChanged={() => setVersion((v) => v + 1)} />;
+      case "analytics": return <AnalyticsSection />;
+      case "discipline": return <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />;
+      case "actual": return <DayActualSection onChanged={() => setVersion((v) => v + 1)} />;
+      case "day": return <DaySection version={version} onEdit={setEditing} />;
+      case "stats": return <StatsSection version={version} onEdit={setEditing} />;
+      case "penalties": return <FinanceSection onChanged={() => setVersion((v) => v + 1)} />;
+      case "team": return <TeamSection me={me} caps={caps} network={network} />;
+      case "networks": return <NetworksSection />;
+      case "payouts": return <PayoutsSection />;
+      case "goals": return <GoalsSection me={me} />;
+      case "events": return <EventsAdmin me={me} />;
+      case "points": return <PointsSection />;
+      case "access": return <AccessSection />;
+      case "groups": return <GroupsSection />;
+      case "alice": return <AliceAdmin product="alice" />;
+      case "plus": return <AliceAdmin product="plus" />;
+      case "manuals": return <ManualsAdmin />;
+      case "broadcast": return <BroadcastSection me={me} />;
+      case "settings": return <SettingsSection />;
+    }
+  }
 
   return (
     <CapsContext.Provider value={caps}>
@@ -210,47 +271,25 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
         )}
       </nav>
 
-      <div key={section} className="screen-in">
-        {section === "decisions" && <DecisionsSection counts={counts} visible={visible} onOpen={setSection} />}
-        {section === "raspred" && <RaspredSection version={version} onEdit={setEditing} />}
-        {section === "assign" && <AssignSection version={version} me={me} onEdit={setEditing} />}
-        {section === "limits" && <LimitsSection onChanged={() => setVersion((v) => v + 1)} />}
-        {section === "ladder" && <LadderSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
-        {section === "lp" && <LpSection me={me} isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
-        {section === "achievements" && <AchievementsSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />}
-        {section === "onboarding" && <OnboardingSection me={me} />}
-        {section === "reports" && <ReportsSection onChanged={() => setVersion((v) => v + 1)} />}
-        {section === "analytics" && <AnalyticsSection />}
-        {section === "discipline" && <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />}
-        {section === "actual" && <DayActualSection onChanged={() => setVersion((v) => v + 1)} />}
-        {section === "day" && <DaySection version={version} onEdit={setEditing} />}
-        {section === "stats" && <StatsSection version={version} onEdit={setEditing} />}
-        {section === "penalties" && (
-          <FinanceSection onChanged={() => setVersion((v) => v + 1)} />
-        )}
-        {section === "team" && <TeamSection me={me} caps={caps} network={network} />}
-        {section === "networks" && <NetworksSection />}
-        {section === "payouts" && <PayoutsSection />}
-        {section === "goals" && <GoalsSection me={me} />}
-        {section === "events" && <EventsAdmin me={me} />}
-        {section === "points" && <PointsSection />}
-        {section === "access" && <AccessSection />}
-        {section === "groups" && <GroupsSection />}
-        {section === "alice" && <AliceAdmin key="alice" product="alice" />}
-        {section === "plus" && <AliceAdmin key="plus" product="plus" />}
-        {section === "manuals" && <ManualsAdmin />}
-        {section === "broadcast" && <BroadcastSection me={me} />}
-        {section === "settings" && <SettingsSection />}
-      </div>
+      {/* 10.12: a section opened once stays mounted — hidden while another one is open (lib/panes): a mailing
+          half written, a master in its third step are as they were left. On opening again the section fetches
+          its data afresh (useLoad). */}
+      <div>
+        {sections.map(({ id }) => (
+          <Pane key={id} active={section === id && tabActive}>
+            {section === id && screen(id)}
+          </Pane>
+        ))}
 
-      <AdminShiftSheet
-        shift={editing}
-        onClose={() => setEditing(null)}
-        onChanged={() => {
-          setEditing(null);
-          setVersion((v) => v + 1);
-        }}
-      />
+        <AdminShiftSheet
+          shift={editing}
+          onClose={() => setEditing(null)}
+          onChanged={() => {
+            setEditing(null);
+            setVersion((v) => v + 1);
+          }}
+        />
+      </div>
     </div>
     </ProductsEnabledContext.Provider>
     </ProductsContext.Provider>
@@ -292,8 +331,8 @@ const EMOJI = /^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+\s*/u;
 /** §27 «Решения»: everything that waits for this person's decision (the same counts and words as the bot's /pending).
  * 09.12 — the manager's home: what waits as tiles with the number large, under them the short way to the main
  * sections. Before it was a list of lines with small numbers. A tile opens the section where it is decided. */
-function DecisionsSection({ counts, visible, onOpen }: {
-  counts: ReportCounts | null; visible: Set<Section>; onOpen: (s: Section) => void;
+function DecisionsSection({ counts, visible, onOpen, tabLabel }: {
+  counts: ReportCounts | null; visible: Set<Section>; onOpen: (s: Section) => void; tabLabel: string;
 }) {
   if (!counts) return <Skeleton className="h-48 rounded-3xl" />;
   const rows = PENDING_LABELS.filter(([k]) => (Number(counts[k]) || 0) > 0);
@@ -305,6 +344,10 @@ function DecisionsSection({ counts, visible, onOpen }: {
           <h2 className="font-display text-xl font-semibold">Ждут решения</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {rows.length ? "Нажмите на плитку — откроется раздел, где это решается. Счётчики обновляются сами." : "Счётчики обновляются сами."}
+          </p>
+          {/* 10.12: the short way back from a far section — a second tap on the staff tab itself */}
+          <p className="mt-1 text-xs text-muted-foreground">
+            Вернуться сюда — нажмите ещё раз на «{tabLabel}»<span className="lg:hidden"> внизу</span>.
           </p>
         </div>
         {rows.length === 0 ? (

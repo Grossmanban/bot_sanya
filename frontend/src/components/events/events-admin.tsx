@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, PRODUCT_TITLES, type EventChanges, type LiveEvent, type PendingEntry, type Product, type User } from "@/lib/api";
 import { useCan, useManageableProducts } from "@/lib/caps";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
+import { usePaneActive } from "@/lib/panes";
 import { linkedEntry } from "@/lib/link";
 import { cn } from "@/lib/utils";
 import {
@@ -26,10 +27,13 @@ export function EventsAdmin({ me }: { me: User }) {
   const { data, reload } = useLoad(() => api.admin.events(), []);
   // opened from the bot's «🏁 Проверить в приложении»: that entry is highlighted
   const [linked] = useState(() => linkedEntry("events"));
+  // 10.12: only while the section is the open screen — kept in the page, it asks nothing
+  const active = usePaneActive();
   useEffect(() => {
+    if (!active) return;
     const t = setInterval(reload, 7000);
     return () => clearInterval(t);
-  }, [reload]);
+  }, [reload, active]);
 
   return (
     <div className="space-y-4">

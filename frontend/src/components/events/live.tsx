@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type LiveEvent } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
+import { usePaneActive } from "@/lib/panes";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { PrizeThumb, prizeText } from "../lifecycle";
@@ -70,10 +71,13 @@ export function EventsScreen() {
   const { data, reload } = useLoad(() => api.events(), []);
   const [openId, setOpenId] = useState<number | null>(null);
   const [archive, setArchive] = useState(false);
+  // 10.12: only while the tab is the open one — kept in the page, it asks nothing
+  const active = usePaneActive();
   useEffect(() => {
+    if (!active) return;
     const t = setInterval(reload, 5000);
     return () => clearInterval(t);
-  }, [reload]);
+  }, [reload, active]);
   if (archive) {
     return (
       <div className="mx-auto max-w-2xl space-y-4">

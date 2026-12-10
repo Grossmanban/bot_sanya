@@ -36,19 +36,29 @@ function positions(): Record<string, number> {
 
 let active: string | null = null; // the screen whose position is being tracked
 let restoring = false; // our own scrolling while the content loads is not the person's position
+let restoringStop: (() => void) | null = null; // the restore in progress — scrollTop() ends it
 
 /** Call right before switching screens: the last bit of scrolling is kept even within the debounce. */
 export function rememberScroll() {
   if (active) save(active);
 }
 
-function save(key: string) {
+function save(key: string, y = window.scrollY) {
   if (restoring) return;
-  writeSession(SCROLL_KEY, JSON.stringify({ ...positions(), [key]: Math.round(window.scrollY) }));
+  writeSession(SCROLL_KEY, JSON.stringify({ ...positions(), [key]: Math.round(y) }));
+}
+
+/** 10.12: a second tap on the open tab — to the top of the screen. The position being brought back ends at
+ * once (it would pull the page back down), and the top becomes the remembered position of this screen. */
+export function scrollTop() {
+  restoringStop?.();
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
+  if (active) save(active, 0);
 }
 
 /** Content arrives after the switch (skeleton → data): hold the position while the page keeps changing
- *  its height (up to ~5 s), and let go at once when the person scrolls themselves. Returns a cancel function. */
+ * its height (up to ~5 s), and let go at once when the person scrolls themselves. Returns a cancel function. */
 function restore(key: string): () => void {
   const y = positions()[key] ?? 0;
   const apply = () => window.scrollTo({ top: Math.min(y, Math.max(0, document.documentElement.scrollHeight - window.innerHeight)) });
@@ -63,7 +73,9 @@ function restore(key: string): () => void {
     observer.disconnect();
     clearTimeout(timer);
     events.forEach((e) => window.removeEventListener(e, stop));
+    if (restoringStop === stop) restoringStop = null;
   };
+  restoringStop = stop;
   events.forEach((e) => window.addEventListener(e, stop, { passive: true }));
   const timer = setTimeout(stop, 5000);
   return stop;
