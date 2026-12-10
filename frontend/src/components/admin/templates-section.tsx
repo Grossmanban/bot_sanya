@@ -37,7 +37,8 @@ export function ReasonsCard() {
             <button className="press flex w-full items-center gap-3 px-5 py-3.5 text-left md:px-6" onClick={() => setOpen(open === k.kind ? null : k.kind)}>
               <span className="min-w-0 flex-1">
                 <span className="block font-medium">{k.title}</span>
-                <span className="block truncate text-sm text-muted-foreground">
+                {/* 10.12: two lines — on one, the list of templates broke off with «…» after the second word */}
+                <span className="line-clamp-2 text-sm leading-snug text-muted-foreground">
                   {k.items.length ? k.items.map((i) => i.text).join(" · ") : "шаблонов нет"}
                 </span>
               </span>

@@ -165,7 +165,10 @@ function NetworkCard({ net, people, owners, canEdit, onChanged }: {
           {net.members.map((m) => (
             <li key={m.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 py-2.5 md:px-6">
               <span className={cn("size-1.5 rounded-full", m.work_status === "working" ? "bg-go" : "bg-idle")} />
-              <button className="min-w-0 flex-1 truncate text-left text-[15px] underline-offset-2 hover:underline"
+              {/* 10.12: the name is pressed to open the profile — the padding widens the touch area to the row's height;
+                  flex-auto, not flex-1: at its full width it takes part in the line wrap, and on a narrow screen
+                  the status goes under it instead of cutting the name («Владелец Сан…», 360 px) */}
+              <button className="-my-2 min-w-0 flex-auto truncate py-2 text-left text-[15px] underline-offset-2 hover:underline"
                       onClick={() => openProfile(m.username, m.telegram_id, m.name)}>{m.name}</button>
               {m.role === "instructor" && <span className="shrink-0 rounded-full bg-wait-soft px-2 py-0.5 text-xs font-semibold text-wait">инструктор</span>}
               {canEdit && m.role === "employee" && instructors.length > 0 && (

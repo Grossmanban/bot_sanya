@@ -74,7 +74,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "discipline", label: "Дисциплина", need: "review" },
   { id: "actual", label: "Факт дня", need: "global_actual" },
   { id: "day", label: "День", need: "schedule" },
-  { id: "stats", label: "Отчёт", need: "review" },
+  // 10.12: «Статистика» instead of «Отчёт» — beside «Отчёты» (the shift reports) the two pills read as one
+  { id: "stats", label: "Статистика", need: "review" },
   { id: "penalties", label: "Финансы", need: "review" },
   { id: "payouts", label: "Выплаты", need: "money" },
   { id: "team", label: "Команда", need: "pause" },
@@ -140,9 +141,11 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
     setSection(last && g.sections.includes(last) ? last : g.sections[0]);
   };
   const group = groups.find((g) => g.sections.includes(section));
-  useScrollMemory(`admin:${section}`);
   // the staff tab itself may be hidden now (another bottom tab is open) — then no section is the open screen
   const tabActive = usePaneActive();
+  // 10.12: while the tab is hidden the section does not follow anybody's scrolling — it comes back with its own
+  // place when the tab is shown again (the panes keep the sections in the page)
+  useScrollMemory(`admin:${section}`, tabActive);
   // 10.12: a second tap on the open staff tab — back to «Решения» (or the first section there is) and to the top.
   // The customer: a tile carries far away (to «Настройки»), and the way back was a long one. The section left
   // stays in the page with all it was filled with. The scroll to the top waits for the section to change and
@@ -177,8 +180,32 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   const groupStrip = useRef<HTMLDivElement>(null);
   const sectionStrip = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    for (const strip of [groupStrip.current, sectionStrip.current]) revealInStrip(strip);
-  }, [section]);
+    // 10.12: a hidden pane has no width to measure — the strips are set right when the tab is shown again
+    if (!tabActive) return;
+    const run = () => {
+      for (const strip of [groupStrip.current, sectionStrip.current]) revealInStrip(strip);
+    };
+    run();
+    // 10.12: the pills change width after the first measure — the real font arrives, the counters come from the
+    // server — and the active pill ended up half-hidden behind the edge («Карьера», «Статистика», «Связь и
+    // настройки»). While the strips settle (four seconds) every change of their content sets them right again;
+    // after that the person may scroll them as they like and the counters no longer pull them back.
+    const stop: (() => void)[] = [];
+    const until = setTimeout(() => stop.forEach((fn) => fn()), 4000);
+    for (const strip of [groupStrip.current, sectionStrip.current]) {
+      const content = strip?.firstElementChild;
+      if (!content || typeof ResizeObserver === "undefined") continue;
+      const observer = new ResizeObserver(run);
+      observer.observe(content);
+      stop.push(() => observer.disconnect());
+    }
+    window.addEventListener("resize", run);
+    return () => {
+      clearTimeout(until);
+      stop.forEach((fn) => fn());
+      window.removeEventListener("resize", run);
+    };
+  }, [section, tabActive]);
 
   /** The content of one section (asked for the open one only; the pane keeps it for the next time). */
   function screen(id: Section) {
@@ -300,7 +327,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
 /** Scrolls a horizontal strip so its active pill is visible — the page itself never moves. */
 function revealInStrip(strip: HTMLElement | null) {
   const el = strip?.querySelector<HTMLElement>("[data-active]");
-  if (!strip || !el) return;
+  if (!strip || !el || strip.clientWidth === 0) return;
   const pad = 16;
   const left = el.offsetLeft - strip.offsetLeft;
   if (left - pad < strip.scrollLeft) strip.scrollTo({ left: Math.max(0, left - pad) });
@@ -375,7 +402,8 @@ function DecisionsSection({ counts, visible, onOpen, tabLabel }: {
                     </span>
                     <span className="font-display text-[2rem] leading-none font-semibold tabular">{counts[k]}</span>
                   </span>
-                  <span className="line-clamp-2 text-sm leading-snug font-semibold">{label.replace(EMOJI, "")}</span>
+                  {/* 10.12: three lines — «Лимиты: запросы на дополнительный выход» did not fit in two and was cut */}
+                  <span className="line-clamp-3 text-sm leading-snug font-semibold">{label.replace(EMOJI, "")}</span>
                 </button>
               );
             })}

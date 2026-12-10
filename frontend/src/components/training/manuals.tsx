@@ -121,7 +121,7 @@ export function ManualsAdmin() {
           формы и всё, что грузится из интернета, удаляются; содержимое никуда не передаётся.
         </p>
         <div className="flex gap-2">
-          <input className={field} placeholder="Название новой методички" value={title} onChange={(e) => setTitle(e.target.value.slice(0, 120))} />
+          <input className={field} placeholder="Название методички" value={title} onChange={(e) => setTitle(e.target.value.slice(0, 120))} />
           <Button className="press h-11 shrink-0 rounded-xl" disabled={!!busy || !title.trim()}
                   onClick={async () => {
                     try {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 /**
  * Where the person was: the open tab / admin section and how far down each one was scrolled.
@@ -44,7 +44,9 @@ export function rememberScroll() {
 }
 
 function save(key: string, y = window.scrollY) {
-  if (restoring) return;
+  // only the screen being watched is written: the others stay mounted in their panes (10.12) and must not
+  // take somebody else's scrolling for their own position
+  if (restoring || active !== key) return;
   writeSession(SCROLL_KEY, JSON.stringify({ ...positions(), [key]: Math.round(y) }));
 }
 
@@ -81,23 +83,30 @@ function restore(key: string): () => void {
   return stop;
 }
 
-/** Remember and bring back the scroll position of one screen (`key`: a tab, or an admin section). */
+/** Remember and bring back the scroll position of one screen (`key`: a tab, or an admin section).
+ * 10.12: `enabled` is false while the screen is hidden in its pane (lib/panes) — then it neither writes nor
+ * scrolls, and on showing again it takes back its own place. The browser throws the page to the top the moment
+ * the content of the leaving screen shrinks, so the position is kept from the last scroll event, not read here. */
 export function useScrollMemory(key: string, enabled = true) {
+  const last = useRef(0);
   useEffect(() => {
     if (!enabled) return;
+    last.current = 0;
     active = key;
     const cancel = restore(key);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onScroll = () => {
+      last.current = window.scrollY;
       clearTimeout(timer);
-      timer = setTimeout(() => save(key), 120);
+      timer = setTimeout(() => save(key, last.current), 120);
     };
     // the app may be closed or minimized at any moment: write the position right away then
-    const onHide = () => document.visibilityState === "hidden" && save(key);
+    const onHide = () => document.visibilityState === "hidden" && save(key, last.current);
     window.addEventListener("scroll", onScroll, { passive: true });
     document.addEventListener("visibilitychange", onHide);
     window.addEventListener("pagehide", onHide);
     return () => {
+      save(key, last.current);
       if (active === key) active = null;
       cancel();
       clearTimeout(timer);

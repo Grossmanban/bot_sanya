@@ -331,7 +331,7 @@ function EventForm({ initial, types, everyone, myNetwork, onDone, onCancel }: {
           ))}
         </div>
       )}
-      <input className={field} placeholder="Название, например «Пятничный спринт»" value={title} onChange={(e) => setTitle(e.target.value.slice(0, 80))} />
+      <input className={field} placeholder="Например, «Пятничный спринт»" value={title} onChange={(e) => setTitle(e.target.value.slice(0, 80))} />
       <div className="grid grid-cols-3 gap-2">
         {mode === "first_to_reach" && (
           <label className="space-y-1"><span className="text-xs text-muted-foreground">Цель, шт.</span>
@@ -344,7 +344,9 @@ function EventForm({ initial, types, everyone, myNetwork, onDone, onCancel }: {
           <input inputMode="numeric" className={field} value={attempts} onChange={(e) => setAttempts(e.target.value.replace(/\D/g, "").slice(0, 3))} /></label>
       </div>
       {raceLocked && <p className="text-xs text-muted-foreground">У гонки уже есть победители — цель не меняется. Чтобы изменить, сначала отмените их результат.</p>}
-      <div className="grid grid-cols-2 gap-2">
+      {/* 10.12: on a phone the start and the finish are one under another — side by side a field with the date
+          and the time was too narrow and the time broke off */}
+      <div className="grid gap-2 sm:grid-cols-2">
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Старт</span>
           <input type="datetime-local" className={cn(field, started && "opacity-60")} disabled={started} value={starts} onChange={(e) => setStarts(e.target.value)} /></label>
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Финиш</span>

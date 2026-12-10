@@ -376,7 +376,7 @@ function GoalForm({ me, everyone, types, initial, onDone, onCancel }: {
           </div>
         </div>
       )}
-      <input className={field} placeholder="Название, например «Неделя рекордов»" value={title} onChange={(e) => setTitle(e.target.value.slice(0, 80))} />
+      <input className={field} placeholder="Например, «Неделя рекордов»" value={title} onChange={(e) => setTitle(e.target.value.slice(0, 80))} />
       {!editing && kind === "personal" && (
         <select className={field} value={userId ?? ""} onChange={(e) => setUserId(e.target.value ? Number(e.target.value) : null)}>
           <option value="">Кому</option>
@@ -423,9 +423,11 @@ function GoalForm({ me, everyone, types, initial, onDone, onCancel }: {
           ))}
         </div>
       )}
-      <div className="grid grid-cols-3 gap-2">
-        <label className="space-y-1"><span className="text-xs text-muted-foreground">{kind === "point" ? "Норма на день" : "Норма, шт."}</span>
-          <input inputMode="numeric" className={cn(field, "tabular")} value={target} onChange={(e) => setTarget(e.target.value.replace(/\D/g, "").slice(0, 7))} /></label>
+      {/* 10.12: the norm on its own line, the dates under it in two columns — in one row of three a date field
+          was too narrow and the date broke off («12/10/2…») */}
+      <label className="block space-y-1"><span className="text-xs text-muted-foreground">{kind === "point" ? "Норма на день" : "Норма, шт."}</span>
+        <input inputMode="numeric" className={cn(field, "tabular")} value={target} onChange={(e) => setTarget(e.target.value.replace(/\D/g, "").slice(0, 7))} /></label>
+      <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1"><span className="text-xs text-muted-foreground">С</span>
           <input type="date" className={field} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         {!(kind === "point" && forever) && (

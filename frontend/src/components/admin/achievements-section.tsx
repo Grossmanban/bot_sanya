@@ -184,18 +184,24 @@ function Catalog() {
       <Button className="press h-11 w-full rounded-xl font-semibold" onClick={() => setCreating(true)}><Plus /> Создать достижение</Button>
       <ul className="space-y-2">
         {items.filter((a) => !a.deleted_at).map((a) => (
-          <li key={a.id} className="flex items-center gap-2 rounded-xl bg-muted/50 px-3 py-2 text-sm">
-            <AchievementArt icon={a.icon} url={a.icon_url} className="size-8 shrink-0" />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{a.title}{a.secret ? " · секретное" : ""}</span>
-              <span className="block text-xs text-muted-foreground">{conditions[a.condition_type ?? ""] ?? a.condition_type} · {RARITY_META[a.rarity].label}</span>
-            </span>
-            {a.condition_type === "manual" && (
-              <button className="press shrink-0 whitespace-nowrap text-xs font-semibold text-primary" onClick={() => setManualFor(a)}>Выдать</button>
-            )}
-            <button className="press shrink-0 whitespace-nowrap text-xs font-semibold text-primary" onClick={() => setEditing(a)}>Изменить</button>
-            <Switch checked={!!a.enabled} disabled={!!busy} onCheckedChange={(v) => toggle(a, v)} />
-            <button className="press text-cancel" disabled={!!busy} onClick={() => archive(a)} aria-label="В архив"><Trash2 className="size-4" /></button>
+          // 10.12: two lines — the name with its condition, under them the actions. In one line the actions
+          // («Выдать», «Изменить», the switch, the basket) left the name some ninety pixels («Неделя бе…»)
+          <li key={a.id} className="rounded-xl bg-muted/50 px-3 py-2 text-sm">
+            <div className="flex items-center gap-2">
+              <AchievementArt icon={a.icon} url={a.icon_url} className="size-8 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">{a.title}{a.secret ? " · секретное" : ""}</span>
+                <span className="block text-xs text-muted-foreground">{conditions[a.condition_type ?? ""] ?? a.condition_type} · {RARITY_META[a.rarity].label}</span>
+              </span>
+            </div>
+            <div className="mt-1.5 flex items-center justify-end gap-3">
+              {a.condition_type === "manual" && (
+                <button className="press shrink-0 whitespace-nowrap text-xs font-semibold text-primary" onClick={() => setManualFor(a)}>Выдать</button>
+              )}
+              <button className="press shrink-0 whitespace-nowrap text-xs font-semibold text-primary" onClick={() => setEditing(a)}>Изменить</button>
+              <Switch checked={!!a.enabled} disabled={!!busy} onCheckedChange={(v) => toggle(a, v)} />
+              <button className="press text-cancel" disabled={!!busy} onClick={() => archive(a)} aria-label="В архив"><Trash2 className="size-4" /></button>
+            </div>
           </li>
         ))}
       </ul>

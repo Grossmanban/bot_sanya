@@ -110,7 +110,7 @@ function Invites() {
           стажировка для него не нужны.
         </p>
         <input className="h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none focus:ring-2 focus:ring-ring/25"
-               placeholder="Для кого (по желанию), например «Курьеры, листовки»" value={label} maxLength={60}
+               placeholder="Для кого — например, «Курьеры»" value={label} maxLength={60}
                onChange={(e) => setLabel(e.target.value)} />
         <Chips title="Срок действия" items={TTL.map((t) => ({ label: t.label, on: ttl === t.minutes, pick: () => setTtl(t.minutes) }))} />
         <Chips title="Сколько человек" items={USES.map((u) => ({ label: u.label, on: uses === u.value, pick: () => setUses(u.value) }))} />

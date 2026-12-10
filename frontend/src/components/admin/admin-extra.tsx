@@ -181,7 +181,7 @@ export function PointsSection() {
           </p>
         </div>
         <div className="grid grid-cols-[1fr_7rem] gap-2">
-          <input className={field} placeholder="Название, например Европа" maxLength={100} value={name}
+          <input className={field} placeholder="Например, Европа" maxLength={100} value={name}
                  onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
           <input className={cn(field, "text-center")} inputMode="numeric" placeholder="Лимит" aria-label="Лимит людей, пусто — без лимита" value={capacity}
                  onChange={(e) => setCapacity(e.target.value.replace(/\D/g, "").slice(0, 3))} />
@@ -645,14 +645,17 @@ export function SettingsSection() {
         </label>
         {cfg.staff_digest_quiet && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            с
-            <input type="time" aria-label="Начало тихих часов" className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground tabular outline-none"
-                   value={cfg.staff_digest_quiet_from}
-                   onChange={(e) => e.target.value && set({ staff_digest_quiet_from: e.target.value })} />
-            до
-            <input type="time" aria-label="Конец тихих часов" className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground tabular outline-none"
-                   value={cfg.staff_digest_quiet_to}
-                   onChange={(e) => e.target.value && set({ staff_digest_quiet_to: e.target.value })} />
+            {/* 10.12: «до» travels with its field — on a narrow screen «до» stayed at the end of the first line */}
+            <span className="flex items-center gap-2">с
+              <input type="time" aria-label="Начало тихих часов" className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground tabular outline-none"
+                     value={cfg.staff_digest_quiet_from}
+                     onChange={(e) => e.target.value && set({ staff_digest_quiet_from: e.target.value })} />
+            </span>
+            <span className="flex items-center gap-2">до
+              <input type="time" aria-label="Конец тихих часов" className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground tabular outline-none"
+                     value={cfg.staff_digest_quiet_to}
+                     onChange={(e) => e.target.value && set({ staff_digest_quiet_to: e.target.value })} />
+            </span>
           </div>
         )}
       </section>
@@ -867,17 +870,23 @@ function RatesCard({ cfg, set }: { cfg: ScheduleSettings; set: (p: Partial<Sched
       <h2 className="font-semibold">Ставки</h2>
       <p className="text-sm text-muted-foreground">Сохраняются кнопкой выше. В мастере выплаты их можно изменить для одной выплаты.</p>
       <div className="mt-4 grid grid-cols-2 gap-3">
-        {RATES.filter((r) => productsOn || (r.key !== "alice_rate" && r.key !== "plus_rate")).map((r) => (
-          <label key={r.key} className="space-y-1.5">
-            <span className="text-xs text-muted-foreground">{r.label}</span>
-            <span className="flex items-center gap-2">
-              <input inputMode="numeric" className="h-11 w-24 rounded-xl border-0 bg-muted px-3 tabular outline-none focus:ring-2 focus:ring-ring/25"
-                     value={String(cfg[r.key])}
-                     onChange={(e) => set({ [r.key]: Math.min(100000, Number(e.target.value.replace(/\D/g, "") || 0)) } as Partial<ScheduleSettings>)} />
-              <span className="text-sm text-muted-foreground">{r.unit}</span>
-            </span>
-          </label>
-        ))}
+        {RATES.filter((r) => productsOn || (r.key !== "alice_rate" && r.key !== "plus_rate")).map((r) => {
+          // 10.12: a short unit stands beside the field on one line, a long explanation goes under it — before,
+          // «₽ за шт.» was broken into «₽ за / шт.» by the narrow column
+          const beside = r.unit.length <= 8;
+          return (
+            <label key={r.key} className="space-y-1.5">
+              <span className="block text-xs text-muted-foreground">{r.label}</span>
+              <span className="flex items-center gap-2">
+                <input inputMode="numeric" className="h-11 w-24 rounded-xl border-0 bg-muted px-3 tabular outline-none focus:ring-2 focus:ring-ring/25"
+                       value={String(cfg[r.key])}
+                       onChange={(e) => set({ [r.key]: Math.min(100000, Number(e.target.value.replace(/\D/g, "") || 0)) } as Partial<ScheduleSettings>)} />
+                {beside && <span className="whitespace-nowrap text-sm text-muted-foreground">{r.unit}</span>}
+              </span>
+              {!beside && <span className="block text-xs leading-snug text-muted-foreground">{r.unit}</span>}
+            </label>
+          );
+        })}
       </div>
       <p className={cn("mt-3 text-xs", Math.max(0, cfg.piece_cap - cfg.rate_base) === 0 ? "font-semibold text-cancel" : "text-muted-foreground")}>
         Дельта тренеру/инструктору: {Math.max(0, cfg.piece_cap - cfg.rate_base)} ₽ за штуку = предел {cfg.piece_cap} − ставка {cfg.rate_base}.
