@@ -146,6 +146,11 @@ def test_stand_opens_as_each_person(conn):
         assert len(mine) == 1
         assert ("user_id" in mine[0]) == (role != "employee")   # staff see identifiers, a plain employee — not
         assert (mine[0]["name"].startswith("Сотрудник №")) == (role == "employee")
+    # посев начисляет LP вручную — рейтинг и лестница стоят на ненулевых числах (призёры 860/610/470, у Артёма есть списание)
+    board = client.get("/api/ladder/leaderboard", headers=header("owner")).json()["items"]
+    assert [r["lp"]["total"] for r in board[:3]] == [860, 610, 470]
+    artem = [r for r in board if r["mine"] is False and r["lp"]["total"] == 40]
+    assert artem and artem[0]["week"]["deducted"] == 10
 
 
 def test_demo_rating(conn):

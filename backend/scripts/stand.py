@@ -38,7 +38,7 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, limits, reports, training  # noqa: E402
+from app import achievements, app_settings, limits, lp, reports, training  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -141,10 +141,13 @@ def seed(conn) -> dict:
     shift(dmitry, day(3), "17:00", "23:00", 40, "Азия")                  # full — the employee asks to go out
     limits.create_request(conn, artem, day(3), 15, "Очень нужно выйти в этот день", svc.new_key())
     shift(olga, day(4), "12:00", "18:00", 30, "Европа")
-    # the rating has something to look at: balances and statuses are set directly — the stand keeps no LP journal
+    # the rating has something to look at: balances come from real manual LP ops (the journal is alive),
+    # statuses are set directly — the stand runs no weekly evaluation
     for who, status, total in ((owner, "PRIME", 860), (vera, "HUSTLER", 610), (pyotr, "CHAMP", 470),
-                               (olga, "GRINDER", 310), (artem, "GRINDER", 265), (dmitry, "BROKE", 90)):
-        conn.execute("UPDATE users SET lp_total = ?, ladder_status = ? WHERE id = ?", (total, status, who["id"]))
+                               (olga, "GRINDER", 310), (artem, "GRINDER", 275), (dmitry, "BROKE", 90)):
+        lp.op(conn, owner, who["id"], "award", None, "Демо стенда", total, "Демо-баланс рейтинга", None, svc.new_key())
+        conn.execute("UPDATE users SET ladder_status = ? WHERE id = ?", (status, who["id"]))
+    lp.op(conn, owner, artem["id"], "deduct", None, "Дисциплина", 10, "Опоздание на смену", None, svc.new_key())
     catalog = []
     for title, rarity, icon in (("Неделя без опозданий", "rare", "star"), ("План перевыполнен ×3", "epic", "zap"),
                                 ("Наставник новичка", "common", "trophy")):
