@@ -137,6 +137,10 @@ export function MiniApp() {
       writeSession("tab", "schedule");
       return "schedule";
     }
+    if (link?.open === "event") {  // 10.12: «Смотреть розыгрыш» — the event itself opens in «События»
+      writeSession("tab", "events");
+      return "events";
+    }
     if (link?.open === "career") {
       writeSession("tab", "career");
       return "career";

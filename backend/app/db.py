@@ -2127,3 +2127,54 @@ CREATE INDEX IF NOT EXISTS ix_call_log_caller ON call_log (caller_id)""")
 # 71 (10.12): «Неверный номер» в «Обзвоне» — текущий статус дня сбрасывается, когда человек указал номера заново
 # (заявка) или руководитель вписал их сам: строка звонка остаётся в истории, но помечается cleared_at
 MIGRATIONS.append("ALTER TABLE call_log ADD COLUMN cleared_at TEXT")
+
+
+def _events_rework(conn: sqlite3.Connection) -> None:
+    """72 (10.12): события — участники, состав и «Колесо удачи».
+    `events.audience` — JSON-список id людей, для которых событие (NULL — для всех открытых).
+    «Колесо удачи» — третий вид события (mode = 'raffle', порог в target): raffle_invited_at — когда позвали на
+    розыгрыш, raffle_auto_min — через сколько минут после «Позвать» колесо крутится само (NULL — только кнопкой),
+    raffle_at — назначенный момент прокрута, raffle_spin — счётчик прокрутов, raffle_winner_id и raffle_spun_at —
+    победитель и время последнего прокрута. event_participants — кто участвует (вступают сами при старте),
+    reminded_end_at — напоминание «осталось 15 минут» отправлено; event_raffles — история розыгрышей;
+    event_prizes — денежный бонус победителю (одному человеку — один раз за событие)."""
+    _widen_check(conn, "events", "'first_to_reach','accumulative'", "'first_to_reach','accumulative','raffle'")
+    _run_script(conn, """ALTER TABLE events ADD COLUMN audience TEXT;
+                         ALTER TABLE events ADD COLUMN reminded_start_at TEXT;
+                         ALTER TABLE events ADD COLUMN raffle_auto_min INTEGER;
+                         ALTER TABLE events ADD COLUMN raffle_invited_at TEXT;
+                         ALTER TABLE events ADD COLUMN raffle_at TEXT;
+                         ALTER TABLE events ADD COLUMN raffle_spin INTEGER NOT NULL DEFAULT 0;
+                         ALTER TABLE events ADD COLUMN raffle_winner_id INTEGER;
+                         ALTER TABLE events ADD COLUMN raffle_spun_at TEXT""")
+    conn.execute("""CREATE TABLE event_participants (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id         INTEGER NOT NULL REFERENCES events(id),
+        user_id          INTEGER NOT NULL REFERENCES users(id),
+        joined_at        TEXT NOT NULL,
+        reminded_end_at TEXT,
+        UNIQUE (event_id, user_id)
+    )""")
+    conn.execute("""CREATE TABLE event_raffles (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id         INTEGER NOT NULL REFERENCES events(id),
+        spin             INTEGER NOT NULL,
+        winner_id        INTEGER NOT NULL REFERENCES users(id),
+        spun_at          TEXT NOT NULL,
+        spun_by          INTEGER,
+        UNIQUE (event_id, spin)
+    )""")
+    conn.execute("""CREATE TABLE event_prizes (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id    INTEGER NOT NULL REFERENCES events(id),
+        user_id     INTEGER NOT NULL REFERENCES users(id),
+        tx_id       INTEGER REFERENCES financial_transactions(id),
+        amount      INTEGER,
+        created_at  TEXT NOT NULL,
+        created_by  INTEGER,
+        key         TEXT NOT NULL UNIQUE,
+        UNIQUE (event_id, user_id)
+    )""")
+
+
+MIGRATIONS.append(_events_rework)

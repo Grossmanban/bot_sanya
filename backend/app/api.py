@@ -416,6 +416,8 @@ class EventBody(BaseModel):
     prize_media_kind: str | None = None
     product: str | None = None          # ТЗ 27.10 §29: only those with access to the product take part
     idempotency_key: str
+    audience: list[int] | None = None   # 10.12: for chosen people only (None — everyone it is open to)
+    raffle_auto_min: int | None = None  # 10.12: «Колесо удачи» spins itself so many minutes after the call
 
 
 class EventPatch(BaseModel):
@@ -433,6 +435,7 @@ class EventPatch(BaseModel):
     prize_type: str | None = None
     prize_photo: str | None = None
     prize_media_kind: str | None = None
+    raffle_auto_min: int | None = None
     idempotency_key: str
 
 
@@ -472,6 +475,17 @@ class GoalAnnul(BaseModel):
 class EntryReview(BaseModel):
     approve: bool
     reason: str | None = None
+    idempotency_key: str
+
+
+class RaffleSpin(BaseModel):
+    """10.12: one turn of the wheel; the former winners are left out unless the manager unticks it."""
+    exclude_previous: bool = True
+    idempotency_key: str
+
+
+class RaffleBonus(BaseModel):
+    amount: int
     idempotency_key: str
 
 
@@ -2660,11 +2674,16 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     # ------------------------------------------------------------ live events (ТЗ модуль 7)
 
     def event_admin_view(e: dict, admin: dict) -> dict:
-        return {**events.view(conn, e), "in_feed": events.in_feed(conn, e),
-                "can_manage": lifecycle.can_manage(conn, admin, "event", e),
-                "entries": [{"id": x["id"], "user_id": x["user_id"], "value": x["value"], "status": x["status"],
-                             "annulled": bool(x["annulled_at"]), "reason": x["reason"]}
-                            for x in events.entries(conn, e["id"]) if x["status"] == "confirmed"]}
+        out = {**events.view(conn, e), "in_feed": events.in_feed(conn, e),
+               "can_manage": lifecycle.can_manage(conn, admin, "event", e),
+               "entries": [{"id": x["id"], "user_id": x["user_id"], "value": x["value"], "status": x["status"],
+                            "annulled": bool(x["annulled_at"]), "reason": x["reason"]}
+                           for x in events.entries(conn, e["id"]) if x["status"] == "confirmed"]}
+        # 10.12: for whom the event is — the chosen people by name, for the card and the «Повторить» form
+        chosen = events.audience_ids(e)
+        if chosen:
+            out["audience_people"] = [{"id": i, "name": svc.full_name(u)} for i in chosen if (u := svc.get_user(conn, i))]
+        return out
 
     def when(value: str | None):
         if value is None:
@@ -2687,7 +2706,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                               ends_at=when(body.ends_at), key=body.idempotency_key, description=body.description,
                               prize=body.prize, target=body.target, max_winners=body.max_winners,
                               max_attempts=body.max_attempts, network_id=body.network_id, prize_type=body.prize_type,
-                              prize_photo=body.prize_photo, prize_media_kind=body.prize_media_kind, product=body.product)
+                              prize_photo=body.prize_photo, prize_media_kind=body.prize_media_kind, product=body.product,
+                              audience=body.audience, raffle_auto_min=body.raffle_auto_min)
         notifier.spawn(notifier.event_created(event))
         return {"event": events.view(conn, event)}
 
@@ -2736,6 +2756,34 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if result.changed:
             notifier.spawn(notifier.event_reviewed(result, admin))
         return {"event": event_admin_view(result.event, admin), "changed": result.changed}
+
+    # 10.12: «Колесо удачи» — the call, the turn and the winner's bonus
+
+    @api.post("/admin/events/{event_id}/raffle/invite")
+    async def admin_event_raffle_invite(event_id: int, body: KeyOnly, admin: dict = Depends(staff("review"))):
+        """«Позвать на розыгрыш»: the people in the wheel get a message with a button opening the event; with the
+        timer set, the wheel spins by itself when the countdown ends."""
+        event, people, changed = events.raffle_invite(conn, admin, event_id, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.event_raffle_invite(event, people))
+        return {"event": event_admin_view(event, admin), "changed": changed}
+
+    @api.post("/admin/events/{event_id}/raffle/spin")
+    async def admin_event_raffle_spin(event_id: int, body: RaffleSpin, admin: dict = Depends(staff("review"))):
+        """«Крутить колесо»: the server draws the winner; every open screen turns for the same eight seconds."""
+        event, spin, changed = events.raffle_spin(conn, admin, event_id, body.exclude_previous, body.idempotency_key)
+        if changed:  # the winner's message waits for the wheel to stop on the screens
+            notifier.spawn(notifier.event_raffle_won(event, spin, events.spin_left(spin)))
+        return {"event": event_admin_view(event, admin), "changed": changed}
+
+    @api.post("/admin/events/{event_id}/raffle/bonus")
+    async def admin_event_raffle_bonus(event_id: int, body: RaffleBonus, admin: dict = Depends(staff("review"))):
+        """The winner's money bonus — the finance journal and the next payout; one person — once per event."""
+        result = events.raffle_bonus(conn, admin, event_id, body.amount, body.idempotency_key)
+        if result["changed"]:
+            notifier.spawn(notifier.tx_created(result["tx"], admin))
+        return {"event": event_admin_view(events.get(conn, event_id), admin), "tx": finance.public(result["tx"]),
+                "changed": result["changed"]}
 
     # ------------------------------------------------------------ goals (ТЗ модуль 5)
 
@@ -3284,9 +3332,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/onboarding/{app_id}/start-training")
     async def admin_training_start(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
         a, changed = training.start(conn, admin, app_id, body.idempotency_key)
-        if changed and a["trainer_id"]:
-            trainer = svc.get_user(conn, a["trainer_id"])
-            notifier.spawn(notifier.send(trainer["telegram_id"], f"▶️ Обучение кандидата {a['full_name']} начато."))
+        if changed:
+            notifier.spawn(notifier.internship_started(a))
+            if a["trainer_id"]:
+                trainer = svc.get_user(conn, a["trainer_id"])
+                notifier.spawn(notifier.send(trainer["telegram_id"], f"▶️ Обучение кандидата {a['full_name']} начато."))
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/cancel-ack")
@@ -3438,9 +3488,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         fid = app_settings.get_raw(conn, "header_image")
         if not fid:
             return None
-        # хотфикс 10.12: версия от file_id — замена картинки меняет URL, браузер не показывает старый кэш
-        # (photo_url округляет exp до 10 минут, а отдача кэшируется на час — без версии замена «не применялась»)
-        return media.photo_url(0, kind="header") + "&v=" + hashlib.sha256(fid.encode()).hexdigest()[:8]
+        # хотфикс 10.12: стабильный URL с версией от file_id — браузер кэширует шапку навсегда (immutable),
+        # холодное открытие не качает её заново; замена картинки меняет v. Подпись с exp тут не нужна:
+        # картинка общая для всех, а exp округлялся до 10 минут и сбрасывал кэш браузера каждые 10 минут.
+        return "/api/media/header?v=" + hashlib.sha256(fid.encode()).hexdigest()[:8]
 
     # ТЗ 29.10 §7: the label above the role — owners and admins (settings), with a log entry like the button above
     @api.get("/admin/header-title")
@@ -3483,15 +3534,16 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         app_settings.set_raw(conn, "header_image", None)
         return {"image_url": None}
 
-    @api.get("/media/header/{oid}")
-    async def header_image(oid: int, exp: int, sig: str):
-        if not media.verify(oid, exp, sig, kind="header"):
-            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+    @api.get("/media/header")
+    async def header_image(v: str):
         fid = app_settings.get_raw(conn, "header_image")
-        found = await notifier.fetch_photo(fid) if fid else None
+        if not fid or v != hashlib.sha256(fid.encode()).hexdigest()[:8]:
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        found = await notifier.fetch_photo(fid)
         if found is None:
             raise svc.ServiceError("Картинка не найдена", 404, "not_found")
-        return Response(found[0], media_type=found[1], headers={"Cache-Control": "public, max-age=3600"})
+        return Response(found[0], media_type=found[1],
+                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
     @api.get("/admin/global-link")
     async def admin_global_link(_: dict = Depends(staff("settings"))):

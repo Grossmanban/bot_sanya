@@ -1,19 +1,26 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronLeft, Crown, Flag, LoaderCircle, ScrollText, Target, Timer, TrendingUp, Trophy, XCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { ChevronLeft, Crown, Disc3, Flag, LoaderCircle, ScrollText, Target, Timer, TrendingUp, Trophy, Users, XCircle } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type LiveEvent } from "@/lib/api";
+import { api, type EventSummary, type LiveEvent } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
+import { linkedEvent } from "@/lib/link";
 import { usePaneActive } from "@/lib/panes";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { duration, Leaderboard, paceText } from "./board";
 import { PrizeThumb, prizeText } from "../lifecycle";
 import { PhotoPicker } from "../report/photo";
 import { ArchiveList } from "../archive";
 import { displayHtml } from "../admin/rich-editor";
+
+// 10.12: the wheel of fortune — its own piece, loaded when a wheel event is first opened
+const RafflePanel = dynamic(() => import("./raffle").then((m) => m.RafflePanel), { loading: () => <Skeleton className="h-96 rounded-3xl" /> });
 
 /** Countdown to a moment, ticking every second. */
 export function useCountdown(iso: string) {
@@ -36,9 +43,6 @@ export function useCountdown(iso: string) {
   };
 }
 
-/** «Гонка до 30 шт., 1 победитель» — worded by the server, with the right case endings. */
-export const RULE = (e: LiveEvent) => e.rule;
-
 const PHASE: Record<LiveEvent["phase"], string> = {
   upcoming: "скоро",
   live: "идёт",
@@ -49,7 +53,8 @@ const PHASE: Record<LiveEvent["phase"], string> = {
 
 /** The event's kind as an icon and a short name. */
 function ModeIcon({ mode, className }: { mode: LiveEvent["mode"]; className?: string }) {
-  return mode === "first_to_reach" ? <Flag className={className} /> : <TrendingUp className={className} />;
+  if (mode === "first_to_reach") return <Flag className={className} />;
+  return mode === "raffle" ? <Disc3 className={className} /> : <TrendingUp className={className} />;
 }
 
 /** The phase as a pill: a pulsing dot while it runs, the time left next to it. */
@@ -68,16 +73,29 @@ function PhaseBadge({ event, dark }: { event: LiveEvent; dark?: boolean }) {
 
 /** The employee's events: a list, or straight into the only one. Polls the board every 5 s. */
 export function EventsScreen() {
-  const { data, reload } = useLoad(() => api.events(), []);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const { data, reload, setData } = useLoad(() => api.events(), []);
+  // 10.12: opened from the bot («Смотреть розыгрыш», «Колесо удачи выбрало вас») — that very event
+  const [openId, setOpenId] = useState<number | null>(() => linkedEvent());
+  const link = useRef(linkedEvent());
   const [archive, setArchive] = useState(false);
   // 10.12: only while the tab is the open one — kept in the page, it asks nothing
   const active = usePaneActive();
+  // the event the link points at may have left the feed for «Архив» — it is asked for once more, then opens like the others
+  useEffect(() => {
+    const id = link.current;
+    if (!data || id == null || data.items.some((e) => e.id === id)) return;
+    link.current = null;
+    api.event(id)
+      .then((r) => setData({ items: [r.event, ...data.items.filter((e) => e.id !== id)] }))
+      .catch(() => { setOpenId(null); toast.error("Событие не найдено"); });
+  }, [data, setData]);
+  // the wheel asks for fresh answers every second while the people are called up and while it turns
+  const turning = data?.items.some((e) => e.raffle && (e.raffle.state === "invited" || e.raffle.state === "spinning")) ?? false;
   useEffect(() => {
     if (!active) return;
-    const t = setInterval(reload, 5000);
+    const t = setInterval(reload, turning ? 1000 : 5000);
     return () => clearInterval(t);
-  }, [reload, active]);
+  }, [reload, active, turning]);
   if (archive) {
     return (
       <div className="mx-auto max-w-2xl space-y-4">
@@ -107,27 +125,34 @@ export function EventsScreen() {
   }
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-    <ul className="space-y-3">
-      {items.map((e) => (
-        <li key={e.id}>
-          <button onClick={() => { tapHaptic(); setOpenId(e.id); }}
-                  className="press flex w-full items-start gap-4 rounded-3xl bg-card p-5 text-left shadow-lift">
-            <span className={cn("grid size-12 shrink-0 place-items-center rounded-2xl",
-              e.phase === "live" ? "bg-hero text-hero-foreground" : "bg-muted text-muted-foreground")}>
-              <ModeIcon mode={e.mode} className="size-5" />
-            </span>
-            <span className="min-w-0 flex-1 space-y-1">
-              <span className="block font-semibold">{e.title}</span>
-              <span className="block text-sm text-muted-foreground">{e.rule}</span>
-              {prizeText(e) && <span className="block truncate text-sm">🏆 {prizeText(e)}</span>}
-              <PhaseBadge event={e} />
-            </span>
-            {e.prize_photo_url && <PrizeThumb url={e.prize_photo_url} kind={e.prize_media_kind} className="size-14" />}
-          </button>
-        </li>
-      ))}
-    </ul>
-    {toArchive}
+      <ul className="space-y-3">
+        {items.map((e) => (
+          <li key={e.id}>
+            <button onClick={() => { tapHaptic(); setOpenId(e.id); }}
+                    className="press flex w-full items-start gap-4 rounded-3xl bg-card p-5 text-left shadow-lift">
+              <span className={cn("grid size-12 shrink-0 place-items-center rounded-2xl",
+                e.phase === "live" ? "bg-hero text-hero-foreground" : "bg-muted text-muted-foreground")}>
+                <ModeIcon mode={e.mode} className="size-5" />
+              </span>
+              <span className="min-w-0 flex-1 space-y-1">
+                <span className="block font-semibold">{e.title}</span>
+                <span className="block text-sm text-muted-foreground">{e.rule}</span>
+                {prizeText(e) && <span className="block truncate text-sm">🏆 {prizeText(e)}</span>}
+                {/* 10.12: how it ended — how many took part and who won */}
+                {e.summary && e.phase === "finished" && (
+                  <span className="block text-sm text-muted-foreground">
+                    Участвовало {e.summary.took_part} из {e.summary.participants}
+                    {e.mode === "raffle" && e.raffle?.winner ? ` · победитель: ${e.raffle.winner.short_name}` : ""}
+                  </span>
+                )}
+                <PhaseBadge event={e} />
+              </span>
+              {e.prize_photo_url && <PrizeThumb url={e.prize_photo_url} kind={e.prize_media_kind} className="size-14" />}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {toArchive}
     </div>
   );
 }
@@ -154,15 +179,46 @@ function Clock({ iso, stopped }: { iso: string; stopped?: boolean }) {
   );
 }
 
+/** 10.12: after the finish — how many took part, the best pace, the fastest to the goal. */
+function Summary({ summary, raffle }: { summary: EventSummary; raffle: boolean }) {
+  const tile = "min-w-0 rounded-2xl bg-card px-3 py-3";
+  const label = "text-xs text-muted-foreground";
+  return (
+    <div className="mb-4 grid gap-2 rounded-2xl bg-muted/50 p-2 sm:grid-cols-3">
+      <div className={tile}>
+        <p className={label}>Участвовало</p>
+        <p className="mt-1 font-display text-2xl font-semibold tabular">
+          {summary.took_part} <span className="text-sm font-normal text-muted-foreground">из {summary.participants}</span>
+        </p>
+      </div>
+      {summary.best_pace && (
+        <div className={tile}>
+          <p className={label}>Лучший темп · {summary.best_pace.short_name}</p>
+          <p className="mt-1 font-display text-2xl font-semibold tabular">{paceText(summary.best_pace.pace)}</p>
+        </div>
+      )}
+      {summary.fastest && (
+        <div className={tile}>
+          <p className={label}>{raffle ? "Быстрее всех до порога" : "Быстрее всех до цели"} · {summary.fastest.short_name}</p>
+          <p className="mt-1 font-display text-2xl font-semibold tabular">за {duration(summary.fastest.minutes)}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EventView({ event, onBack, onChanged }: { event: LiveEvent; onBack?: () => void; onChanged: () => void }) {
   const leader = event.leaderboard[0]?.score ?? 0;
-  const goal = event.mode === "first_to_reach" ? event.target ?? 1 : Math.max(leader, 1);
+  const raffle = event.mode === "raffle";
+  const goal = event.mode === "accumulative" ? Math.max(leader, 1) : event.target ?? 1;
   const pct = Math.min(100, Math.round((event.my.score / goal) * 100));
   const lastRejected = event.my.entries.find((e) => e.status === "rejected");
   const prize = prizeText(event);
   const showRejected = lastRejected && !event.my.pending && event.my.entries[0]?.status === "rejected";
   const chip = "inline-flex h-8 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium";
-
+  const running = event.phase === "live" || event.phase === "review";
+  const title = event.my.winner ? (raffle ? "🎡 Вы победитель розыгрыша" : "👑 Вы победитель")
+    : raffle && event.my.in_raffle ? "🎡 Вы в колесе" : "Мой результат";
   return (
     <div className="mx-auto max-w-2xl space-y-4 lg:grid lg:max-w-6xl lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-6 lg:space-y-0">
       <div className="space-y-4">
@@ -179,10 +235,14 @@ function EventView({ event, onBack, onChanged }: { event: LiveEvent; onBack?: ()
           <div className="relative mt-3 flex flex-wrap gap-1.5">
             <span className={chip}>
               <ModeIcon mode={event.mode} className="size-3.5" />
-              {event.mode === "first_to_reach" ? `Гонка до ${event.target} шт.` : "Кто больше сделает"}
+              {event.mode === "first_to_reach" ? `Гонка до ${event.target} шт.`
+                : raffle ? `Колесо удачи · порог ${event.target} шт.` : "Кто больше сделает"}
             </span>
-            <span className={chip}><Crown className="size-3.5" />{event.max_winners} {plural(event.max_winners, "победитель", "победителя", "победителей")}</span>
+            {!raffle && <span className={chip}><Crown className="size-3.5" />{event.max_winners} {plural(event.max_winners, "победитель", "победителя", "победителей")}</span>}
             <span className={chip}><Target className="size-3.5" />{event.max_attempts} {plural(event.max_attempts, "попытка", "попытки", "попыток")}</span>
+            {event.audience?.kind === "people" && (
+              <span className={chip}><Users className="size-3.5" />для {event.audience.count} {plural(event.audience.count, "человека", "человек", "человек")}</span>
+            )}
           </div>
           <p className="relative mt-3 text-[15px] text-hero-muted">{event.how_to_win}</p>
 
@@ -204,6 +264,9 @@ function EventView({ event, onBack, onChanged }: { event: LiveEvent; onBack?: ()
           )}
         </section>
 
+        {/* 10.12: the wheel of fortune — the wheel, the turn and the winner */}
+        {raffle && event.raffle && <RafflePanel event={event} />}
+
         {event.description_html && (
           <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
             <h2 className="mb-2 flex items-center gap-2 font-semibold"><ScrollText className="size-4" /> Правила</h2>
@@ -213,18 +276,25 @@ function EventView({ event, onBack, onChanged }: { event: LiveEvent; onBack?: ()
         )}
 
         <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
-          <div className="flex items-baseline justify-between">
-            <h2 className="font-semibold">{event.my.winner ? "👑 Вы победитель" : "Мой результат"}</h2>
-            <span className="text-sm text-muted-foreground">осталось попыток: {event.my.attempts_left} из {event.max_attempts}</span>
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="min-w-0 font-semibold">{title}</h2>
+            <span className="shrink-0 text-sm text-muted-foreground">попыток: {event.my.attempts_left} из {event.max_attempts}</span>
           </div>
           <div className="relative h-3 overflow-hidden rounded-full bg-muted">
             <span className={cn("bar-draw absolute inset-y-0 left-0 rounded-full", event.my.winner ? "bg-go" : "bg-primary")} style={{ width: `${pct}%` }} />
           </div>
           <p className="text-sm tabular">
             <b>{event.my.score} шт.</b>
-            {event.mode === "first_to_reach" ? ` из ${event.target}` : leader ? ` · у лидера ${leader}` : ""}
+            {event.mode === "first_to_reach" ? ` из ${event.target}` : raffle ? ` из ${event.target} до колеса` : leader ? ` · у лидера ${leader}` : ""}
             {event.my.pending && <span className="text-wait"> · заявка на проверке</span>}
           </p>
+          {/* 10.12: how long the person has been in the event and the pace of their result */}
+          {event.my.participating && (running || event.phase === "finished") && (
+            <p className="text-sm text-muted-foreground tabular">
+              Вы в событии {duration(event.my.elapsed_min ?? 0)}
+              {event.my.pace != null ? ` · ${paceText(event.my.pace)}` : event.my.has_result ? "" : " · результата ещё нет"}
+            </p>
+          )}
           {showRejected && (
             <div className="row-in flex items-start gap-3 rounded-2xl bg-cancel-soft p-4 text-sm">
               <XCircle className="mt-0.5 size-5 shrink-0 text-cancel" />
@@ -250,7 +320,11 @@ function EventView({ event, onBack, onChanged }: { event: LiveEvent; onBack?: ()
       </div>
 
       <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6 lg:sticky lg:top-10">
-        <h2 className="mb-3 flex items-center gap-2 font-semibold"><Trophy className="size-4" /> Рейтинг</h2>
+        <h2 className="mb-3 flex items-center gap-2 font-semibold">
+          <Trophy className="size-4" /> {raffle ? "Участники" : "Рейтинг"}
+          {event.participants != null && <span className="ml-auto text-sm font-normal text-muted-foreground">участников: {event.participants}</span>}
+        </h2>
+        {event.summary && event.phase === "finished" && <Summary summary={event.summary} raffle={raffle} />}
         {event.leaderboard.length ? <Leaderboard event={event} /> : <p className="text-sm text-muted-foreground">Пока никто не отправил результат.</p>}
         {event.mode === "accumulative" && <p className="mt-3 text-xs text-muted-foreground">Светлая часть — заявки на проверке; призы — по подтверждённым.</p>}
       </section>
@@ -258,55 +332,23 @@ function EventView({ event, onBack, onChanged }: { event: LiveEvent; onBack?: ()
   );
 }
 
-/** Live board: rows slide to their new places (FLIP) when the order changes. */
-export function Leaderboard({ event }: { event: LiveEvent }) {
-  const rows = useRef(new Map<number, HTMLLIElement>());
-  const last = useRef(new Map<number, number>());
-  const top = Math.max(1, ...event.leaderboard.map((r) => r.score));
-  useLayoutEffect(() => {
-    rows.current.forEach((el, id) => {
-      const y = el.getBoundingClientRect().top;
-      const prev = last.current.get(id);
-      if (prev !== undefined && prev !== y) {
-        el.animate([{ transform: `translateY(${prev - y}px)` }, { transform: "translateY(0)" }], { duration: 450, easing: "cubic-bezier(.2,.8,.2,1)" });
-      }
-      last.current.set(id, y);
-    });
-  });
-  return (
-    <ol className="space-y-2">
-      {event.leaderboard.map((r) => (
-        <li key={r.user_id} ref={(el) => { if (el) rows.current.set(r.user_id, el); else rows.current.delete(r.user_id); }}
-            className={cn("rounded-2xl px-3 py-2.5", r.winner ? "bg-wait-soft" : "bg-muted/50", r.out && "opacity-50")}>
-          <div className="flex items-center gap-3">
-            <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg font-display text-sm font-semibold",
-              r.place === 1 ? "bg-primary text-primary-foreground" : "bg-card")}>{r.place}</span>
-            <span className="min-w-0 flex-1 truncate font-medium">{r.winner && <Crown className="mr-1 inline size-4 text-wait" />}{r.short_name ?? r.name}</span>
-            <span className="font-display font-semibold tabular">{r.score}</span>
-          </div>
-          <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-card">
-            <span className="h-full bg-primary transition-all duration-500" style={{ width: `${(r.confirmed / top) * 100}%` }} />
-            <span className="h-full bg-primary/30 transition-all duration-500" style={{ width: `${(Math.max(0, r.score - r.confirmed) / top) * 100}%` }} />
-          </div>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 function EntryForm({ event, onDone }: { event: LiveEvent; onDone: () => void }) {
-  const [value, setValue] = useState(event.mode === "first_to_reach" ? String(event.target ?? "") : "");
+  const toTarget = event.mode !== "accumulative";
+  const [value, setValue] = useState(toTarget ? String(event.target ?? "") : "");
   const [photo, setPhoto] = useState<Blob | null>(null);
   const { busy, run } = useAction();
   const n = Number(value);
   return (
     <div className="space-y-3 rounded-2xl bg-muted/60 p-4">
-      <p className="font-semibold">{event.mode === "first_to_reach" ? "Дошли до цели? Отправьте результат" : "Добавить результат"}</p>
+      <p className="font-semibold">
+        {event.mode === "first_to_reach" ? "Дошли до цели? Отправьте результат"
+          : event.mode === "raffle" ? "Дошли до порога? Отправьте результат — и вы в колесе" : "Добавить результат"}
+      </p>
       <input inputMode="numeric" aria-label="Сколько штук" placeholder="Сколько штук" value={value}
              onChange={(e) => setValue(e.target.value.replace(/\D/g, "").slice(0, 7))}
              className="h-12 w-full rounded-2xl border-0 bg-card px-4 font-display text-xl font-semibold tabular outline-none placeholder:font-sans placeholder:text-[15px] placeholder:font-normal focus:ring-2 focus:ring-ring/25" />
       <PhotoPicker value={photo} onChange={setPhoto} />
-      <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy || !n || !photo}
+      <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy || !n || !photo || (toTarget && n < (event.target ?? 1))}
               onClick={async () => {
                 try {
                   const res = await run("entry", (k) => api.submitEntry(event.id, n, photo!, k), "Заявка отправлена на проверку");

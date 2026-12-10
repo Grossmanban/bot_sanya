@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_settings, calllist, ladder, limits, networks, permissions as perms, profiles, reports
+from app import app_settings, calllist, events, ladder, limits, networks, permissions as perms, profiles, reports
 from app import services as svc
 from app.api import create_app
 from app.auth import validate_init_data
@@ -132,6 +132,78 @@ def test_demo_week_on_any_weekday(conn, monkeypatch, weekday):
     assert svc.week_view(conn, people["trainer"], 0)["norm"] == {
         "required": 3, "done": 1 if weekend else 2, "left": 2 if weekend else 1, "days_left": 7 - weekday,
         "state": "risk" if weekday == 6 else "progress", "personal": False}
+
+
+def test_demo_events(conn, monkeypatch):
+    """10.12: the stand's events — a live «who makes more» (results, time and pace, two entries waiting for a
+    review), one for three chosen people, a wheel of fortune waiting to be called up and one already turned: the
+    demo employee is its winner and has got his bonus (the «События» screens are checked against it)."""
+    freeze(monkeypatch, svc.today_local())
+    people = stand.seed(conn)
+    artem, owner = people["employee"], people["owner"]
+    now = svc.now_local()
+    feed = events.visible(conn, artem, now)
+    assert [(e["title"], e["mode"]) for e in feed] == [
+        ("Колесо удачи: вечерняя смена", "raffle"), ("Колесо удачи: дневная смена", "raffle"),
+        ("Дневной марафон", "accumulative"), ("Смена лидеров", "first_to_reach")]
+    turned, waiting, live, chosen = feed
+
+    # the live one: the employee has been in it for 2 h 10 min, his result is 24 pieces in two hours — 12 шт./час;
+    # the board lists everyone who takes part, with a result or without one
+    view = events.view(conn, live, artem, now)
+    assert view["phase"] == "live" and view["participants"] == len(events.joiners(conn, live)) and view["with_result"] == 5
+    assert (view["my"]["participating"], view["my"]["elapsed_min"], view["my"]["pace"], view["my"]["score"]) == (True, 130, 12.0, 24)
+    board = [(r["short_name"], r["score"], r["elapsed_min"], r["pace"], r["has_result"]) for r in view["leaderboard"]]
+    assert board[:5] == [("Пётр И.", 40, 90, 26.7, True), ("Артём С.", 24, 120, 12.0, True), ("Ольга М.", 18, 125, 8.6, True),
+                         ("Дмитрий К.", 14, None, None, True), ("Мария Л.", 9, None, None, True)]
+    assert len(board) == 9 and all(row[4] is False for row in board[5:]) and view["summary"] is None
+    cards = sorted(events.pending_entries(conn, owner), key=lambda c: -c["value"])
+    assert [(c["name"].split()[1], c["value"], c["elapsed_min"], c["pace"]) for c in cards] == [
+        ("Дмитрий", 14, 128, 6.6), ("Мария", 9, 125, 4.3)]
+
+    # for three chosen people: they and their manager see it, another network's person doesn't
+    view = events.view(conn, chosen, artem, now)
+    assert view["phase"] == "upcoming" and view["audience"] == {"kind": "people", "count": 3}
+    nikita = svc.get_user_by_tg(conn, 1007)  # of the other network — not chosen: doesn't see the event
+    assert chosen["id"] not in {e["id"] for e in events.visible(conn, nikita, now)}
+    assert chosen["id"] in {e["id"] for e in events.visible(conn, people["trainer"], now)}
+
+    # the wheel that waits to be called up: three reached the threshold, the rejected screenshot is out
+    r = events.view(conn, waiting, artem, now)["raffle"]
+    assert (r["state"], r["wheel"], r["auto_min"], r["can_invite"], r["can_spin"]) == ("ready", 3, 3, True, False)
+
+    # the wheel that has turned: former winners were left out turn after turn, the last one is the demo employee
+    view = events.view(conn, turned, artem, now)
+    r = view["raffle"]
+    assert (r["state"], r["winner"]["short_name"], r["prize_paid"], r["prize_amount"]) == ("done", "Артём С.", True, 1000)
+    assert [h["user_id"] for h in r["history"]] == list(dict.fromkeys(h["user_id"] for h in r["history"]))
+    assert r["history"][-1]["user_id"] == artem["id"] and all(h["by_hand"] for h in r["history"])
+    assert [row["short_name"] for row in view["leaderboard"] if row["winner"]] == ["Артём С."]
+    paid = conn.execute("SELECT type, amount, status FROM financial_transactions WHERE user_id = ? AND reason LIKE ?",
+                        (artem["id"], "Победа в колесе%")).fetchall()
+    assert [tuple(row) for row in paid] == [("bonus", 1000, "active")]
+
+    # the staff list names the chosen people and carries the review cards with the time and the pace
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    staff = client.get("/api/admin/events", headers={"X-Telegram-Init-Data": stand.init_data()["owner"]}).json()
+    assert len(staff["items"]) == 4
+    item = next(i for i in staff["items"] if i["id"] == chosen["id"])
+    assert item["audience_people"] == [
+        {"id": u["id"], "name": name} for u, name in zip(
+            (artem, svc.get_user_by_tg(conn, 1002), svc.get_user_by_tg(conn, 1003)),
+            ("Соколов Артём", "Ильин Пётр", "Морозова Ольга"))]
+    assert sorted((c["value"], c["elapsed_min"], c["pace"]) for c in staff["pending"]) == [(9, 125, 4.3), (14, 128, 6.6)]
+
+
+@pytest.mark.parametrize("weekday", range(7), ids=["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
+def test_demo_events_on_any_weekday(conn, monkeypatch, weekday):
+    """The events are counted from the clock too: two wheels are over, one is running, one is tomorrow."""
+    freeze(monkeypatch, monday_of(svc.today_local()) + weekday * DAY)
+    people = stand.seed(conn)
+    now = svc.now_local()
+    feed = events.visible(conn, people["employee"], now)
+    assert [(e["mode"], events.view(conn, e, people["employee"], now)["phase"]) for e in feed] == [
+        ("raffle", "finished"), ("raffle", "finished"), ("accumulative", "live"), ("first_to_reach", "upcoming")]
 
 
 def test_stand_opens_as_each_person(conn):

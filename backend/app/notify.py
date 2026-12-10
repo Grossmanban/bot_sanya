@@ -5,8 +5,9 @@ import json
 import logging
 import re
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
+from math import ceil
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from aiogram import Bot
@@ -1138,10 +1139,8 @@ class Notifier:
             await self.training_cancelled(app)
         elif kind == "refuse":
             await self.application_rejected(app)
-        elif kind == "internship":
+        elif kind in ("internship", "start"):
             await self.internship_started(app)
-        elif kind == "start" and initiator is None:
-            pass
 
     async def invite_pre_if_agreed(self, app: dict) -> str | None:
         """§6: once the candidate (and the trainer) confirmed the training — the personal invitation to «Предзакреп».
@@ -1878,11 +1877,13 @@ class Notifier:
                 user,
             )
         if user["role"] == "admin":
+            from .bot import admin_reply_keyboard
+
             await self.send(
                 user["telegram_id"],
                 "Вам выданы права администратора. В приложении появилась вкладка «Админ», "
                 "сюда будут приходить заявки и уведомления.",
-                ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📋 Распред на завтра")]], resize_keyboard=True),
+                admin_reply_keyboard(),
             )
         elif user["role"] == "trainer":
             await self.send(
@@ -2417,6 +2418,24 @@ class Notifier:
         return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏁 Открыть событие",
                                                                            web_app=WebAppInfo(url=settings.webapp_url))]])
 
+    def _event_open_markup(self, event: dict, text: str = "🏁 Открыть событие") -> InlineKeyboardMarkup | None:
+        """10.12: the button opens this very event in the app (`?open=event&id=…`) — the wheel of fortune is watched
+        here, all screens at once."""
+        if not settings.webapp_url.startswith("https://"):
+            return None
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text=text, web_app=WebAppInfo(url=app_link(open="event", id=event["id"])))]])
+
+    async def _event_note(self, event: dict, people: list[dict], text: str,
+                          button: str = "🏁 Открыть событие") -> int:
+        """A message about the event to the given people, each once, with the button opening it."""
+        sent = 0
+        markup = self._event_open_markup(event, button)
+        for user in dict.fromkeys(u["telegram_id"] for u in people):
+            sent += await self.send(user, text, markup)
+            await asyncio.sleep(0.05)
+        return sent
+
     async def event_created(self, event: dict) -> int:
         from . import events
 
@@ -2425,13 +2444,16 @@ class Notifier:
                 f"⏱ {_shown('starts_at', event['starts_at'])} – {_shown('ends_at', event['ends_at'])}")
         if event["prize"] or event["prize_type"]:
             text += f"\n🏆 Приз: {escape(prize_line(event))}"
+        if event.get("audience"):
+            text += "\n👥 Событие для выбранного круга — вы в числе участников"
+        text += "\nУчастие начинается само со стартом события — результаты отправляйте в приложении."
         if event["description_html"] or event["description"]:
             text += "\n\n" + (event["description_html"] or escape(event["description"]))
         sent = 0
         for user in svc.list_users(self.conn):
             if user["work_status"] == "working" and events.eligible(event, user, self.conn):
                 # the prize photo or video carries the text (or goes first when the text is too long for a caption)
-                sent += await self._deliver(user["telegram_id"], text, event["prize_photo"], self._event_markup(),
+                sent += await self._deliver(user["telegram_id"], text, event["prize_photo"], self._event_open_markup(event),
                                             event["prize_media_kind"]) is not None
                 await asyncio.sleep(0.05)
         return sent
@@ -2495,13 +2517,16 @@ class Notifier:
         await self._mark_entry_cards(entry, event, actor)
         user = svc.get_user(self.conn, entry["user_id"])
         if entry["status"] == "confirmed":
-            text = (f"👑 Вы среди победителей события «{escape(event['title'])}»!" if event["mode"] == "first_to_reach"
+            # 10.12: in the wheel of fortune a confirmed result means a place in the wheel
+            text = (f"🎡 Вы в колесе удачи события «{escape(event['title'])}»! Дождитесь розыгрыша."
+                    if event["mode"] == "raffle"
+                    else f"👑 Вы среди победителей события «{escape(event['title'])}»!" if event["mode"] == "first_to_reach"
                     else f"✅ Засчитано {entry['value']} шт. в событии «{escape(event['title'])}».")
         else:
             left = events.view(self.conn, event, user)["my"]["attempts_left"]
             text = (f"❌ Заявка в событии «{escape(event['title'])}» отклонена.\nПричина: {escape(entry['reason'] or '')}\n"
                     + (f"Осталось попыток: {left}. Исправьте и отправьте снова." if left else "Попытки закончились."))
-        await self.send(user["telegram_id"], text, self._event_markup())
+        await self.send(user["telegram_id"], text, self._event_open_markup(event))
         if result.finished:
             await self.event_finished(event)
 
@@ -2522,7 +2547,7 @@ class Notifier:
         text = head + "\n" + "\n".join(change_lines(update.old, event, update.critical))
         sent = 0
         for chat in self._event_people(event):
-            sent += await self.send(chat, text, self._event_markup())
+            sent += await self.send(chat, text, self._event_open_markup(event))
             await asyncio.sleep(0.05)
         return sent
 
@@ -2533,7 +2558,7 @@ class Notifier:
                 f"Причина: {escape(entry['reason'] or '')}")
         if event["status"] == "active":
             text += "\nПопытка не сгорела — можно отправить заявку снова."
-        await self.send(user["telegram_id"], text, self._event_markup())
+        await self.send(user["telegram_id"], text, self._event_open_markup(event))
         await self.archive(["событие", "аннулирование"], (
             f"↩️ <b>РЕЗУЛЬТАТ В СОБЫТИИ ОТМЕНЁН</b>\nСобытие: {escape(event['title'])}\nСотрудник: {who(user)}, "
             f"{entry['value']} шт.\nПричина: {escape(entry['reason'] or '')}\nРешение: {who(actor)}"))
@@ -2544,7 +2569,14 @@ class Notifier:
         board = events.leaderboard(self.conn, event)
         winners = [r for r in board if r["winner"]]
         lines = [f"🏁 <b>Событие «{escape(event['title'])}» завершено</b>"]
-        if winners:
+        markup = None
+        if event["mode"] == "raffle":
+            # 10.12: the wheel's winner isn't known yet — it is drawn after the entries close, people are called up
+            wheel = events.wheel_ids(self.conn, event)
+            lines.append(f"Приём заявок закрыт. В колесе удачи: {employees(len(wheel))} — о розыгрыше пришлём сообщение отдельно."
+                         if wheel else "Приём заявок закрыт. До порога никто не дошёл — розыгрыша не будет.")
+            markup = self._event_open_markup(event)
+        elif winners:
             lines.append("👑 Победители: " + ", ".join(f"{escape(r['name'])} ({r['confirmed']} шт.)" for r in winners))
         else:
             lines.append("Победителей нет.")
@@ -2555,8 +2587,54 @@ class Notifier:
         chats = [u["telegram_id"] for u in svc.list_users(self.conn) if u["id"] in on_board or events.eligible(event, u, self.conn)]
         chats.append(event["created_by"])
         for chat in dict.fromkeys(chats):  # each person once, even the creator who is also a participant
-            await self.send(chat, text)
+            await self.send(chat, text, markup)
             await asyncio.sleep(0.05)
+
+    # ------------------------------------------------------------ events: reminders and the wheel (10.12)
+
+    async def event_start_soon(self, event: dict) -> int:
+        """«Сегодня в 14:00 стартует…» — half an hour before the start, to everyone who takes part."""
+        from . import events
+
+        text = (f"🏁 <b>Сегодня в {event['starts_at'][11:16]} стартует «{escape(event['title'])}»</b>\n"
+                f"{escape(events.rule(event))}")
+        if event["prize"] or event["prize_type"]:
+            text += f"\n🏆 Приз: {escape(prize_line(event))}"
+        return await self._event_note(event, events.joiners(self.conn, event), text)
+
+    async def event_ends_soon(self, event: dict, people: list[dict], now: datetime | None = None) -> int:
+        """«Осталось 15 минут» — to the participants who have no result yet (somebody who joined late gets the
+        true number of minutes that are left)."""
+        from . import events
+
+        now = now or now_local()
+        left = max(1, ceil((events._dt(event["ends_at"]) - now).total_seconds() / 60))
+        text = (f"⏱ <b>Осталось {left}\u00a0{events._plural(left, 'минута', 'минуты', 'минут')}</b> — "
+                f"в событии «{escape(event['title'])}» у вас ещё нет результата.\n{escape(events.how_to_win(event))}")
+        return await self._event_note(event, people, text, "🏁 Отправить результат")
+
+    async def event_raffle_invite(self, event: dict, people: list[dict]) -> int:
+        """«Позвать на розыгрыш»: the people in the wheel are called to the app — the wheel turns on every screen
+        at once, and a latecomer sees the turn too."""
+        text = (f"🎡 <b>Розыгрыш прямо сейчас</b>\nСобытие «{escape(event['title'])}»: вы в колесе удачи.\n"
+                "Заходите — колесо крутится в приложении у всех одновременно.")
+        return await self._event_note(event, people, text, "🎡 Смотреть розыгрыш")
+
+    async def event_raffle_won(self, event: dict, spin: dict, wait: float = 0) -> None:
+        """The wheel has chosen: the winner is told personally, a line goes to the archive group. `wait` — how many
+        seconds the wheel is still turning on the screens: nobody learns of the win before it stops."""
+        if wait > 0:
+            await asyncio.sleep(min(wait, 30))
+        user = svc.get_user(self.conn, spin["winner_id"])
+        if user is None:
+            return
+        text = (f"🎉 <b>Колесо удачи выбрало вас!</b>\nСобытие «{escape(event['title'])}» — вы победитель розыгрыша.")
+        if event["prize"] or event["prize_type"]:
+            text += f"\n🏆 Приз: {escape(prize_line(event))}"
+        await self.send(user["telegram_id"], text, self._event_open_markup(event))
+        await self.archive(["событие", "розыгрыш"], (
+            f"🎡 <b>КОЛЕСО УДАЧИ</b>\nСобытие: {escape(event['title'])}\nПобедитель: {who(user)}\n"
+            f"Прокрут №{spin['spin']}" + ("" if spin["spun_by"] else " — по таймеру")))
 
     # ------------------------------------------------------------ the day's global actual (ТЗ 3.5)
 

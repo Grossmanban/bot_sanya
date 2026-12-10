@@ -37,8 +37,10 @@ export function PrizeThumb({ url, kind, className }: { url: string | null | unde
   );
 }
 
+/** «Деньги — Премия 1 000 ₽». 10.12: the spaces inside a number don't break — on a narrow card «1 000 ₽» tore into
+ * «1» and «000 ₽» on the next line. */
 export function prizeText(item: Pick<Lifecycle, "prize" | "prize_type">) {
-  return [item.prize_type, item.prize].filter(Boolean).join(" — ");
+  return [item.prize_type, item.prize].filter(Boolean).join(" — ").replace(/(\d) (?=\d|₽)/g, "$1\u00a0");
 }
 
 export interface PrizeState {

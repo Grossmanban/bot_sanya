@@ -76,6 +76,17 @@ personal}` — норма недели, сколько выходов запис
 `GET /api/events` · `GET /api/events/{id}` · `POST /api/events/{id}/entries` (заявка: число+фото) ·
 `GET /api/archive` · `GET /api/goals` · `POST /api/goals/{id}/join` · `GET /api/media/prize_{kind}/{id}` · `GET /api/media/event/{id}`.
 
+**10.12, события.** `GET /api/events` (лента) и `GET /api/events/{id}` несут по событию: `mode` — `first_to_reach` |
+`accumulative` | `raffle`; `server_now` — часы сервера (по ним все экраны крутят колесо одновременно); `audience
+{kind: all | network | people, count}`; `participants`, `with_result`; `leaderboard[]` — все участники, у кого результата
+нет — `has_result: false`, у каждой строки `elapsed_min` (минуты от старта события до подачи), `pace` (шт./час, пол
+5 минут) и `in_raffle`; `winners_count`; `summary` после финиша — `took_part`, `participants`, `best_pace` (нужна четверть
+часа за результатом), `fastest {minutes}`; `my` — `participating`, `joined_at`, `has_result`, `elapsed_min` (сколько
+человек в событии), `pace`, `in_raffle` и заявки с их `elapsed_min`/`pace`; для колеса — блок `raffle` (описан ниже, в
+разделе админа). Событие для выбранных людей доступно только им, его создателю и руководителям этих людей (остальным 404).
+Заявка (`POST …/entries`): в гонке и в колесе число не меньше цели/порога (409 `below_target`); кто уже в колесе, повторно
+не подаёт (409 `already_in_raffle`).
+
 ## «Работа» (продукты; `{product}` = alice | plus)
 
 > [!warning] 18.11: раздел выключен — `products.PRODUCTS_ENABLED = False`; все маршруты «Работы», «Алисы» и
@@ -178,9 +189,32 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## Админ: цели, события, сети
 
+`GET/POST /api/admin/events` возвращает ещё `pending` (заявки на проверку — с `elapsed_min` и `pace` результата) и
+`prize_types`; карточка события несёт `can_manage`, `in_feed` и для выбранных людей `audience_people [{id, name}]`.
 `GET/POST /api/admin/goals` · `PATCH /api/admin/goals/{id}` · `POST …/{id}/visibility|archive|delete|revoke|annul` ·
 `GET/POST /api/admin/events` · `PATCH /api/admin/events/{id}` · `POST …/{id}/visibility|delete|cancel` ·
+`POST /api/admin/events/{id}/raffle/invite|spin|bonus` (10.12, колесо удачи) ·
 `POST /api/admin/event-entries/{id}/annul|review` · `GET/POST/PATCH /api/admin/networks(/{id})`.
+
+**10.12, колесо удачи** — все три маршрута только для того, кто управляет событием (иначе 403); ключ `idempotency_key`
+у каждого, повтор того же запроса ничего не повторяет:
+
+| Маршрут | Тело | Что делает | Отказы |
+|---|---|---|---|
+| `POST /api/admin/events/{id}/raffle/invite` | `{idempotency_key}` | «Позвать на розыгрыш»: людям в колесе сообщение с кнопкой; если у события задан автозапуск — таймер `raffle_at` (ставится только первым вызовом) | 409 `not_finished` (заявки ещё не закрыты), `nobody` (до порога никто не дошёл), `already_invited` (снова раньше 10 минут) |
+| `POST /api/admin/events/{id}/raffle/spin` | `{exclude_previous?, idempotency_key}` | крутить: `exclude_previous` не выбирает прежних победителей (выиграли все — колесо берёт всех); победитель — `secrets.choice`; две кнопки сразу дают один прокрут | 409 `not_invited` (никто не звал), `spinning` (колесо ещё крутится) |
+| `POST /api/admin/events/{id}/raffle/bonus` | `{amount, idempotency_key}` | бонус победителю — журнал финансов, тип `bonus`, основание «Победа в колесе удачи — событие «…»» | 409 `no_winner`, `already_paid` (одному человеку — один бонус за событие); 422 `bad_amount`; 403 без права `bonus` на победителя |
+
+Ответ invite/spin — `{event, changed}`; бонуса — `{event, tx, changed}`. Блок `raffle` события: `state` — `entries`
+(заявки ещё принимаются) | `empty` | `ready` | `invited` | `spinning` | `done` | `closed`; `spins`, `spun_at`, `spin_s`
+(8 с), `spin_ends_at`, `raffle_at`, `auto_min`, `invited_at`, `wheel`, `wheel_ids` (порядок секторов одинаков на всех
+экранах), `winner`, `history[]`, `prize_paid`, `prize_amount`, `can_invite`, `can_spin`, `why`. **Пока колесо крутится,
+победитель в тайне:** `history` без текущего прокрута, `prize_paid: false`, в таблице нет короны; само поле `winner` уходит —
+по нему каждый экран наводит колесо на сектор победителя. Сообщение победителю в Telegram уходит, когда колесо
+остановится. Тело создания/правки: `mode: raffle`, `target` — порог, `audience: [id…]` (до 200 человек, которыми
+руководит создатель; либо сеть, либо выбранные люди — 422 `bad_audience`), `raffle_auto_min` (0 — только кнопкой; иначе
+1–180 минут после «Позвать»). Колесо, которое уже крутилось, не перезапускается (409 `raffle_spun`) — событие можно
+«Повторить» новым. События журнала: `EVENT_RAFFLE_INVITED`, `EVENT_RAFFLE_SPUN`, `EVENT_PRIZE_PAID`.
 
 ## Админ: онбординг и обучение
 
@@ -254,6 +288,11 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.
 
 ## История изменений
+
+- 2026-12-10 (вторая машина) — события: третий вид `raffle` («Колесо удачи»), состав `audience` и `raffle_auto_min`
+  в теле события; `POST /api/admin/events/{id}/raffle/invite|spin|bonus`; блок `raffle` и новые поля `leaderboard`/`my`
+  (`elapsed_min`, `pace`, `participants`, `summary`, `server_now`, `audience`); пока колесо крутится, победитель не выдаётся
+  ([[14 - Цели и события]]).
 
 - 2026-12-10 (вторая машина, норма выходов) — `GET /api/schedule/week`: поле `norm` — индикатор «Норма выходов»
   (`required, done, left, days_left, state, personal` или `null`), считается по правилу понедельничной проверки.

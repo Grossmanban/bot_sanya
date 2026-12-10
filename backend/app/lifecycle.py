@@ -12,6 +12,7 @@ Deleting is soft (`deleted_at`): the item disappears for everyone, the history s
 Live editing uses optimistic locking: the client sends the `version` it saw, a stale one gets 409.
 """
 
+import json
 import sqlite3
 from datetime import date, datetime, timedelta
 
@@ -48,6 +49,13 @@ def can_manage(conn: sqlite3.Connection, actor: dict | None, kind: str, item: di
         return perms.manages(actor, svc.get_user(conn, item["user_id"])) or review
     if kind == "goal" and item["kind"] == "group":  # their own group of their own people
         ids = [r[0] for r in conn.execute("SELECT user_id FROM goal_participants WHERE goal_id = ?", (item["id"],))]
+        return bool(ids) and all(perms.manages(actor, svc.get_user(conn, i)) or review for i in ids)
+    if kind == "event" and item.get("audience"):
+        # 10.12: an event for chosen people has no network — it is managed by the maker of those people, like a group goal
+        try:
+            ids = [i for i in json.loads(item["audience"]) if isinstance(i, int)]
+        except (TypeError, ValueError):
+            ids = []
         return bool(ids) and all(perms.manages(actor, svc.get_user(conn, i)) or review for i in ids)
     return item["network_id"] is not None and item["network_id"] == actor["network_id"]
 

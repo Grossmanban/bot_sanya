@@ -8,7 +8,7 @@ import { dayMonth } from "@/lib/format";
 import { useLoad } from "@/lib/hooks";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
-import { Leaderboard, RULE } from "./events/live";
+import { Leaderboard, RULE } from "./events/board";
 import { PrizeThumb, prizeText } from "./lifecycle";
 
 /** ТЗ №22: «Архив» — goals and events that left the feed, with their results and winners. */

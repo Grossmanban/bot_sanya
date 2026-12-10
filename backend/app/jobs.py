@@ -74,6 +74,15 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
             ran.append(f"{name}:failed")
             return None
 
+    def plain(name: str, fn, *args):
+        """The same for the steps that only read or write the database — they return a value, not a coroutine."""
+        try:
+            return fn(*args)
+        except Exception:
+            log.exception("job %s failed", name)
+            ran.append(f"{name}:failed")
+            return None
+
     await daily("eve_reminder", cfg["eve_reminder_enabled"], cfg["eve_reminder_time"],
                 lambda: eve_reminders(conn, notifier, today + timedelta(days=1)))
     await daily("auto_raspred", cfg["auto_raspred_enabled"], cfg["auto_raspred_time"],
@@ -132,6 +141,22 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
         ran.append("event_finished")
         if event["visibility"] != "hidden":  # a hidden event finishes quietly
             await safe("event_finished", notifier.event_finished, event)
+    # 10.12 (просьба заказчика): everyone who may take part and is working joins an event by themselves when it
+    # starts — nobody has to open it and press anything
+    if plain("event_participants", events.sync_participants, conn, now):
+        ran.append("event_participants")
+    # 10.12: «Сегодня в 14:00 стартует…» half an hour before the start, «Осталось 15 минут» before the finish
+    for event in plain("event_start_soon", events.starting_soon, conn, now) or []:
+        ran.append("event_start_soon")
+        await safe("event_start_soon", notifier.event_start_soon, event)
+    for event, people in plain("event_ends_soon", events.ending_soon, conn, now) or []:
+        ran.append("event_ends_soon")
+        await safe("event_ends_soon", notifier.event_ends_soon, event, people, now)
+    # 10.12: the wheels of fortune whose time has come spin by themselves
+    for event, spin in plain("event_raffle_due", events.raffle_due, conn, now) or []:
+        ran.append("event_raffle")
+        # the winner's message waits for the wheel to stop on the screens (by the real clock)
+        await safe("event_raffle", notifier.event_raffle_won, event, spin, events.spin_left(spin))
     # 19.11: a broadcast's read deadline passed — the unread ones get the fine the author set (once per broadcast)
     for done in await safe("ack_fine", broadcasts.enforce_deadlines, conn, notifier, now) or []:
         ran.append(f"ack_fine:{done['broadcast']}x{done['fined']}")

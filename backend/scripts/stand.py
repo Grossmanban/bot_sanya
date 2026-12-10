@@ -38,7 +38,7 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, limits, lp, networks, reports, training, violations  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, events, limits, lp, networks, reports, training, violations  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -197,6 +197,52 @@ def seed(conn) -> dict:
     for who, result, note in ((artem, "yes", "Придёт к 09:45"), (maria, "no", "Заболел"), (pyotr, "later", "Перезвонить после 18:00"),
                               (olga, "no_answer", None), (vera, "yes", None), (piters[0], "no_answer", "Занято")):
         calllist.mark(conn, owner, who["id"], day(1), result, note, None, svc.new_key())
+    # 10.12: events — a live «who makes more» with results, time and pace and two entries waiting for a review;
+    # one for three chosen people tomorrow; two wheels of fortune: one has closed and waits to be called up and
+    # turned, the other has been turned — the demo employee is its winner and has got his bonus
+    now = svc.now_local().replace(second=0, microsecond=0)
+
+    def made(title: str, mode: str, start: datetime, end: datetime, **kw) -> dict:
+        return events.create(conn, owner, title=title, mode=mode, starts_at=start, ends_at=end, key=svc.new_key(), **kw)
+
+    def scored(ev: dict, who: dict, value: int, moment: datetime, ok: bool = True) -> None:
+        entry, _ = events.submit(conn, who, ev["id"], value, "photo-file-id", svc.new_key(), now=moment)
+        events.review(conn, owner, entry["id"], ok, None if ok else "Скрин не тот", svc.new_key(),
+                      now=moment + timedelta(minutes=3))
+
+    start = now - timedelta(hours=2, minutes=10)
+    live = made("Дневной марафон", "accumulative", start, now + timedelta(hours=2, minutes=50),
+                prize="Наушники", prize_type="Подарок", description="Кто сделает больше всех за смену — забирает приз.")
+    events.sync_participants(conn, start)
+    scored(live, artem, 24, start + timedelta(hours=2))                    # two hours in the event — 12 шт./час
+    scored(live, pyotr, 40, start + timedelta(hours=1, minutes=30))
+    scored(live, olga, 18, start + timedelta(hours=2, minutes=5))
+    for who, value, ago in ((dmitry, 14, 2), (maria, 9, 5)):                # under review — the cards for the staff
+        events.submit(conn, who, live["id"], value, "photo-file-id", svc.new_key(), now=now - timedelta(minutes=ago))
+    made("Смена лидеров", "first_to_reach", at(day(1), "10:00"), at(day(1), "18:00"), target=30,
+         prize="На 1000 ₽", prize_type="Сертификат", audience=[artem["id"], pyotr["id"], olga["id"]],
+         description="Гонка для троих: кто первым сделает 30 шт. и подтвердит скриншот.")
+
+    turned = made("Колесо удачи: вечерняя смена", "raffle", at(day(-2), "14:00"), at(day(-2), "22:00"), target=20,
+                  prize="Премия 1 000 ₽", prize_type="Деньги")
+    events.sync_participants(conn, at(day(-2), "14:00"))
+    for who, value, hhmm in ((artem, 22, "16:10"), (pyotr, 28, "17:30"), (olga, 21, "19:00"), (maria, 26, "20:15")):
+        scored(turned, who, value, at(day(-2), hhmm))
+    events.finish_due(conn, at(day(-2), "23:00"))
+    evening = at(day(-2), "22:30")
+    events.raffle_invite(conn, owner, turned["id"], svc.new_key(), now=evening)
+    for i in range(4):  # the wheel turns until it lands on the demo employee — the winner's card is the picture
+        _, spin, _ = events.raffle_spin(conn, owner, turned["id"], True, svc.new_key(), now=evening + timedelta(minutes=2 * i))
+        if spin["winner_id"] == artem["id"]:
+            break
+    events.raffle_bonus(conn, owner, turned["id"], 1000, svc.new_key())
+    waiting = made("Колесо удачи: дневная смена", "raffle", at(day(-1), "10:00"), at(day(-1), "18:00"), target=20,
+                   prize="Наушники", prize_type="Подарок", raffle_auto_min=3)
+    events.sync_participants(conn, at(day(-1), "10:00"))
+    for who, value, hhmm in ((artem, 25, "12:20"), (pyotr, 20, "13:40"), (olga, 34, "15:05")):
+        scored(waiting, who, value, at(day(-1), hhmm))
+    scored(waiting, dmitry, 20, at(day(-1), "16:00"), ok=False)            # the screenshot wasn't accepted — out of the wheel
+    events.finish_due(conn, at(day(-1), "19:00"))
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)
     return {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}

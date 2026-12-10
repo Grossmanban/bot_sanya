@@ -499,6 +499,64 @@ export interface Lifecycle {
   can_manage?: boolean;
 }
 
+/** 10.12: one row of the event's board — everyone taking part, with a result or without one. */
+export interface EventRow {
+  user_id: number;
+  name: string;
+  short_name: string;
+  score: number;
+  confirmed: number;
+  pending: number;
+  place: number;
+  winner: boolean;
+  out: boolean;
+  /** taken in by the start of the event */
+  joined_at?: string | null;
+  has_result?: boolean;
+  /** minutes from the start of the event to the result, and pieces an hour (confirmed results only) */
+  elapsed_min?: number | null;
+  pace?: number | null;
+  /** the wheel of fortune: the person reached the threshold */
+  in_raffle?: boolean;
+}
+
+/** 10.12: after the finish — how many took part, the best pace, the fastest to the goal. */
+export interface EventSummary {
+  took_part: number;
+  participants: number;
+  best_pace: { user_id: number; name: string; short_name: string; pace: number } | null;
+  fastest: { user_id: number; name: string; short_name: string; minutes: number } | null;
+}
+
+/** 10.12: where the wheel of fortune stands — one picture for every screen. */
+export interface RaffleState {
+  /** entries — still taken; empty — nobody reached the threshold; ready — call people up; invited — waiting
+   * for the turn; spinning; done; closed — the event is cancelled */
+  state: "entries" | "empty" | "ready" | "invited" | "spinning" | "done" | "closed";
+  /** why nothing can be done yet (the server's wording) */
+  why: string | null;
+  /** the wheel spins by itself so many minutes after the call (null — only by hand) */
+  auto_min: number | null;
+  invited_at: string | null;
+  spins: number;
+  spun_at: string | null;
+  /** how long one turn lasts, seconds */
+  spin_s: number;
+  spin_ends_at: string | null;
+  /** when the timer turns the wheel */
+  raffle_at: string | null;
+  wheel: number;
+  /** who is in the wheel, in the order of the wheel's sectors */
+  wheel_ids: number[];
+  can_invite: boolean;
+  can_spin: boolean;
+  winner: { user_id: number; name: string; short_name: string } | null;
+  history: { spin: number; spun_at: string; by_hand: boolean; user_id: number; name: string; short_name: string }[];
+  /** the winner's money bonus for this event */
+  prize_paid: boolean;
+  prize_amount: number | null;
+}
+
 export interface LiveEvent extends Lifecycle {
   id: number;
   title: string;
@@ -507,10 +565,11 @@ export interface LiveEvent extends Lifecycle {
   description_html: string | null;
   /** «Гонка до 30 шт., 1 победитель» */
   rule: string;
-  /** «Побеждает первый, кто сделает 30 шт. и подтвердит скриншотом» */
+  /** «Побеждает первый, кто сделает 30 шт. и подтвердит скриншот» */
   how_to_win: string;
   prize_media_kind?: "photo" | "video" | null;
-  mode: "first_to_reach" | "accumulative";
+  /** raffle — 10.12, «Колесо удачи»: who confirms the threshold gets into the wheel */
+  mode: "first_to_reach" | "accumulative" | "raffle";
   target: number | null;
   max_winners: number;
   max_attempts: number;
@@ -520,12 +579,22 @@ export interface LiveEvent extends Lifecycle {
   status: "active" | "finished" | "cancelled";
   phase: "upcoming" | "live" | "review" | "finished" | "cancelled";
   network: string | null;
-  leaderboard: { user_id: number; name: string; short_name: string; score: number; confirmed: number; pending: number; place: number; winner: boolean; out: boolean }[];
+  /** 10.12: the server's clock — the wheel turns on every screen at the same moment */
+  server_now: string;
+  /** 10.12: for whom the event is */
+  audience?: { kind: "all" | "network" | "people"; count: number };
+  participants?: number;
+  with_result?: number;
+  leaderboard: EventRow[];
   winners_count: number;
+  summary?: EventSummary | null;
+  raffle?: RaffleState | null;
   finished_at: string | null;
   created_at: string;
   /** admin list: confirmed results that can be taken back */
   entries?: { id: number; user_id: number; value: number; status: string; annulled: boolean; reason: string | null }[];
+  /** admin list: 10.12, the chosen people by name */
+  audience_people?: { id: number; name: string }[];
   my: {
     score: number;
     confirmed: number;
@@ -535,7 +604,16 @@ export interface LiveEvent extends Lifecycle {
     can_submit: boolean;
     /** ТЗ 28.10 §9: «Не работаю» — entries are closed until the status is back */
     not_working?: boolean;
-    entries: { id: number; attempt: number; value: number; status: "pending_review" | "confirmed" | "rejected"; reason: string | null; annulled: boolean; submitted_at: string }[];
+    /** 10.12: the person is in the event since it started; how long, and the pace of the result */
+    participating?: boolean;
+    has_result?: boolean;
+    /** minutes in the event (until now, or until the finish) */
+    elapsed_min?: number | null;
+    pace?: number | null;
+    in_raffle?: boolean;
+    entries: { id: number; attempt: number; value: number; status: "pending_review" | "confirmed" | "rejected"; reason: string | null; annulled: boolean; submitted_at: string;
+      /** 10.12: minutes from the start to this result, and pieces an hour */
+      elapsed_min?: number | null; pace?: number | null }[];
   };
 }
 
@@ -551,6 +629,8 @@ export interface EventChanges {
   prize_type?: string | null;
   prize_photo?: string | null;
   prize_media_kind?: "photo" | "video";
+  /** 10.12: the wheel's timer, minutes after the call (null — only by hand) */
+  raffle_auto_min?: number | null;
 }
 
 export interface GoalChanges {
@@ -579,6 +659,9 @@ export interface PendingEntry {
   attempt: number;
   submitted_at: string;
   photo_url: string;
+  /** 10.12: how long since the start of the event the result came, and the pace */
+  elapsed_min?: number | null;
+  pace?: number | null;
 }
 
 export interface Goal extends Lifecycle {
@@ -2233,7 +2316,8 @@ export const api = {
     createEvent: (
       body: { title: string; mode: LiveEvent["mode"]; starts_at: string; ends_at: string; description?: string; prize?: string;
         target?: number | null; max_winners: number; max_attempts: number; network_id?: number | null; prize_type?: string | null;
-        prize_photo?: string | null; prize_media_kind?: "photo" | "video"; product?: Product | null },
+        prize_photo?: string | null; prize_media_kind?: "photo" | "video"; product?: Product | null;
+        audience?: number[] | null; raffle_auto_min?: number | null },
       key: string,
     ) => post<{ event: LiveEvent }>("/api/admin/events", { ...body, idempotency_key: key }),
     updateEvent: (id: number, body: EventChanges & { version: number; notify: boolean }, key: string) =>
@@ -2247,6 +2331,13 @@ export const api = {
     cancelEvent: (id: number, key: string) => post<{ event: LiveEvent }>(`/api/admin/events/${id}/cancel`, { idempotency_key: key }),
     reviewEntry: (id: number, approve: boolean, reason: string | null, key: string) =>
       post<{ event: LiveEvent; changed: boolean }>(`/api/admin/event-entries/${id}/review`, { approve, reason, idempotency_key: key }),
+    /** 10.12: «Колесо удачи» — call the people up, turn the wheel, pay the winner a bonus */
+    raffleInvite: (id: number, key: string) =>
+      post<{ event: LiveEvent; changed: boolean }>(`/api/admin/events/${id}/raffle/invite`, { idempotency_key: key }),
+    raffleSpin: (id: number, excludePrevious: boolean, key: string) =>
+      post<{ event: LiveEvent; changed: boolean }>(`/api/admin/events/${id}/raffle/spin`, { exclude_previous: excludePrevious, idempotency_key: key }),
+    raffleBonus: (id: number, amount: number, key: string) =>
+      post<{ event: LiveEvent; tx: Tx; changed: boolean }>(`/api/admin/events/${id}/raffle/bonus`, { amount, idempotency_key: key }),
     goals: () => request<{ items: Goal[]; prize_types: string[]; hide_after_days: number }>("/api/admin/goals"),
     createGoal: (
       body: { title: string; kind: Goal["kind"]; mode: Goal["mode"]; target: number; date_from: string; date_to: string;
