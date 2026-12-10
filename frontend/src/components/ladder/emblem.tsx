@@ -22,9 +22,14 @@ export function StatusEmblem({ status, size = 48, animated = true }: { status: L
     : status === "HUSTLER" ? `drop-shadow(0 0 ${Math.max(3, size / 12)}px ${m.ring}88)` : undefined;
   return (
     <span className="relative inline-block shrink-0" style={{ width: size, height: size }}>
+      {size >= 40 && (
+        // 09.12: a soft halo of the status colour — the dark BROKE art used to vanish on the dark screen
+        <span aria-hidden className="absolute inset-0 rounded-full"
+              style={{ background: `radial-gradient(circle, ${m.ring}40 0%, transparent 72%)`, boxShadow: `inset 0 0 0 1px ${m.ring}4D` }} />
+      )}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt={status} width={size} height={size} draggable={false}
-           className="size-full select-none object-contain" style={{ filter: glow }} />
+           className="relative size-full select-none object-contain" style={{ filter: glow }} />
       {animated && (
         <span aria-hidden className={cn("ladder-shine", status === "PRIME" && "ladder-shine-fast")}
               style={{ maskImage: `url(${src})`, WebkitMaskImage: `url(${src})`, maskSize: "100% 100%", WebkitMaskSize: "100% 100%" }} />

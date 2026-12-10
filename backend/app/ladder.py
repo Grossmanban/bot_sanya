@@ -514,6 +514,8 @@ def leaderboard(conn: sqlite3.Connection, viewer: dict) -> dict:
             "week": {"awarded": week_tx["awarded"], "deducted": week_tx["deducted"],
                      "net": week_tx["awarded"] - week_tx["deducted"]},
             "achievements": achievements.top5(conn, user["id"]),
+            # 09.12: the viewer's own row — «моё место» in the rating is found by it, anonymity unchanged
+            "mine": user["id"] == (viewer or {}).get("id"),
         }
         if not protected:
             item.update({"user_id": user["id"], "telegram_id": user["telegram_id"], "username": user["username"]})

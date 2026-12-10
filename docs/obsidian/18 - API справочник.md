@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-09 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-10 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -188,7 +188,8 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 предупреждения, исключения месяца, pending-рекомендации) · `GET /api/ladder/me/history?period=week|month|all`
 (статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей) ·
 `GET /api/ladder/leaderboard` (место/статус/LP/недельная динамика; имя — «Имя Ф.» для всех смотрящих (08.12);
-при защите не-стаффу без идентификаторов, при `ladder_hide_names` — анонимные имена).
+при защите не-стаффу без идентификаторов, при `ladder_hide_names` — анонимные имена; в каждой строке `mine` —
+строка самого смотрящего, 09.12, есть и при защите — идентификаторов не отдаёт).
 Админ: `GET /api/admin/ladder` (право `ladder`; обзор людей) · `GET /api/admin/ladder/recommendations?status=` ·
 `POST /api/admin/ladder/recommendations/{id}/decide` `{approve, target_status?, reason?, idempotency_key}`
 (повышение — на предложенный статус, 409 `lp_insufficient`; понижение — целевой ниже текущего) ·
@@ -210,6 +211,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## История изменений
 
+- 2026-12-10 (ночь) — `GET /api/ladder/leaderboard`: в каждой строке поле `mine` (строка самого смотрящего).
 - 2026-12-09 — `POST /api/admin/team/{uid}/assign-exempt` — тумблер «Не показывать в распределении» (`users.assign_exempt`, миграция 63); `public_user.assign_exempt`.
 - 2026-12-09 — `POST /api/admin/team/{uid}/rating-exempt` — тумблер «Не учитывать в рейтинге» (`users.rating_exempt`, миграция 64); `public_user.rating_exempt`; скрытые исключены из `ladder.overview`.
 - 2026-12-09 — `POST /api/admin/payouts/preview`: штуки ручной выплаты (`entered_units`, командный объём) считаются от суммы после вычета долгов этой выплаты, округление вниз; штраф в единицах после выплаты создаёт связанный вычет тренеру/инструктору — [[06 - Финансы, ставки и вычеты]].

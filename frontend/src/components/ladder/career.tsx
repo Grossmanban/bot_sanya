@@ -2,13 +2,13 @@
 
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, TrendingDown, TrendingUp } from "lucide-react";
-import { api, type LeaderboardRow } from "@/lib/api";
+import { api, type LadderStatus, type LeaderboardRow } from "@/lib/api";
 import { useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AchievementIcon, RARITY_META } from "./achievements";
 import { StatusEmblem } from "./emblem";
-import { LpBalanceView, StatusChip } from "./shared";
+import { LpBalanceView, PROTECTED_LP, StatusChip } from "./shared";
 
 function BackHeader({ title, onBack }: { title: string; onBack?: () => void }) {
   return (
@@ -24,6 +24,9 @@ function BackHeader({ title, onBack }: { title: string; onBack?: () => void }) {
 }
 
 const PERIODS = [["week", "Неделя"], ["month", "Месяц"], ["all", "Всё время"]] as const;
+const LADDER = Object.keys(PROTECTED_LP) as LadderStatus[];
+/** how many places after the prize three are open before «Показать ещё» */
+const SHOWN = 10;
 
 function Criterion({ label, value, target, ok, suffix }: { label: string; value: number; target: number; ok: boolean; suffix?: string }) {
   const pct = target > 0 ? Math.min(100, (value / target) * 100) : 100;
@@ -40,6 +43,27 @@ function Criterion({ label, value, target, ok, suffix }: { label: string; value:
   );
 }
 
+/** 09.12: the five steps on one line — the current one stands out, the passed keep their colour, the rest wait. */
+function Ladder({ status }: { status: LadderStatus }) {
+  const at = LADDER.indexOf(status);
+  return (
+    <ol className="grid grid-cols-5 gap-1" aria-label="Лестница статусов">
+      {LADDER.map((s, i) => {
+        const state = i < at ? "passed" : i === at ? "current" : "next";
+        return (
+          <li key={s} aria-current={state === "current" ? "step" : undefined}
+              className={cn("flex flex-col items-center gap-1.5 text-center", state === "next" && "opacity-45")}>
+            <span className={cn("rounded-full p-0.5", state === "current" && "bg-primary/10 ring-2 ring-primary/50")}>
+              <StatusEmblem status={s} size={state === "current" ? 44 : 34} animated={false} />
+            </span>
+            <span className={cn("text-[9px] font-bold tracking-wide", state === "current" ? "text-foreground" : "text-muted-foreground")}>{s}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function CareerView({ onBack }: { onBack?: () => void }) {
   const { data: me } = useLoad(() => api.ladderMe(), []);
   const [period, setPeriod] = useState<"week" | "month" | "all">("all");
@@ -50,12 +74,24 @@ export function CareerView({ onBack }: { onBack?: () => void }) {
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <BackHeader title="Мой статус и LP" onBack={onBack} />
-      <section className="flex items-center gap-4 rounded-3xl bg-card p-5 shadow-lift">
-        <StatusEmblem status={me.status} size={96} />
-        <div className="min-w-0 flex-1">
-          <StatusChip status={me.status} />
-          <LpBalanceView lp={me.lp} className="mt-2" />
+      {/* 09.12 (BUG-6): the balance took the whole width under the emblem — three columns beside it did not fit */}
+      <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift">
+        <div className="flex items-center gap-4">
+          <StatusEmblem status={me.status} size={88} />
+          <div className="min-w-0 flex-1">
+            <StatusChip status={me.status} />
+            <p className="mt-2 font-display text-[2rem] leading-none font-semibold tabular">
+              {me.lp.total}<span className="ml-1.5 text-base font-semibold text-muted-foreground">LP</span>
+            </p>
+            <p className="mt-1.5 text-xs text-muted-foreground">баллов карьеры</p>
+          </div>
         </div>
+        <LpBalanceView lp={me.lp} />
+        <Ladder status={me.status} />
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          LP начисляет руководитель — за качество работы и перевыполнение плана; купить или передать их нельзя.
+          Чем выше баланс и стабильнее недели, тем выше статус.
+        </p>
       </section>
 
       {me.next && (
@@ -129,61 +165,110 @@ function Delta({ d }: { d: number | null }) {
     : <span className="flex items-center gap-0.5 text-xs font-semibold text-cancel"><TrendingDown className="size-3.5" />{-d}</span>;
 }
 
+/** 09.12: the prize three — big, on their own pedestals (second, first, third). */
+function PodiumCard({ r, alone }: { r: LeaderboardRow; alone: boolean }) {
+  const first = r.place === 1;
+  const soft = first ? "text-white/70" : "text-muted-foreground";
+  return (
+    <div className={cn("flex flex-col items-center gap-1.5 rounded-2xl p-3 text-center", first ? "bg-hero text-white shadow-lift-strong" : "bg-card shadow-lift",
+                     alone && "col-start-2")}>
+      <span className={cn("grid size-6 place-items-center rounded-full text-xs font-bold tabular",
+                        first ? "bg-final text-white" : "bg-muted text-muted-foreground")}>{r.place}</span>
+      <StatusEmblem status={r.status} size={first ? 64 : 48} animated={first} />
+      <span className="w-full truncate text-sm font-semibold">{r.name}</span>
+      <span className="text-base font-bold tabular">{r.lp.total} <span className={cn("text-xs font-semibold", soft)}>LP</span></span>
+    </div>
+  );
+}
+
+/** 09.12 (BUG-7): two lines — the name with the status, under it the balance; «защищено» and «бонус» are whole
+ * pieces: short of room the second one steps to the next line, a number never breaks inside. */
+function RatingRow({ r, canJump, onJump, pinned }: { r: LeaderboardRow; canJump: boolean; onJump: () => void; pinned?: boolean }) {
+  const soft = pinned ? "text-primary-foreground/70" : "text-muted-foreground";
+  return (
+    <button type="button" disabled={!canJump} onClick={onJump}
+            className={cn("row-in flex w-full items-center gap-3 rounded-2xl p-3 text-left shadow-lift",
+                          pinned ? "bg-primary text-primary-foreground" : "bg-card", canJump && "press hover:bg-muted/60")}>
+      <span className={cn("w-6 shrink-0 text-center text-sm font-bold tabular", soft)}>{r.place}</span>
+      <StatusEmblem status={r.status} size={44} animated={false} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate text-sm font-semibold">{r.name}</span>
+          <StatusChip status={r.status} className="shrink-0" />
+          {r.inactive && <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 text-[10px]", pinned ? "bg-white/20" : "bg-muted text-muted-foreground")}>Неактивен</span>}
+        </span>
+        <span className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
+          <span className="text-base font-bold tabular">{r.lp.total} LP</span>
+          {r.lp.total > 0 && (
+            <>
+              <span className={cn("whitespace-nowrap text-xs", soft)}>защищено {r.lp.protected}</span>
+              <span className={cn("whitespace-nowrap text-xs", soft)}>бонус {r.lp.bonus}</span>
+            </>
+          )}
+        </span>
+        {r.achievements.length > 0 && (
+          <span className="mt-0.5 flex items-center gap-1">
+            {r.achievements.slice(0, 5).map((a) => (
+              <span key={a.id} title={`${a.title} · ${RARITY_META[a.rarity as keyof typeof RARITY_META]?.label ?? a.rarity}`}
+                    style={{ color: RARITY_META[a.rarity as keyof typeof RARITY_META]?.fg }}>
+                <AchievementIcon icon={a.icon} className="size-3.5" />
+              </span>
+            ))}
+          </span>
+        )}
+      </span>
+      <span className="flex shrink-0 flex-col items-end gap-1">
+        <Delta d={r.week_delta} />
+        {canJump && <ChevronRight className={cn("size-4", soft)} />}
+      </span>
+    </button>
+  );
+}
+
 export function LeaderboardView({ onBack }: { onBack?: () => void }) {
   const { data } = useLoad(() => api.ladderLeaderboard(), []);
+  const [all, setAll] = useState(false);
   const rows = data?.items ?? [];
+  const podium = [rows.find((r) => r.place === 2), rows.find((r) => r.place === 1), rows.find((r) => r.place === 3)]
+    .filter((r): r is LeaderboardRow => !!r);
+  const rest = rows.filter((r) => r.place > 3);
+  const mine = rows.find((r) => r.mine) ?? null;
+  const list = all || rest.length <= SHOWN ? rest : rest.slice(0, SHOWN);
+  // 09.12: the viewer's own place stays on the screen even when it is far below the open part
+  const pinned = mine && mine.place > 3 && !list.some((r) => r.place === mine.place) ? mine : null;
+  const hidden = rest.length - list.length - (pinned ? 1 : 0);
+  const canJump = !data?.protected;
   const jump = (r: LeaderboardRow) => {
-    if (r.username && r.telegram_id) { tapHaptic(); openProfile(r.username, r.telegram_id, r.name); }
+    if (canJump && r.username && r.telegram_id) { tapHaptic(); openProfile(r.username, r.telegram_id, r.name); }
   };
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <BackHeader title="Рейтинг команды" onBack={onBack} />
-      <p className="text-sm text-muted-foreground">
-        Сортировка по общему балансу LP. {data?.protected ? "Профили защищены: переход в профиль недоступен." : "Нажмите на строку, чтобы открыть профиль."}
-      </p>
+      {rows.length > 0 && (
+        <>
+          <p className="text-sm text-muted-foreground">Сортировка по общему балансу LP.</p>
+          <div className="grid grid-cols-3 items-end gap-2">
+            {podium.map((r) => <PodiumCard key={r.place} r={r} alone={rows.length === 1} />)}
+          </div>
+        </>
+      )}
       <div className="space-y-2">
-        {rows.map((r) => {
-          const top = r.place <= 3;
-          const canJump = !data?.protected && !!r.username;
-          return (
-            <button key={r.place} disabled={!canJump} onClick={() => jump(r)}
-                    className={cn("row-in flex w-full items-center gap-3 rounded-2xl p-3 text-left shadow-lift",
-                      top ? "bg-hero text-white" : "bg-card", canJump && "press hover:bg-muted/60")}>
-              <span className={cn("grid size-8 shrink-0 place-items-center rounded-full text-sm font-bold tabular",
-                r.place === 1 ? "bg-final text-white" : top ? "bg-white/20" : "bg-muted text-muted-foreground")}>
-                {r.place}
-              </span>
-              <StatusEmblem status={r.status} size={56} animated={top} />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5">
-                  <span className="truncate font-semibold">{r.name}</span>
-                  {r.inactive && <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 text-[10px]", top ? "bg-white/20" : "bg-muted text-muted-foreground")}>Неактивен</span>}
-                </span>
-                <span className={cn("flex items-center gap-2 text-xs", top ? "text-white/70" : "text-muted-foreground")}>
-                  <StatusChip status={r.status} />
-                  <span className="tabular">{r.lp.total} LP</span>
-                  <span className="tabular"> защ. {r.lp.protected} · бон. {r.lp.bonus}</span>
-                </span>
-                {r.achievements.length > 0 && (
-                  <span className="mt-0.5 flex items-center gap-1">
-                    {r.achievements.slice(0, 5).map((a) => (
-                      <span key={a.id} title={`${a.title} · ${RARITY_META[a.rarity as keyof typeof RARITY_META]?.label ?? a.rarity}`}
-                            style={{ color: RARITY_META[a.rarity as keyof typeof RARITY_META]?.fg }}>
-                        <AchievementIcon icon={a.icon} className="size-3.5" />
-                      </span>
-                    ))}
-                  </span>
-                )}
-              </span>
-              <span className="flex shrink-0 flex-col items-end gap-1">
-                <Delta d={r.week_delta} />
-                {canJump && <ChevronRight className={cn("size-4", top ? "text-white/60" : "text-muted-foreground")} />}
-              </span>
-            </button>
-          );
-        })}
+        {list.map((r) => <RatingRow key={r.place} r={r} canJump={canJump} onJump={() => jump(r)} />)}
+        {pinned && (
+          <>
+            <p className="pt-1 text-xs font-semibold text-muted-foreground">Моё место</p>
+            <RatingRow r={pinned} canJump={canJump} onJump={() => jump(pinned)} pinned />
+          </>
+        )}
+        {hidden > 0 && (
+          <button type="button" onClick={() => { tapHaptic(); setAll(true); }}
+                  className="press w-full rounded-2xl bg-card p-3 text-sm font-semibold text-muted-foreground shadow-lift">
+            Показать ещё {hidden}
+          </button>
+        )}
         {data && rows.length === 0 && <p className="rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift">Рейтинг пуст.</p>}
       </div>
+      {canJump && rows.length > 0 && <p className="text-xs text-muted-foreground">Нажмите на строку, чтобы открыть профиль.</p>}
     </div>
   );
 }

@@ -58,16 +58,18 @@ function GlobalLink({ link, className }: { link: { title: string; url: string };
   );
 }
 
-/** 08.12: the career status in the top bar — a compact emblem chip that opens the «Карьера» tab. */
+/** 08.12: the career status in the top bar — a compact emblem chip that opens the «Карьера» tab.
+ * 09.12 (BUG-8): no square brackets and never a second line — the chip keeps one row, and on a narrow screen
+ * the label gives way to the emblem alone. */
 function CareerChip({ status, onClick, className }: { status?: User["ladder_status"]; onClick: () => void; className?: string }) {
   const s = status ?? "BROKE";
   const m = STATUS_META[s];
   return (
-    <button type="button" onClick={() => { tapHaptic(); onClick(); }}
-            className={cn("press flex items-center gap-1 rounded-full py-0.5 pr-2 pl-1 text-[10px] font-bold tracking-wide", className)}
+    <button type="button" aria-label={`Статус ${s}`} onClick={() => { tapHaptic(); onClick(); }}
+            className={cn("press flex max-w-full shrink-0 items-center gap-1 rounded-full py-0.5 pr-2 pl-1 text-[10px] font-bold tracking-wide", className)}
             style={{ color: m.fg, background: m.bg, boxShadow: `inset 0 0 0 1px ${m.ring}55` }}>
       <StatusEmblem status={s} size={22} animated={false} />
-      [{s}]
+      <span className="max-[374px]:sr-only">{s}</span>
     </button>
   );
 }

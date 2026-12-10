@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import limits, permissions as perms, reports
+from app import app_settings, limits, permissions as perms, reports
 from app import services as svc
 from app.api import create_app
 from app.auth import validate_init_data
@@ -133,6 +133,15 @@ def test_stand_opens_as_each_person(conn):
     week = client.get("/api/schedule/week", headers=header("employee")).json()
     assert week["limits"]["enabled"] and not week["limits"]["is_staff"] and len(week["days"]) == 7
     assert client.get("/api/schedule/week", headers=header("owner")).json()["limits"]["is_staff"]
+    # «моё место» in the rating: one own row for everyone, under the anonymity protections too
+    app_settings.update(conn, {"ladder_hide_names": True, "ladder_block_profiles": True})
+    for role in stand.PEOPLE:
+        items = client.get("/api/ladder/leaderboard", headers=header(role)).json()
+        assert items["protected"] == (role == "employee")
+        mine = [r for r in items["items"] if r["mine"]]
+        assert len(mine) == 1
+        assert ("user_id" in mine[0]) == (role != "employee")   # staff see identifiers, a plain employee — not
+        assert (mine[0]["name"].startswith("Сотрудник №")) == (role == "employee")
 
 
 async def page(scope, receive, send):

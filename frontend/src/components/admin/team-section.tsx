@@ -173,6 +173,18 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
   );
 }
 
+/** 09.12 (BUG-10): one line about what is not ready — «профиль и реквизиты не заполнены», «профиль на проверке».
+ * Before, two pills with prefixes wrapped on a phone and squeezed the name to «Владе…». */
+function notReady(u: User): string | null {
+  const p = u.profile_state;
+  if (!p || u.status !== "approved") return null;
+  const one = (status: string, what: string): string | null =>
+    status === "complete" ? null : status === "incomplete" ? `${what} не заполнен${what === "реквизиты" ? "ы" : ""}` : `${what} на проверке`;
+  const [profile, payment] = [one(p.profile.status, "профиль"), one(p.payment.status, "реквизиты")];
+  if (profile && payment && p.profile.status === "incomplete" && p.payment.status === "incomplete") return "профиль и реквизиты не заполнены";
+  return [profile, payment].filter(Boolean).join(" · ") || null;
+}
+
 function Group({
   title,
   users,
@@ -206,28 +218,31 @@ function Group({
                     {u.name}
                     {u.id === me.id && <span className="font-normal text-muted-foreground"> (вы)</span>}
                   </span>
-                  <span className="block text-sm text-muted-foreground">
+                  <span className="block truncate text-sm text-muted-foreground">
                     {u.role !== "employee" ? ROLE_TITLES[u.role] : u.username ? `@${u.username}` : `ID ${u.telegram_id}`}
                     {u.network && <span> · {u.network}</span>}
                   </span>
-                  {u.profile_state && u.status === "approved" && (u.profile_state.profile.status !== "complete" || u.profile_state.payment.status !== "complete") && (
-                    <span className="mt-1 flex flex-wrap gap-1">
-                      {u.profile_state.profile.status !== "complete" && <StatusPill status={u.profile_state.profile.status} prefix="Профиль: " />}
-                      {u.profile_state.payment.status !== "complete" && <StatusPill status={u.profile_state.payment.status} prefix="Реквизиты: " />}
+                  {/* 09.12 (BUG-10): the work status and the data status stand under the name — on a phone the column
+                      on the right and the two pills squeezed the name to «Владе…» */}
+                  {u.status === "approved" && u.account_state === "active" && (
+                    <span className={cn("mt-0.5 flex items-center gap-1.5 text-xs", u.work_status === "working" ? "text-go" : "text-muted-foreground")}>
+                      <span className={cn("size-1.5 shrink-0 rounded-full", u.work_status === "working" ? "bg-go" : "bg-idle")} />
+                      {u.work_status === "working" ? "работает" : `не работает${offFor(u.status_days) ? ` · ${offFor(u.status_days)}` : ""}`}
+                    </span>
+                  )}
+                  {notReady(u) && (
+                    <span className="mt-0.5 flex items-center gap-1.5 text-xs text-wait">
+                      <span className="size-1.5 shrink-0 rounded-full bg-wait" />
+                      {notReady(u)}
                     </span>
                   )}
                 </span>
-                {u.account_state === "paused" ? (
-                  <span className="flex items-center gap-1 rounded-full bg-wait-soft px-2 py-0.5 text-xs font-semibold text-wait">
+                {u.account_state === "paused" && (
+                  <span className="flex shrink-0 items-center gap-1 rounded-full bg-wait-soft px-2 py-0.5 text-xs font-semibold text-wait">
                     <Pause className="size-3" /> пауза
                   </span>
-                ) : u.status === "approved" && u.account_state === "active" && (
-                  <span className={cn("flex items-center gap-1.5 text-xs", u.work_status === "working" ? "text-go" : "text-muted-foreground")}>
-                    <span className={cn("size-1.5 rounded-full", u.work_status === "working" ? "bg-go" : "bg-idle")} />
-                    {u.work_status === "working" ? "работает" : `не работает${offFor(u.status_days) ? ` · ${offFor(u.status_days)}` : ""}`}
-                  </span>
                 )}
-                <ChevronRight className="size-4 text-muted-foreground" />
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
               </button>
             </li>
           ))}

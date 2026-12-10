@@ -35,11 +35,14 @@ export function StatusChip({ status, className }: { status: LadderStatus; classN
 }
 
 export function LpBalanceView({ lp, className }: { lp: LpBalance; className?: string }) {
+  // 09.12 (BUG-6): short labels and three equal columns that never squeeze a number — «Защищённые» did not fit
+  // beside the emblem and ran into its neighbour
+  const cell = "min-w-0 space-y-0.5";
   return (
-    <div className={cn("grid grid-cols-3 gap-2 rounded-xl bg-muted/60 p-3 text-center text-sm", className)}>
-      <div><p className="text-xs text-muted-foreground">Всего LP</p><p className="font-semibold tabular">{lp.total}</p></div>
-      <div><p className="text-xs text-muted-foreground">Защищённые</p><p className="font-semibold tabular">{lp.protected}</p></div>
-      <div><p className="text-xs text-muted-foreground">Бонусные</p><p className="font-semibold tabular">{lp.bonus}</p></div>
+    <div className={cn("grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2 rounded-xl bg-muted/60 p-3 text-center text-sm", className)}>
+      <div className={cell}><p className="text-xs text-muted-foreground">Всего LP</p><p className="font-semibold tabular">{lp.total}</p></div>
+      <div className={cell}><p className="text-xs text-muted-foreground">Защищено</p><p className="font-semibold tabular">{lp.protected}</p></div>
+      <div className={cell}><p className="text-xs text-muted-foreground">Бонус</p><p className="font-semibold tabular">{lp.bonus}</p></div>
     </div>
   );
 }

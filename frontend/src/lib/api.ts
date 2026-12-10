@@ -1187,6 +1187,8 @@ export interface LeaderboardRow {
   week_delta: number | null; week: { awarded: number; deducted: number; net: number };
   achievements: { id: number; title: string; rarity: string; icon: string }[];
   user_id?: number; telegram_id?: number; username?: string | null;
+  /** 09.12: the viewer's own row — works under the anonymity protections too (no identifiers needed) */
+  mine?: boolean;
 }
 export interface Leaderboard { enabled: boolean; protected: boolean; hide_names: boolean; items: LeaderboardRow[] }
 export interface LadderHistoryItem {
