@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Check, ChevronRight, Copy, LoaderCircle, RefreshCw, Search } from "lucide-react";
+import {
+  CalendarCheck, CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
+  Lock, MapPin, Megaphone, RefreshCw, Search, Settings, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, type LucideIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -114,7 +117,10 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       : s.id === "lp" ? (caps.includes("lp") || !!me.grants?.includes("lp_manage"))
       : caps.includes(s.need)));
   const visible = new Set(sections.map((s) => s.id));
-  const groups = GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => visible.has(s)) })).filter((g) => g.sections.length > 0);
+  const groups = GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => visible.has(s)) }))
+    // 09.12: «Алиса» and «Плюс» are off — the group «Продукты» would promise what is not there
+    .map((g) => (g.id === "products" && !productsEnabled ? { ...g, label: "Материалы и события" } : g))
+    .filter((g) => g.sections.length > 0);
   // the open section and its scroll survive a reload and switching tabs
   const [picked, setPicked] = useState<Section | null>(() => readSession("admin-section") as Section | null);
   const section: Section = sections.some((s) => s.id === picked) ? picked! : sections[0]?.id ?? "day";
@@ -273,50 +279,95 @@ function Count({ n, active, red }: { n: number; active: boolean; red: boolean })
   );
 }
 
-/** §27 «Решения»: everything that waits for this person's decision, in one list (the same counts and words as the
- * bot's /pending). A row opens the section where it is decided; the «Ожидает согласования» blocks stay there too. */
+// 09.12: the icons of the sections on the manager's home — the waiting decisions and the short way to the main ones
+const SECTION_ICON: Partial<Record<Section, LucideIcon>> = {
+  team: Users, onboarding: GraduationCap, reports: FileText, discipline: TriangleAlert, day: CalendarDays,
+  actual: CalendarCheck, limits: Lock, payouts: Wallet, penalties: Wallet, events: Trophy, goals: Target,
+  assign: MapPin, analytics: TrendingUp, broadcast: Megaphone, settings: Settings,
+};
+const SHORT: Partial<Record<Section, string>> = { assign: "Точки", analytics: "Аналитика", broadcast: "Рассылка", settings: "Настройки" };
+const HOME: Section[] = ["team", "assign", "day", "reports", "payouts", "analytics", "broadcast", "settings"];
+const EMOJI = /^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+\s*/u;
+
+/** §27 «Решения»: everything that waits for this person's decision (the same counts and words as the bot's /pending).
+ * 09.12 — the manager's home: what waits as tiles with the number large, under them the short way to the main
+ * sections. Before it was a list of lines with small numbers. A tile opens the section where it is decided. */
 function DecisionsSection({ counts, visible, onOpen }: {
   counts: ReportCounts | null; visible: Set<Section>; onOpen: (s: Section) => void;
 }) {
   if (!counts) return <Skeleton className="h-48 rounded-3xl" />;
   const rows = PENDING_LABELS.filter(([k]) => (Number(counts[k]) || 0) > 0);
+  const quick = HOME.filter((id) => visible.has(id));
   return (
-    <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-      <div className="p-5 md:p-6">
-        <h2 className="font-display text-xl font-semibold">Ждут решения</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {rows.length ? "Нажмите на строку — откроется раздел, где это решается. Счётчики обновляются сами." : "✅ Ничего не ждёт вашего решения."}
-        </p>
-      </div>
-      {rows.length > 0 && (
-        <ul className="divide-y border-t">
-          {rows.map(([k, label], i) => {
-            const target = sectionOf(k) as Section | null;
-            const can = !!target && visible.has(target);
-            const where = can ? SECTIONS.find((s) => s.id === target)!.label : null;
-            return (
-              <li key={k}>
-                <button disabled={!can} style={{ "--i": i } as CSSProperties}
+    <div className="space-y-5">
+      <section className="space-y-3">
+        <div>
+          <h2 className="font-display text-xl font-semibold">Ждут решения</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {rows.length ? "Нажмите на плитку — откроется раздел, где это решается. Счётчики обновляются сами." : "Счётчики обновляются сами."}
+          </p>
+        </div>
+        {rows.length === 0 ? (
+          <div className="row-in flex items-center gap-4 rounded-3xl bg-go-soft p-5 shadow-lift">
+            <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-go text-white">
+              <CircleCheck className="size-6" strokeWidth={2.5} />
+            </span>
+            <p className="font-semibold">Ничего не ждёт вашего решения</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            {rows.map(([k, label], i) => {
+              const target = sectionOf(k) as Section | null;
+              const can = !!target && visible.has(target);
+              const danger = !!target && RED.includes(target);
+              const Icon = (target && SECTION_ICON[target]) || Inbox;
+              return (
+                <button key={k} disabled={!can} style={{ "--i": i } as CSSProperties}
                         onClick={() => { if (target) { tapHaptic(); onOpen(target); } }}
-                        className="press row-in flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-muted/60 disabled:opacity-100 md:px-6">
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{label}</span>
-                    {where && <span className="text-xs text-muted-foreground">{groupLabel(target!)} → {where}</span>}
+                        className={cn("press row-in flex min-h-30 flex-col items-stretch justify-between gap-3 rounded-3xl p-4 text-left shadow-lift hover:bg-muted/60 disabled:opacity-100",
+                                      danger ? "bg-cancel-soft" : "bg-card")}>
+                  <span className="flex items-start justify-between gap-2">
+                    <span className={cn("grid size-10 shrink-0 place-items-center rounded-2xl text-white", danger ? "bg-cancel" : "bg-wait")}>
+                      <Icon className="size-5" />
+                    </span>
+                    <span className="font-display text-[2rem] leading-none font-semibold tabular">{counts[k]}</span>
                   </span>
-                  <span className={cn("inline-grid min-w-7 place-items-center rounded-full px-2 text-sm leading-7 font-semibold text-white tabular",
-                    target && RED.includes(target) ? "bg-cancel" : "bg-wait")}>{counts[k]}</span>
-                  {can && <ChevronRight className="size-4 text-muted-foreground" />}
+                  <span className="line-clamp-2 text-sm leading-snug font-semibold">{label.replace(EMOJI, "")}</span>
                 </button>
-              </li>
-            );
-          })}
-        </ul>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {quick.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="font-display text-xl font-semibold">Перейти</h2>
+          <div className="grid grid-cols-4 gap-2">
+            {quick.map((id) => {
+              const Icon = SECTION_ICON[id] ?? LayoutGrid;
+              const n = sectionCount(counts, id);
+              return (
+                <button key={id} onClick={() => { tapHaptic(); onOpen(id); }}
+                        className="press flex flex-col items-center gap-1.5 rounded-2xl bg-card px-1 py-3 shadow-lift hover:bg-muted/60">
+                  <span className="relative grid size-11 place-items-center rounded-2xl bg-primary/10 text-foreground">
+                    <Icon className="size-5" />
+                    {n > 0 && (
+                      <span className="absolute -top-1.5 -right-1.5 grid min-w-5 place-items-center rounded-full bg-wait px-1 text-[11px] leading-[1.15] font-bold text-white tabular">
+                        {n > 99 ? "99+" : n}
+                      </span>
+                    )}
+                  </span>
+                  <span className="w-full truncate text-center text-xs font-medium">{SHORT[id] ?? SECTIONS.find((s) => s.id === id)!.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
       )}
-    </section>
+    </div>
   );
 }
-
-const groupLabel = (s: Section) => GROUPS.find((g) => g.id === groupOf(s))!.label;
 
 type EditFn = (s: EditableShift) => void;
 
