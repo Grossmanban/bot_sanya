@@ -284,6 +284,35 @@ html {
   animation-duration: 5s;
 }
 
+/* 10.12: the podium's three metals, calm (the customer: the cards were too bright). The card is the theme's own card
+   with a tint of the metal and an outline of it — in the dark theme it stays dark; the place number is the one bright
+   thing. The metal is set per place, the drawing is the same. */
+.podium-1 {
+  --metal: #c99a2e;
+  --shine: #fff3c9;
+  --core: #d6a12c;
+}
+.podium-2 {
+  --metal: #98a3b6;
+  --shine: #ffffff;
+  --core: #a9b2c1;
+}
+.podium-3 {
+  --metal: #b9804f;
+  --shine: #f6dcc8;
+  --core: #b6743c;
+}
+.podium {
+  background: linear-gradient(165deg, color-mix(in oklab, var(--metal) 26%, var(--card)) 0%,
+    color-mix(in oklab, var(--metal) 9%, var(--card)) 100%);
+  color: var(--card-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--metal) 45%, transparent), var(--lift-strong);
+}
+.podium-badge {
+  background: radial-gradient(circle at 32% 28%, var(--shine), var(--core) 74%);
+  color: #fff;
+}
+
 /* 09.12: the «New Year mood» snow — a flake falls straight down and sways on its own; the screen stays still */
 @keyframes snow-fall {
   from {

@@ -127,6 +127,8 @@ def test_stand_opens_as_each_person(conn):
         me = client.get("/api/me", headers=header(role)).json()
         assert me["registered"] and me["user"]["telegram_id"] == person["id"]
         assert (me["user"]["role"], me["role_title"]) == (role, perms.ROLE_TITLES[role])
+        # everyone is in one network — the header shows its name beside the wordmark, as for real people
+        assert me["network"] == "Москва"
     # the trainer has five tabs in the bottom menu (График, Обучение, Карьера, Профиль, Тренер): BUG-9 is checked on the stand
     trainer = client.get("/api/me", headers=header("trainer")).json()
     assert trainer["training"] is True and trainer["ladder_enabled"] is True

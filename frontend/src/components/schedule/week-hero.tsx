@@ -157,11 +157,12 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
         const back = shift.report!.state === "needs_fix";
         // «до 00:00» is the usual deadline — it takes no room; another time is worth showing
         const deadline = deadlineText(shift.report!.deadline, d.date);
+        // 10.12: the same room above the button as the card has under it (20 px); before — 12 px over the day numbers
         return (
           <button
             key={d.date}
             onClick={() => { tapHaptic(); onReport(d); }}
-            className="press mt-3 flex w-full items-center gap-3 rounded-2xl bg-white p-3 text-left text-hero shadow-lift"
+            className="press mt-5 flex w-full items-center gap-3 rounded-2xl bg-white p-3 text-left text-hero shadow-lift"
           >
             <span className="grid size-10 shrink-0 place-items-center rounded-xl" style={{ background: "rgba(124,231,162,0.3)", color: LIMITS.mintDark }}>
               {back ? <RotateCcw className="size-5" /> : <Camera className="size-5" />}

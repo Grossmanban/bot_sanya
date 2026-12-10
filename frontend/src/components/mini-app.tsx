@@ -46,32 +46,62 @@ const TABS: { id: Tab; label: string; icon: typeof CalendarDays }[] = [
 const STAFF_TAB: Record<User["role"], string> = { owner: "Админ", admin: "Админ", trainer: "Тренер", instructor: "Инструктор",
   employee: "Админ" };
 
-// role colours in the header (ТЗ №1): owner, admin, trainer, employee
-const ROLE_DOT: Record<User["role"], string> = { owner: "bg-final", admin: "bg-primary", trainer: "bg-wait",
-  instructor: "bg-wait", employee: "bg-go" };
+// role colours in the header (ТЗ №1): owner, admin, trainer, employee — the colour of the role chip
+const ROLE_INK: Record<User["role"], string> = { owner: "var(--st-final)", admin: "var(--primary)", trainer: "var(--st-wait)",
+  instructor: "var(--st-wait)", employee: "var(--st-go)" };
+// «Администратор» does not fit a chip beside the status one on a phone — the short name, as on the staff tab
+const ROLE_SHORT: Record<User["role"], string> = { ...ROLE_TITLES, admin: "Админ" };
+/** 10.12: how wide (in rem) the row of chips must be for the status label to show — the role's own chip, the gap
+ * and the widest status chip (HUSTLER: 38 px + 48 px of text), rounded up a little. A shorter role keeps the label
+ * on a narrower phone; the class names are written out in full so Tailwind sees them. */
+const STATUS_LABEL_AT: Record<User["role"], string> = {
+  owner: "@min-[10.625rem]:inline", admin: "@min-[9.625rem]:inline", trainer: "@min-[9.625rem]:inline",
+  instructor: "@min-[11.5rem]:inline", employee: "@min-[11.125rem]:inline",
+};
 
-/** ТЗ 28.10 §10: the one button to another bot or Mini App, next to the role; a long title is cut, never wraps. */
+/** 10.12: the header's two chips — the role and the career status — are of one family: a pill of one height,
+ * tinted and outlined with its own colour, the name in small bold caps. */
+const CHIP = "flex h-7 min-w-0 items-center gap-1 rounded-full text-[10px] font-bold tracking-wide uppercase";
+
+/** 10.12: the role as a chip of the same family as the status one. Before it was a line of plain text with a dot
+ * and looked unfinished beside the status chip (the customer). */
+function RoleChip({ role, className }: { role: User["role"]; className?: string }) {
+  const ink = ROLE_INK[role];
+  return (
+    <span className={cn(CHIP, "shrink px-2.5", className)}
+          style={{ color: ink, background: `color-mix(in oklab, ${ink} 9%, transparent)`,
+                   boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${ink} 33%, transparent)` }}>
+      <span className="truncate">{ROLE_SHORT[role]}</span>
+    </span>
+  );
+}
+
+/** ТЗ 28.10 §10: the one button to another bot or Mini App, next to the role; a long title is cut, never wraps,
+ * and when the row is full the chips keep their names — the link gives way. */
 function GlobalLink({ link, className }: { link: { title: string; url: string }; className?: string }) {
   return (
     <button type="button" onClick={(e) => { e.stopPropagation(); tapHaptic(); openTelegramLinkSafe(link.url); }}
-            className={cn("press inline-flex max-w-[42vw] shrink-0 items-center gap-1 rounded-full bg-primary px-2.5 py-0.5 text-[11px] font-semibold text-primary-foreground", className)}>
-      <span className="truncate">{link.title}</span><ExternalLink className="size-3 shrink-0" />
+            className={cn("press inline-flex h-7 min-w-0 max-w-full shrink-[50] items-center gap-1 overflow-hidden rounded-full bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground", className)}>
+      <span className="min-w-0 truncate">{link.title}</span><ExternalLink className="size-3 shrink-0" />
     </button>
   );
 }
 
 /** 08.12: the career status in the top bar — a compact emblem chip that opens the «Карьера» tab.
  * 09.12 (BUG-8): no square brackets and never a second line — the chip keeps one row, and on a narrow screen
- * the label gives way to the emblem alone. */
-function CareerChip({ status, onClick, className }: { status?: User["ladder_status"]; onClick: () => void; className?: string }) {
+ * the label gives way to the emblem alone. 10.12: by the room there really is, not by the screen width — the
+ * row of chips is a CSS container; when it is narrower than `labelAt` (the two full chips), the label hides. */
+function CareerChip({ status, onClick, labelAt, className }: {
+  status?: User["ladder_status"]; onClick: () => void; labelAt: string; className?: string;
+}) {
   const s = status ?? "BROKE";
   const m = STATUS_META[s];
   return (
     <button type="button" aria-label={`Статус ${s}`} onClick={() => { tapHaptic(); onClick(); }}
-            className={cn("press flex max-w-full shrink-0 items-center gap-1 rounded-full py-0.5 pr-2 pl-1 text-[10px] font-bold tracking-wide", className)}
+            className={cn(CHIP, "press max-w-full shrink-0 pr-2 pl-1", className)}
             style={{ color: m.fg, background: m.bg, boxShadow: `inset 0 0 0 1px ${m.ring}55` }}>
       <StatusEmblem status={s} size={22} animated={false} />
-      <span className="max-[374px]:sr-only">{s}</span>
+      <span className={cn("hidden", labelAt)}>{s}</span>
     </button>
   );
 }
@@ -204,7 +234,7 @@ export function MiniApp() {
           {me.header_image_url
             ? <img src={me.header_image_url} alt={me.header ?? ""} className="mx-3 block h-10 w-[calc(100%-24px)] rounded-lg object-cover" />
             : <Wordmark className="block px-3 text-2xl" text={me.header} />}
-          {me.global_link && <GlobalLink link={me.global_link} className="mx-3 mt-3 max-w-full self-start py-1 text-xs" />}
+          {me.global_link && <GlobalLink link={me.global_link} className="mx-3 mt-3 max-w-full self-start" />}
           <nav className="mt-10 space-y-1">
             {tabs.map(({ id, label, icon: Icon }) => (
               <button
@@ -237,31 +267,44 @@ export function MiniApp() {
                 <span className={cn("size-1.5 rounded-full", working ? "bg-go" : "bg-idle")} />
                 {user.account_state === "paused" ? "На паузе" : working ? "Работаю" : "Не работаю"}
               </span>
-              <span className="block text-xs text-muted-foreground">
-                {ROLE_TITLES[user.role]}{me.network ? ` · ${me.network}` : ""}
-              </span>
+              {me.network && <span className="block truncate text-xs text-muted-foreground">{me.network}</span>}
             </span>
           </button>
-          {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} className="mt-2 ml-3 self-start" />}
+          <div className="@container mt-2 flex flex-wrap gap-1.5 px-3">
+            <RoleChip role={user.role} />
+            {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} labelAt={STATUS_LABEL_AT[user.role]} />}
+          </div>
         </aside>
 
         <div className="flex min-h-dvh min-w-0 flex-col">
-          {/* phone / iPad portrait: compact top bar under Telegram's controls */}
-          <header className="pt-safe flex items-center justify-between gap-3 px-5 pb-3 lg:hidden">
-            <div className="min-w-0">
-              {me.header_image_url
-              ? <img src={me.header_image_url} alt={me.header ?? ""} className="block h-9 w-full rounded-lg object-cover" />
-              : <Wordmark className="block text-xl leading-tight" text={me.header} />}
-              <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-                <span className={cn("size-1.5 shrink-0 rounded-full", ROLE_DOT[user.role])} />
-                <span className="truncate">{ROLE_TITLES[user.role]}{me.network ? ` · ${me.network}` : ""}</span>
+          {/* phone / iPad portrait: compact top bar under Telegram's controls. 10.12: two even rows — the wordmark
+              (or the owner's picture) with the network, and under it one line for the role chip, the status chip,
+              the theme and «Работаю». Before, the left block was two lines tall and the right buttons centred
+              against it, so the status chip hung lower than «Работаю» (the customer: crooked). The insets are the
+              cards' own (px-4). */}
+          <header className="pt-safe px-4 pb-3 lg:hidden">
+            {(me.header || me.network || me.header_image_url) && (
+              <div className="flex items-baseline justify-between gap-3">
+                {/* 10.12: the owner's picture stands in for the wordmark; it takes the room the network leaves */}
+                {me.header_image_url
+                  ? <img src={me.header_image_url} alt={me.header ?? ""} className="block h-9 min-w-0 flex-1 self-center rounded-lg object-cover" />
+                  : <Wordmark className="block min-w-0 truncate text-xl leading-tight" text={me.header} />}
+                {/* the network used to stand after the role; the chips took the row — it has its place here and
+                    gives way first when the wordmark is long */}
+                {me.network && (
+                  <span className={cn("min-w-0 max-w-[45%] truncate text-[11px] font-medium text-muted-foreground",
+                                     !me.header_image_url && "shrink-[999]")}>{me.network}</span>
+                )}
+              </div>
+            )}
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              {/* the row of chips is a container: the status label shows only when both chips fit whole */}
+              <div className="@container flex min-w-0 flex-1 items-center gap-1.5">
+                <RoleChip role={user.role} />
+                {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} labelAt={STATUS_LABEL_AT[user.role]} />}
                 {me.global_link && <GlobalLink link={me.global_link} />}
-                {/* 09.12: the career chip stands in line with the role — before it hung under «Работаю» (the customer: crooked) */}
-                {me.ladder_enabled && <CareerChip status={user.ladder_status} onClick={() => go("career")} />}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="flex items-center gap-2">
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
                 <ThemeButton />
                 <button
                   onClick={() => go("profile")}

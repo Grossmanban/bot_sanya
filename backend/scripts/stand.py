@@ -38,7 +38,7 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, limits, lp, reports, training  # noqa: E402
+from app import achievements, app_settings, limits, lp, networks, reports, training  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -159,6 +159,9 @@ def seed(conn) -> dict:
     for ach_id, who in ((0, owner), (1, owner), (2, owner), (1, pyotr), (2, pyotr), (0, olga), (1, artem), (0, vera), (2, vera)):
         claim, _ = achievements.create_manual_claim(conn, owner, catalog[ach_id], who["id"], "Демо стенда", svc.new_key())
         achievements.decide_claim(conn, owner, claim["id"], True, None, svc.new_key())
+    # the header shows the person's network beside the wordmark — as it does for real people
+    net = networks.create(conn, owner, "Москва", svc.new_key())
+    conn.execute("UPDATE users SET network_id = ?", (net["id"],))
     conn.commit()
     return {"owner": owner, "trainer": vera, "employee": artem}
 
