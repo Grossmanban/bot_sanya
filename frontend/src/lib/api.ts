@@ -1601,6 +1601,8 @@ export interface CallLine {
 export interface CallPerson extends User {
   network?: string;
   contacts: Contact[];
+  /** the person sent their numbers again — a request is waiting for the manager's decision */
+  contacts_pending: boolean;
   /** the person's record of the day being called about */
   shift: Shift | null;
   call: CallLine | null;

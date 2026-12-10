@@ -302,3 +302,82 @@ def test_deleting_an_account_removes_the_numbers_and_the_calls(conn, setup):
     client.post(f"/api/admin/team/{ivan['id']}/delete", json={"idempotency_key": key()}, headers=oh)
     assert conn.execute("SELECT COUNT(*) FROM user_contacts WHERE user_id = ?", (ivan["id"],)).fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM call_log WHERE user_id = ?", (ivan["id"],)).fetchone()[0] == 0
+
+
+def test_wrong_status_resets_when_numbers_are_given_again(conn, setup):
+    """Хотфикс 10.12 (заказчик): «Неверный номер» не висит в «Обзвоне» — заявка человека (тот же номер или новый)
+    и прямая правка руководителя сбрасывают статус дня сразу; история звонков сохраняется."""
+    owner, ivan, _, client, oh, h = setup
+    confirmed(conn, client, oh, h, body={"contacts": [{"phone": "+79001234567"}]})
+    tomorrow = (today_local() + timedelta(days=1)).isoformat()
+    day_url = f"/api/admin/call-list?day={tomorrow}"
+
+    def item():
+        return {u["id"]: u for u in client.get(day_url, headers=oh).json()["items"]}[ivan["id"]]
+
+    def mark_wrong():
+        c = contacts.listing(conn, ivan["id"])[0]
+        return client.post(f"/api/admin/call-list/{ivan['id']}/result",
+                           json={"day": tomorrow, "result": "wrong", "contact_id": c["id"], "idempotency_key": key()},
+                           headers=oh).json()
+
+    # 1) the person sends the SAME number again — the status resets at once, while the request is pending
+    mark_wrong()
+    assert item()["call"]["result"] == "wrong" and item()["contacts"] == []
+    r = client.post("/api/me/contacts", json={"contacts": [{"phone": "+79001234567"}], "idempotency_key": key()}, headers=h).json()
+    assert r["state"]["status"] == "pending"
+    it = item()
+    assert it["call"] is None and it["contacts_pending"] is True
+    # asking again while the request waits is refused — the person already did their part
+    ask = client.post(f"/api/admin/call-list/{ivan['id']}/ask-number", json={"idempotency_key": key()}, headers=oh)
+    assert ask.status_code == 409 and ask.json()["code"] == "contacts_pending"
+    # the attempt stays in history
+    hist = client.get(f"/api/admin/call-list/{ivan['id']}/history", headers=oh).json()["items"]
+    assert [x["result"] for x in hist] == ["wrong"]
+    # the manager confirms — the number acts, the status stays clear
+    req = [x for x in client.get("/api/admin/profile-requests", headers=oh).json()["items"] if x["kind"] == "contacts"][-1]
+    client.post(f"/api/admin/profile-requests/{req['id']}/decide", json={"approve": True, "idempotency_key": key()}, headers=oh)
+    it = item()
+    assert [c["phone"] for c in it["contacts"]] == ["+79001234567"] and it["call"] is None and it["contacts_pending"] is False
+
+    # 2) wrong again — the manager writes a DIFFERENT number by hand: reset at once
+    mark_wrong()
+    assert item()["call"]["result"] == "wrong"
+    client.put(f"/api/admin/users/{ivan['id']}/contacts",
+               json={"contacts": [{"phone": "+79009990000"}], "idempotency_key": key()}, headers=oh)
+    it = item()
+    assert it["call"] is None and [c["phone"] for c in it["contacts"]] == ["+79009990000"]
+
+    # 3) wrong again — the manager writes the SAME number back: reset too
+    mark_wrong()
+    assert item()["call"]["result"] == "wrong"
+    client.put(f"/api/admin/users/{ivan['id']}/contacts",
+               json={"contacts": [{"phone": "+79009990000"}], "idempotency_key": key()}, headers=oh)
+    assert item()["call"] is None
+    # a new call after the reset works as usual
+    c = contacts.listing(conn, ivan["id"])[0]
+    client.post(f"/api/admin/call-list/{ivan['id']}/call",
+                json={"day": tomorrow, "contact_id": c["id"], "idempotency_key": key()}, headers=oh)
+    client.post(f"/api/admin/call-list/{ivan['id']}/result",
+                json={"day": tomorrow, "result": "yes", "idempotency_key": key()}, headers=oh)
+    assert item()["call"]["result"] == "yes"
+
+
+def test_wrong_while_pending_is_cleared_by_the_confirmation(conn, setup):
+    """The request went in first, the wrong number was marked after it — the confirmation clears the status too
+    (contacts._apply): a request submitted before the hotfix does not keep the wrong status hanging."""
+    owner, ivan, _, client, oh, h = setup
+    confirmed(conn, client, oh, h)
+    tomorrow = (today_local() + timedelta(days=1)).isoformat()
+    client.post("/api/me/contacts", json={"contacts": [{"phone": "+79009990000"}], "idempotency_key": key()}, headers=h)
+    c = contacts.listing(conn, ivan["id"])[0]
+    client.post(f"/api/admin/call-list/{ivan['id']}/result",
+                json={"day": tomorrow, "result": "wrong", "contact_id": c["id"], "idempotency_key": key()}, headers=oh)
+    item = {u["id"]: u for u in client.get(f"/api/admin/call-list?day={tomorrow}", headers=oh).json()["items"]}[ivan["id"]]
+    assert item["call"]["result"] == "wrong" and item["contacts_pending"] is True
+    req = [x for x in client.get("/api/admin/profile-requests", headers=oh).json()["items"] if x["kind"] == "contacts"][-1]
+    client.post(f"/api/admin/profile-requests/{req['id']}/decide", json={"approve": True, "idempotency_key": key()}, headers=oh)
+    item = {u["id"]: u for u in client.get(f"/api/admin/call-list?day={tomorrow}", headers=oh).json()["items"]}[ivan["id"]]
+    assert item["call"] is None and [c["phone"] for c in item["contacts"]] == ["+79009990000"]
+    hist = client.get(f"/api/admin/call-list/{ivan['id']}/history", headers=oh).json()["items"]
+    assert [x["result"] for x in hist] == ["wrong"]

@@ -41,9 +41,18 @@ def audience(conn, actor: dict) -> list[dict]:
 
 
 def latest(conn, user_id: int, day: str) -> dict | None:
-    row = conn.execute("SELECT * FROM call_log WHERE user_id = ? AND call_date = ? ORDER BY id DESC LIMIT 1",
-                       (user_id, day)).fetchone()
+    row = conn.execute("SELECT * FROM call_log WHERE user_id = ? AND call_date = ? AND cleared_at IS NULL "
+                       "ORDER BY id DESC LIMIT 1", (user_id, day)).fetchone()
     return dict(row) if row else None
+
+
+def clear_wrong(conn, user_id: int) -> int:
+    """«Неверный номер» перестаёт быть текущим статусом дня: человек указал номера заново (заявка) или руководитель
+    вписал их сам. Строки звонков остаются в истории с пометкой cleared_at. Вызывается внутри транзакции изменения
+    контактов (profiles._request для вида contacts и contacts._apply)."""
+    cur = conn.execute("UPDATE call_log SET cleared_at = ? WHERE user_id = ? AND result = 'wrong' AND cleared_at IS NULL",
+                       (svc.now_iso(), user_id))
+    return cur.rowcount
 
 
 def day_view(conn, actor: dict, day: date) -> dict:
@@ -53,6 +62,7 @@ def day_view(conn, actor: dict, day: date) -> dict:
     shifts: dict[int, dict] = {}
     calls: dict[int, dict] = {}
     attempts: dict[int, int] = {}
+    pending: set[int] = set()
     if ids:
         marks = ",".join("?" * len(ids))
         for r in conn.execute(f"""SELECT * FROM shifts WHERE shift_date = ? AND status NOT IN ('withdrawn','removed')
@@ -60,9 +70,13 @@ def day_view(conn, actor: dict, day: date) -> dict:
             shifts[r["user_id"]] = dict(r)
         for r in conn.execute(f"SELECT * FROM call_log WHERE call_date = ? AND user_id IN ({marks}) ORDER BY id",
                               (day.isoformat(), *ids)):
-            calls[r["user_id"]] = dict(r)
             attempts[r["user_id"]] = attempts.get(r["user_id"], 0) + 1
-    return {"users": people, "shifts": shifts, "calls": calls, "attempts": attempts,
+            if r["cleared_at"] is None:  # сброшенный «неверный номер» остаётся в истории, но не статус дня
+                calls[r["user_id"]] = dict(r)
+        for r in conn.execute(f"SELECT user_id FROM profile_requests WHERE kind = 'contacts' AND status = 'pending' "
+                              f"AND user_id IN ({marks})", ids):
+            pending.add(r["user_id"])
+    return {"users": people, "shifts": shifts, "calls": calls, "attempts": attempts, "contacts_pending": pending,
             "contacts": contacts_mod.map_of(conn, ids), "results": TITLES}
 
 
@@ -155,6 +169,9 @@ def ask_number(conn, actor: dict, user_id: int, key: str) -> dict | None:
         target = _target(conn, actor, user_id)
         if contacts_mod.listing(conn, user_id):
             raise ServiceError("У человека уже есть номер для связи", 409, "has_contacts")
+        if conn.execute("SELECT 1 FROM profile_requests WHERE user_id = ? AND kind = 'contacts' AND status = 'pending'",
+                        (user_id,)).fetchone():
+            raise ServiceError("Человек уже указал номер — заявка ждёт решения", 409, "contacts_pending")
         since = (svc.clock() - timedelta(minutes=ASK_GAP_MIN)).isoformat(timespec="seconds")
         recent = conn.execute("""SELECT 1 FROM event_logs WHERE user_id = ? AND event_type = 'CONTACTS_ASKED'
                                  AND created_at >= ?""", (user_id, since)).fetchone()

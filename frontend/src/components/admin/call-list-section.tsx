@@ -152,8 +152,7 @@ export function CallListSection({ me, caps, onChanged }: { me: User; caps: Capab
 
   function choose(p: CallPerson, result: CallResult) {
     if (result !== "wrong") return void mark(p, result, null);
-    // which number turned out wrong: the only one — at once, several — the caller points at it
-    if (p.contacts.length === 1) return void mark(p, "wrong", p.contacts[0].id);
+    // «Неверный номер» снимает номер — сначала подтверждение (и выбор, какой именно, когда их несколько)
     setWrongOf((cur) => (cur === p.id ? null : p.id));
   }
 
@@ -206,6 +205,7 @@ export function CallListSection({ me, caps, onChanged }: { me: User; caps: Capab
     <PersonCard key={p.id} p={p} past={past} open={asked === p.id} wrong={wrongOf === p.id} historyOpen={historyOf === p.id}
                 history={history} onOpen={() => { tapHaptic(); setAsked((cur) => (cur === p.id ? null : p.id)); }}
                 onCall={(c) => call(p, c)} onMark={(r) => choose(p, r)} onWrong={(cid) => void mark(p, "wrong", cid)}
+                onWrongCancel={() => setWrongOf(null)}
                 onSchedule={() => setScheduling(p)}
                 onPick={() => setSelected(p)} onHistory={() => void showHistory(p)}
                 asked={wasAsked(p.id)} onAsk={() => { tapHaptic(); void ask(p).then((ok) => ok && haptic("success")); }} />
@@ -299,8 +299,8 @@ export function CallListSection({ me, caps, onChanged }: { me: User; caps: Capab
                 <h3 className="font-semibold text-wait">Нет номера — {noNumber.length}</h3>
                 {!past && noNumber.length > 1 && (
                   <Button variant="secondary" className="press h-10 rounded-2xl px-3.5 text-sm font-semibold"
-                          disabled={asking || noNumber.every((p) => wasAsked(p.id))}
-                          onClick={() => void askAll(noNumber.filter((p) => !wasAsked(p.id)))}>
+                          disabled={asking || noNumber.every((p) => wasAsked(p.id) || p.contacts_pending)}
+                          onClick={() => void askAll(noNumber.filter((p) => !wasAsked(p.id) && !p.contacts_pending))}>
                     {asking ? <LoaderCircle className="animate-spin" /> : <Megaphone />} Попросить у всех
                   </Button>
                 )}
@@ -336,11 +336,11 @@ function Chip({ active, onClick, dot, children }: { active: boolean; onClick: ()
   );
 }
 
-function PersonCard({ p, past, open, wrong, historyOpen, history, asked, onOpen, onCall, onMark, onWrong, onSchedule, onPick, onHistory,
-  onAsk }: {
+function PersonCard({ p, past, open, wrong, historyOpen, history, asked, onOpen, onCall, onMark, onWrong, onWrongCancel, onSchedule, onPick,
+  onHistory, onAsk }: {
   p: CallPerson; past: boolean; open: boolean; wrong: boolean; historyOpen: boolean; history: CallLine[]; asked: boolean;
   onOpen: () => void; onCall: (c: Contact) => void; onMark: (r: CallResult) => void; onWrong: (contactId: number) => void;
-  onSchedule: () => void; onPick: () => void; onHistory: () => void; onAsk: () => void;
+  onWrongCancel: () => void; onSchedule: () => void; onPick: () => void; onHistory: () => void; onAsk: () => void;
 }) {
   const meta = p.call?.result ? RESULTS[p.call.result] : null;
   const going = !!p.shift && GOING.includes(p.shift.status);
@@ -352,6 +352,7 @@ function PersonCard({ p, past, open, wrong, historyOpen, history, asked, onOpen,
   const showMarks = !past && p.contacts.length > 0 && (open || !!p.call);
   // without a number there are no call buttons under the name — the status stands there, and the name stays whole
   const statusBelow = !!meta && p.contacts.length === 0;
+  const pendingBelow = !meta && p.contacts.length === 0 && p.contacts_pending;
   return (
     <article className="rounded-3xl bg-card p-4 shadow-lift md:p-5">
       <button type="button" onClick={onPick} className="press flex w-full items-center gap-3 text-left">
@@ -361,6 +362,9 @@ function PersonCard({ p, past, open, wrong, historyOpen, history, asked, onOpen,
           {caption && <span className="block truncate text-xs text-muted-foreground">{caption}</span>}
           {statusBelow && (
             <span className={cn("mt-1.5 inline-block rounded-full px-2.5 py-1 text-xs font-semibold", meta.chip)}>{meta.label}</span>
+          )}
+          {pendingBelow && (
+            <span className="mt-1.5 inline-block rounded-full bg-wait-soft px-2.5 py-1 text-xs font-semibold text-wait">Номер на проверке</span>
           )}
         </span>
         {meta ? (
@@ -387,14 +391,23 @@ function PersonCard({ p, past, open, wrong, historyOpen, history, asked, onOpen,
 
       {wrong && (
         <div className="row-in mt-3 rounded-2xl bg-cancel-soft p-3">
-          <p className="text-sm font-semibold">Какой номер оказался неверным?</p>
+          <p className="text-sm font-semibold">Номер точно неверный?</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {p.contacts.length > 1 ? "Выберите, какой номер снять. " : "Номер будет снят. "}
+            Человек получит просьбу указать новый — пока он не укажет, дозвониться до него нельзя.
+          </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {p.contacts.map((c) => (
               <button key={c.id} type="button" onClick={() => onWrong(c.id)}
+                      aria-label={`Снять номер ${c.pretty} — он неверный`}
                       className="press inline-flex h-10 items-center gap-2 rounded-full bg-card px-3.5 text-sm font-semibold tabular">
                 <PhoneOff className="size-4 text-cancel" /> {c.pretty}
               </button>
             ))}
+            <button type="button" onClick={onWrongCancel}
+                    className="press inline-flex h-10 items-center rounded-full px-3.5 text-sm font-semibold text-muted-foreground hover:text-foreground">
+              Отмена
+            </button>
           </div>
         </div>
       )}
@@ -429,7 +442,7 @@ function PersonCard({ p, past, open, wrong, historyOpen, history, asked, onOpen,
               <CalendarPlus /> Изменить время и точку
             </Button>
           )}
-          {!past && p.contacts.length === 0 && (
+          {!past && p.contacts.length === 0 && !p.contacts_pending && (
             <Button variant="secondary" className="press h-11 rounded-2xl px-4 text-[15px] font-semibold" disabled={asked}
                     onClick={onAsk}>
               {asked ? <Check /> : <Megaphone />} {asked ? "Попросили номер" : "Попросить номер"}

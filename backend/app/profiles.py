@@ -186,6 +186,9 @@ def _request(conn, user: dict, kind: str, data: dict, old: dict | None, key: str
                             json.dumps(old, ensure_ascii=False) if old else None, now_iso()))
         log_event(conn, user_id=user["id"], actor_id=user["telegram_id"], key=key,
                   event_type=KIND_EVENTS[kind][0], new={"request": cur.lastrowid})
+        if kind == "contacts":  # «неверный номер» в «Обзвоне» сбрасывается сразу, как только номера указаны заново
+            from . import calllist
+            calllist.clear_wrong(conn, user["id"])
     return dict(conn.execute("SELECT * FROM profile_requests WHERE id = ?", (cur.lastrowid,)).fetchone()), True
 
 

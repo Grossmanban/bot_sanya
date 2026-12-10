@@ -2122,3 +2122,8 @@ CREATE INDEX IF NOT EXISTS ix_event_entries_status ON event_entries (status);
 CREATE INDEX IF NOT EXISTS ix_fin_status ON financial_transactions (status);
 CREATE INDEX IF NOT EXISTS ix_violations_kind_week ON attendance_violations (kind, week_start_date);
 CREATE INDEX IF NOT EXISTS ix_call_log_caller ON call_log (caller_id)""")
+
+
+# 71 (10.12): «Неверный номер» в «Обзвоне» — текущий статус дня сбрасывается, когда человек указал номера заново
+# (заявка) или руководитель вписал их сам: строка звонка остаётся в истории, но помечается cleared_at
+MIGRATIONS.append("ALTER TABLE call_log ADD COLUMN cleared_at TEXT")

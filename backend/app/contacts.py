@@ -151,6 +151,9 @@ def _apply(conn: sqlite3.Connection, user_id: int, data: dict, actor_tg: int, me
                      (user_id, c["phone"], c["label"], i, stamp, actor_tg))
     log_event(conn, user_id=user_id, actor_id=actor_tg, event_type="CONTACTS_CHANGED", key=key,
               old={"contacts": old}, new={"contacts": [c["phone"] for c in data["contacts"]]}, description=method)
+    from . import calllist
+
+    calllist.clear_wrong(conn, user_id)  # номера обновились — «неверный номер» в «Обзвоне» больше не висит
 
 
 def submit(conn: sqlite3.Connection, user: dict, raw: dict, key: str) -> tuple[dict, bool]:

@@ -3099,6 +3099,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         names = actor_names({c["caller_id"] for c in view["calls"].values()})
         items = [{**public_user(u), "network": nets.get(u["network_id"]),
                   "contacts": view["contacts"].get(u["id"], []),
+                  "contacts_pending": u["id"] in view["contacts_pending"],
                   "shift": shift_out(view["shifts"][u["id"]]) if u["id"] in view["shifts"] else None,
                   "attempts": view["attempts"].get(u["id"], 0),
                   "call": {**view["calls"][u["id"]], "caller": names.get(view["calls"][u["id"]]["caller_id"])}
