@@ -855,9 +855,12 @@ def test_payout_calculation_and_commit(conn, make_user):
     payouts.save_profile(conn, owner, a["id"], "+79001112233", "Сбербанк", "Анна Аня", svc.new_key())
 
     s1 = shift(conn, a)                                         # 25 планом
-    s2 = shift(conn, a, THU + timedelta(days=1), {**P, "volume": 10})
+    s2 = shift(conn, a, THU + timedelta(days=1), {**P, "volume": 20})
     approved(conn, a, s1, 30)                                   # approved, 30 × 120
     approved(conn, a, s2, 12, now=at(THU + timedelta(days=1), "19:30"))  # approved, lazy: 12 × 100
+    # 09.12: копилка копится только когда команде выдали весь запрос дня
+    conn.execute("INSERT INTO day_actuals (day, actual, plan, met, set_by, set_at) VALUES (?, 20, 20, 1, 999, 't')",
+                 ((THU + timedelta(days=1)).isoformat(),))
     sb = shift(conn, b)
     report(conn, b, sb, 10)                                     # below plan, not approved → not paid
     finance.create(conn, owner, a["id"], "fine", None, "Опоздание", svc.new_key(), event_date=THU, units=4)  # 4 × 120

@@ -956,6 +956,17 @@ export interface MoneySummary {
   deductions: number;
 }
 
+/** 09.12: день истории налога на лень — цифры запроса/выдачи команды и личного плана/факта */
+export interface LazyDay {
+  shift_date: string;
+  plan: number;
+  fact: number;
+  team_plan: number;
+  issued: number | null;
+  threshold: number;
+  accrued: boolean;
+}
+
 export interface Balance {
   fines: number;
   bonuses: number;
@@ -2176,6 +2187,8 @@ export const api = {
       post<{ since: string }>("/api/admin/lazy-pool/reset", { idempotency_key: key }),
     resetLazyPoolUser: (userId: number, key: string) =>
       post<{ since: string; user_id: number }>("/api/admin/lazy-pool/reset-user", { user_id: userId, idempotency_key: key }),
+    lazyHistory: (userId: number) =>
+      request<{ user_id: number; threshold: number; pool: number; days: LazyDay[] }>(`/api/admin/lazy-history?user_id=${userId}`),
     parsePayoutPhoto: (photo: Blob, networkId: number | null) =>
       upload<ParsedReport>(`/api/admin/payouts/parse-photo${networkId != null ? `?network_id=${networkId}` : ""}`, photo,
         TIMEOUT_MS.photo),

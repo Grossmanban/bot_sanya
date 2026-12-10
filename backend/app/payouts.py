@@ -25,7 +25,7 @@ from . import permissions as perms
 from . import services as svc
 from .db import transaction
 from .services import ACTIVE, ServiceError, _check_key, _fresh_actor, _seen, log_event
-from .timeutil import now_iso, now_local
+from .timeutil import now_iso, now_local, today_local
 
 BANKS = ["Сбербанк", "Т-Банк", "ВТБ", "Альфа-Банк", "Газпромбанк", "Райффайзенбанк", "Совкомбанк", "Озон Банк",
          "Яндекс Банк", "Почта Банк", "МТС Банк", "Промсвязьбанк", "Россельхозбанк", "Другой банк"]
@@ -237,18 +237,48 @@ def _lazy_since(conn, user_id: int) -> str | None:
 def lazy_pool(conn: sqlite3.Connection, user_id: int, threshold: int, upto: date) -> int:
     """L: pieces of approved days below the threshold up to `upto`, minus what payouts took at the lazy rate.
     Kept across weeks and months; a person with «не применять налог на лень» (threshold 0) has none.
-    18.11: days before the owner's pool reset never count (a changed threshold must not rewrite the past)."""
+    18.11: days before the owner's pool reset never count (a changed threshold must not rewrite the past).
+    09.12 (правило владельца): день копится ТОЛЬКО когда сделано меньше порога И меньше своего запроса,
+    И команде в тот день выдали не меньше запрошенного (`day_actuals.actual` >= план дня); без внесённой
+    выдачи день не копится — нет доказательства, что объёма хватило."""
     if threshold <= 0:
         return 0
     since = max(_lazy_since(conn, user_id) or "", _pool_since(conn), _pool_since_user(conn, user_id))
     accrued = conn.execute(
-        f"""SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE user_id = ? AND status IN {ACTIVE}
-            AND report_state = 'approved' AND training = 0 AND fact_volume IS NOT NULL AND fact_volume < ?
-            AND shift_date > ? AND shift_date <= ?""", (user_id, threshold, since, upto.isoformat())).fetchone()[0]
+        f"""SELECT COALESCE(SUM(s.fact_volume), 0) FROM shifts s WHERE s.user_id = ? AND s.status IN {ACTIVE}
+            AND s.report_state = 'approved' AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.fact_volume < ?
+            AND s.volume IS NOT NULL AND s.fact_volume < s.volume
+            AND s.shift_date > ? AND s.shift_date <= ?
+            AND EXISTS (SELECT 1 FROM day_actuals da WHERE da.day = s.shift_date AND da.actual >=
+                (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
+                 AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL))
+            """, (user_id, threshold, since, upto.isoformat())).fetchone()[0]
     # an edited or annulled payout gives its lazy pieces back (ТЗ 28.10 §25): only live rows count
     taken = conn.execute("SELECT COALESCE(SUM(lazy_units), 0) FROM payout_items WHERE user_id = ? AND voided = 0",
                          (user_id,)).fetchone()[0]
     return max(0, accrued - taken)
+
+
+def lazy_history(conn: sqlite3.Connection, user_id: int, threshold: int, limit: int = 120) -> list[dict]:
+    """09.12: история налога на лень с причинами — по каждому дню ниже личного запроса: запрос команды,
+    выдано, личный план/факт, порог и копится ли день (выдачи нет или не хватило — не копится)."""
+    rows = conn.execute(
+        f"""SELECT s.shift_date, s.volume AS plan, s.fact_volume AS fact,
+                   (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
+                    AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL) AS team_plan,
+                   (SELECT da.actual FROM day_actuals da WHERE da.day = s.shift_date) AS issued
+            FROM shifts s WHERE s.user_id = ? AND s.status IN {ACTIVE} AND s.report_state = 'approved'
+              AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.volume IS NOT NULL
+              AND s.fact_volume < s.volume AND s.fact_volume < ? AND s.shift_date <= ?
+            ORDER BY s.shift_date DESC LIMIT ?""",
+        (user_id, threshold, today_local().isoformat(), limit)).fetchall()
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["threshold"] = threshold
+        r["accrued"] = r["issued"] is not None and r["issued"] >= r["team_plan"]
+        out.append(r)
+    return out
 
 
 def split_lazy(pieces: int, pool: int, own: dict) -> dict:
@@ -300,12 +330,17 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         for u in people:
             own = book.user_rates(u["id"])
             amount = int(amounts.get(u["id"]) or 0)
-            net = amount
-            if amount:
-                # 09.12: штуки в зачёт тренеру — от суммы после вычета долгов этой выплаты, округление вниз
-                s = settle(amount, _open_money(conn, u["id"], date_to))
-                net = max(0, amount - s["deductions"] - s["fines"])
-            units_of[u["id"]] = float(net // own["rate_base"]) if net and own["rate_base"] else 0.0
+            units = int(amount // own["rate_base"]) if amount and own["rate_base"] else 0
+            paid_units = units
+            if units:
+                # 09.12: сначала налог на лень, потом штрафы/вычеты; в зачёт тренеру — штуки после долгов
+                pool = lazy_pool(conn, u["id"], own["lazy_threshold"], date_to)
+                lazy_units = min(units, pool) if own["lazy_threshold"] > 0 else 0
+                pay = lazy_units * own["rate_lazy"] + (units - lazy_units) * own["rate_base"]
+                s = settle(pay, _open_money(conn, u["id"], date_to))
+                debt_pieces = -(-(s["deductions"] + s["fines"]) // own["rate_base"])
+                paid_units = max(0, units - debt_pieces)
+            units_of[u["id"]] = float(paid_units)
     nets = networks.names(conn)
     led = {n["trainer_id"]: nid for nid, n in book.nets.items() if n["trainer_id"] and not n["owner_led"]}
     rows = []
@@ -319,13 +354,17 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         amount = int(amounts.get(u["id"]) or 0) if manual else 0
         units = units_of.get(u["id"], 0.0)
         if manual:
-            # 19.11 hotfix: a hand-entered amount is the pay, full stop — no fact-derived nibbling. The lazy
-            # pool neither taxes the amount nor is written off (nothing counted «по фактическим» ever changes
-            # a manual payout; the reference under the field stays for the owner's eye)
-            lazy = {"lazy_units": 0.0, "full_units": units, "lazy_before": pool, "lazy_after": pool,
-                    "rate_base": own["rate_base"], "rate_lazy": own["rate_lazy"], "pieces_pay": amount}
-            pieces_pay = amount
-            # what the shifts alone would have paid — the reference under the amount field
+            # 09.12 (решение владельца, заменяет 19.11): ручная выплата считается от целых штук
+            # (сумма ÷ ставка, вниз); налог на лень применяется первым — min(штуки, копилка) по ставке лени,
+            # остальные по ставке человека; копилка списывается фиксацией (lazy_units в payout_items).
+            # Штрафы/вычеты гасятся уже с уменьшенной выплаты. Справка «по отчётам» остаётся под полем.
+            gross_units = int(amount // own["rate_base"]) if amount and own["rate_base"] else 0
+            lazy_units = min(gross_units, pool) if own["lazy_threshold"] > 0 else 0
+            full_units = gross_units - lazy_units
+            pieces_pay = lazy_units * own["rate_lazy"] + full_units * own["rate_base"]
+            lazy = {"lazy_units": lazy_units, "full_units": full_units, "lazy_before": pool,
+                    "lazy_after": pool - lazy_units, "rate_base": own["rate_base"], "rate_lazy": own["rate_lazy"],
+                    "pieces_pay": pieces_pay}
             lazy["auto_pay"] = split_lazy(personal, pool, own)["pieces_pay"]
         else:
             lazy = split_lazy(personal, pool, own)
@@ -378,7 +417,7 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             "personal_volume": personal,
             "team_volume": team,
             "entered_amount": amount if manual else None,
-            "entered_units": units if manual else None,
+            "entered_units": gross_units if manual else None,
             "pieces_pay": pieces_pay,
             "commission": commission,
             "commission_days": share,          # legacy: the per-day ladder (shift-based payouts)
@@ -638,11 +677,14 @@ def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, d
         grand = _write_regular(conn, actor, batch_id, rows, picked, date_from, date_to)
         closed = _close_internships(conn, actor, rows, batch_id)
         committed = [dict(i) for i in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
-        # 09.12: факт выплаченного периода приводится к реально оплаченным штукам (только вниз)
+        # 09.12: факт выплаченного периода приводится к реально оплаченным штукам (только вниз):
+        # штуки из суммы минус долги, пересчитанные в штуки по ставке человека
         for it in committed:
-            if it["entered_amount"] and it["entered_units"] is not None:
-                apply_paid_facts(conn, it["user_id"], date_from, date_to, int(it["entered_units"]),
-                                 batch_id, actor["telegram_id"])
+            if it["entered_amount"] and it["entered_units"]:
+                rate = it["rate_base"] or 0
+                debts = (it["fines"] or 0) + (it["deductions"] or 0)
+                paid = max(0, int(it["entered_units"]) - (-(-debts // rate) if rate else 0))
+                apply_paid_facts(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
         conn.execute("UPDATE payout_batches SET total = ?, summary = ? WHERE id = ?",
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, network_id)), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_COMMITTED", key=key,

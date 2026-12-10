@@ -3414,6 +3414,17 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         since = payouts.reset_lazy_pool_user(conn, owner, body.user_id, body.idempotency_key)
         return {"since": since, "user_id": body.user_id}
 
+    @api.get("/admin/lazy-history")
+    async def admin_lazy_history(user_id: int, owner: dict = Depends(staff("money"))):
+        """09.12: история налога на лень человека с причинами — цифры запроса/выдачи команды и личного плана/факта."""
+        from .rates import Book
+
+        book = Book.load(conn)
+        threshold = book.user_rates(user_id)["lazy_threshold"]
+        return {"user_id": user_id, "threshold": threshold,
+                "pool": payouts.lazy_pool(conn, user_id, threshold, today_local()),
+                "days": payouts.lazy_history(conn, user_id, threshold)}
+
     @api.post("/admin/payouts")
     async def admin_payout_commit(body: PayoutCommit, owner: dict = Depends(staff("money"))):
         batch = payouts.commit(conn, owner, body.title, svc.parse_date(body.date_from), svc.parse_date(body.date_to),

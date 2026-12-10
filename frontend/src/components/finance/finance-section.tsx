@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, ChevronRight, LoaderCircle, MessageCircle, Plus, X } from "lucide-react";
 import {
   AlertDialog,
@@ -15,9 +15,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type MoneyPerson, type Tx, type TxType, type User } from "@/lib/api";
+import { api, type LazyDay, type MoneyPerson, type Tx, type TxType, type User } from "@/lib/api";
 import { useCan } from "@/lib/caps";
-import { rub } from "@/lib/format";
+import { ddmm, rub } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { useWide } from "@/lib/use-media";
@@ -302,6 +302,9 @@ export function PersonMoney({ person, onClose, onChanged }: {
   const { data, reload } = useLoad(() => (person ? api.admin.finances({ userId: person.id }) : Promise.resolve(null)), [person?.id]);
   const { busy, run } = useAction();
   const [resetPool, setResetPool] = useState(false);
+  const [hist, setHist] = useState<LazyDay[] | null>(null);
+  const [histOpen, setHistOpen] = useState(false);
+  useEffect(() => { setHist(null); setHistOpen(false); }, [person?.id]);
   const refresh = async () => {
     await reload();
     onChanged();
@@ -366,6 +369,41 @@ export function PersonMoney({ person, onClose, onChanged }: {
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
+            {canPay && (
+              <div className="rounded-2xl bg-muted/50 p-4">
+                <button className="flex w-full items-center justify-between text-sm font-semibold"
+                        onClick={async () => {
+                          const next = !histOpen;
+                          setHistOpen(next);
+                          if (next && !hist) {
+                            try {
+                              setHist((await api.admin.lazyHistory(person.id)).days);
+                            } catch {
+                              /* toast shown */
+                            }
+                          }
+                        }}>
+                  История налога на лень
+                  <ChevronRight className={cn("size-4 transition-transform", histOpen && "rotate-90")} />
+                </button>
+                {histOpen && (
+                  hist === null ? <p className="mt-2 text-xs text-muted-foreground">Загрузка…</p> :
+                  hist.length === 0 ? <p className="mt-2 text-xs text-muted-foreground">Дней ниже личного запроса нет.</p> : (
+                    <ul className="mt-2 space-y-2">
+                      {hist.map((d) => (
+                        <li key={d.shift_date} className="text-xs">
+                          <span className="font-semibold">{ddmm(d.shift_date)}</span> · запрос {d.plan}, факт {d.fact} (порог {d.threshold})
+                          <span className="block text-muted-foreground">
+                            Команда: запрос {d.team_plan}, выдано {d.issued ?? "не внесено"} —{" "}
+                            {d.accrued ? `налог +${d.fact} шт.` : d.issued == null ? "налога нет: выдача не внесена" : "налога нет: объёма не хватило"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )
+                )}
+              </div>
+            )}
             {canPay && !!data?.balance?.fines && (
               <Button variant="secondary" className="press h-11 w-full rounded-xl font-semibold" disabled={!!busy}
                       onClick={async () => {

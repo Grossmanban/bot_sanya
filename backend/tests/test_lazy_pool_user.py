@@ -9,7 +9,7 @@ from app.api import create_app
 
 from .test_api import headers, key
 from .test_features import FakeNotifier
-from .test_rates import WEEK, did
+from .test_rates import WEEK, did_issued as did
 from .test_violations import person
 
 

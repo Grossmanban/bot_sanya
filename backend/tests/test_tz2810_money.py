@@ -12,7 +12,7 @@ from .conftest import requisites
 from .test_alice import JPG, ForumBot, full_run
 from .test_features import run
 from .test_lazy import commit
-from .test_rates import WEEK, did
+from .test_rates import WEEK, did, did_issued
 
 
 def alice_world(conn, make_user, n=3):
@@ -121,8 +121,8 @@ def test_regular_payout_edit_annul_overlap_and_money_already_sent(conn, make_use
     owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
     u, v = make_user(first="Аня"), make_user(first="Боря")
     for d in WEEK[:3]:
-        did(conn, u, d, 10)  # lazy days (below 20) — they fill the pool
-        did(conn, v, d, 30)
+        did_issued(conn, u, d, 10)  # lazy days (below 20) — they fill the pool
+        did_issued(conn, v, d, 30)
     fine = finance.create(conn, owner, u["id"], "fine", None, "Опоздание", svc.new_key(), event_date=WEEK[0], units=1).tx
     pool = payouts.lazy_pool(conn, u["id"], 20, WEEK[-1])
     k = svc.new_key()

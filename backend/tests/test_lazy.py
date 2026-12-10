@@ -7,7 +7,7 @@ from app import services as svc
 
 from .conftest import requisites
 from .test_api import client, headers  # noqa: F401 — the fixture
-from .test_rates import WEEK, did
+from .test_rates import WEEK, did_issued as did
 from .test_violations import person
 
 

@@ -487,7 +487,13 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto }: {
  * amount + commission + bonuses, then deductions, then fines (oldest first); what doesn't fit stays the
  * debt and the payout never goes below zero. A debt bigger than the sum pays out 0 and keeps the rest. */
 function settleDebts(row: PayoutRow, amount: number) {
-  let available = amount + (row.commission ?? 0) + (row.bonuses ?? 0);
+  // 09.12: сначала налог на лень — целые штуки (сумма ÷ ставка, вниз), min(штуки, копилка) по ставке лени,
+  // остальные по ставке человека; штрафы/вычеты гасятся уже с уменьшенной выплаты (как на сервере)
+  const rate = row.rate_base ?? 0;
+  const units = rate > 0 ? Math.floor(amount / rate) : 0;
+  const lazyUnits = Math.min(units, row.lazy_before ?? 0);
+  const pay = lazyUnits * (row.rate_lazy ?? 0) + (units - lazyUnits) * rate;
+  let available = pay + (row.commission ?? 0) + (row.bonuses ?? 0);
   let fines = 0, deductions = 0, carried = 0, fineUnits = 0;
   for (const kind of ["deduction", "fine"] as const) {
     for (const t of (row.open_debts ?? []).filter((d) => d.type === kind)) {
@@ -505,7 +511,7 @@ function settleDebts(row: PayoutRow, amount: number) {
       }
     }
   }
-  return { total: Math.max(0, available), fines, deductions, carried, fineUnits };
+  return { total: Math.max(0, available), fines, deductions, carried, fineUnits, units, lazyUnits, pay };
 }
 
 /** 09.12: группировка шага «Команда и суммы» — сеть (тренер → инструктора со своими людьми → остальные),
@@ -572,8 +578,8 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
   const rate = row.rate_base ?? 0;
   const pool = row.lazy_before ?? 0;
   const live = settleDebts(row, Number(amount) || 0);
-  // 09.12: штуки в зачёт — сумма после вычета долгов этой выплаты, округление вниз (как на сервере)
-  const units = amount && rate > 0 ? Math.max(0, Math.floor((Number(amount) - live.fines - live.deductions) / rate)) : 0;
+  // 09.12: штуки в зачёт — штуки из суммы минус долги в штуках (как на сервере)
+  const units = rate > 0 ? Math.max(0, live.units - Math.ceil((live.fines + live.deductions) / rate)) : 0;
   const detail = row.commission_detail;
   return (
     <li className={cn("px-5 py-4 md:px-6", on ? "bg-primary/5" : "opacity-50")}>
@@ -620,6 +626,12 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
         <Money label="Бонусы" value={row.bonuses} sign="+" tone="text-go" />
         <Money label="Штрафы" value={live.fines} sign="−" tone="text-cancel" />
         <Money label="Вычеты" value={live.deductions} sign="−" tone="text-final" />
+        {live.lazyUnits > 0 && (
+          <p className="col-span-4 text-wait">
+            Налог на лень: {live.lazyUnits} шт. × {row.rate_lazy} ₽ = {rub(live.lazyUnits * (row.rate_lazy ?? 0))},
+            остальные {live.units - live.lazyUnits} шт. × {rate} ₽ → по штукам {rub(live.pay)}. Копилка спишется при фиксации.
+          </p>
+        )}
         {!!units && <p className="col-span-4 text-muted-foreground">{units} шт. по {rate} ₽ — уйдёт в «команду» тренера{live.fines + live.deductions > 0 ? " (после вычета долгов)" : ""}.</p>}
       </div>
       {!!pool && (

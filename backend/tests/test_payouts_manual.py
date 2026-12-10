@@ -15,7 +15,7 @@ from app.timeutil import now_local
 
 from .conftest import requisites
 from .test_api import headers, key
-from .test_rates import WEEK, did, person  # noqa: F401 — person re-exported for the fixtures below
+from .test_rates import WEEK, did, did_issued, person  # noqa: F401 — person re-exported for the fixtures below
 from .test_tz2810_access import Recorder
 
 FUTURE = WEEK[-1] + timedelta(days=30)
@@ -41,27 +41,26 @@ def rows_of(conn, d_from, d_to, amounts, included, **common):
 # ---------------------------------------------------------------- sums → units → commissions
 
 
-def test_the_amount_is_the_pay_and_the_units_feed_the_trainer(conn, make_user):
+def test_units_feed_the_trainer_and_the_lazy_tax_applies(conn, make_user):
     owner, north, vera, ivan, petya = world(conn, make_user)
-    did(conn, ivan, WEEK[0], 10)  # a lazy day (below 20): 10 pieces into the pool
+    did_issued(conn, ivan, WEEK[0], 10)  # a lazy day (below 20): 10 pieces into the pool
     rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200}, {ivan["id"], vera["id"]})
-    # 1200 ₽ at the common 120 → 10 units; 19.11: the entered rubles are the pay in full — the pool
-    # neither taxes them nor is consumed; auto_pay stays a reference for the owner's eye
+    # 1200 ₽ at the common 120 → 10 units; 09.12: the pool taxes them first — all 10 at the lazy 100
     assert rows[ivan["id"]]["entered_amount"] == 1200 and rows[ivan["id"]]["entered_units"] == 10
-    assert rows[ivan["id"]]["pieces_pay"] == 1200 and rows[ivan["id"]]["lazy_units"] == 0
+    assert rows[ivan["id"]]["pieces_pay"] == 1000 and rows[ivan["id"]]["lazy_units"] == 10
     assert rows[ivan["id"]]["auto_pay"] == 10 * 100
     assert rows[ivan["id"]]["plan_volume"] == 20  # the plan of the day (did() defaults to 20)
     # the trainer's commission: 10 units × min(trainer_commission=10, delta=30) — she did nothing herself
     vera_row = rows[vera["id"]]
     assert vera_row["team_volume"] == 10 and vera_row["commission"] == 100
     assert vera_row["commission_detail"] == {"volume": 10, "step_rate": 10, "rate": 10, "amount": 100}
-    # a personal rate changes the units: 1200 ₽ at 200 → 6 units; the pay is still the whole 1200
+    # a personal rate changes the units: 1200 ₽ at 200 → 6 units, all lazy → 600
     from app import rates
 
     rates.set_user_rates(conn, owner, ivan["id"], {"personal_rate": 200}, svc.new_key())
     rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200}, {ivan["id"], vera["id"]})
     assert rows[ivan["id"]]["entered_units"] == 6 and rows[vera["id"]]["team_volume"] == 6
-    assert rows[ivan["id"]]["pieces_pay"] == 1200
+    assert rows[ivan["id"]]["pieces_pay"] == 600
 
 
 def test_commissions_count_only_the_included_people(conn, make_user):
@@ -103,12 +102,12 @@ def test_every_open_money_settles_regardless_of_date(conn, make_user):
     fine = finance.create(conn, owner, ivan["id"], "fine", None, "Прогул", svc.new_key(),
                           event_date=WEEK[0], units=2).tx  # 2 units × 120 = 240
     deduction = finance.create(conn, owner, ivan["id"], "deduction", 150, "Брак", svc.new_key()).tx
-    rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1000}, {ivan["id"]})
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1080}, {ivan["id"]})
     r = rows[ivan["id"]]
-    # 1000 + 300 − 150 − 240 = 910; nothing hangs after the payout
-    assert (r["bonuses"], r["deductions"], r["fines"]) == (300, 150, 240) and r["total"] == 910
+    # 1080 (9 шт) + 300 − 150 − 240 = 990; nothing hangs after the payout
+    assert (r["bonuses"], r["deductions"], r["fines"]) == (300, 150, 240) and r["total"] == 990
     payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
-                   [{"user_id": ivan["id"], "amount": 1000}], [], [], svc.new_key())
+                   [{"user_id": ivan["id"], "amount": 1080}], [], [], svc.new_key())
     assert all(finance.get(conn, t["id"])["status"] == "offset" for t in (bonus, fine, deduction))
 
 
@@ -124,34 +123,34 @@ def test_a_fine_bigger_than_the_payout_eats_it_all_and_keeps_the_debt(conn, make
     left = finance.get(conn, fine["id"])
     assert left["status"] == "active" and left["amount"] == 3840  # what didn't fit stays, smaller
     # the next payout eats into the remainder again
-    rows = rows_of(conn, FUTURE, FUTURE, {ivan["id"]: 2000}, {ivan["id"]})
-    assert rows[ivan["id"]]["fines"] == 2000 and rows[ivan["id"]]["total"] == 0
+    rows = rows_of(conn, FUTURE, FUTURE, {ivan["id"]: 2040}, {ivan["id"]})
+    assert rows[ivan["id"]]["fines"] == 2040 and rows[ivan["id"]]["total"] == 0
     payouts.commit(conn, owner, "Зарплата 2", FUTURE, FUTURE, payouts.Rates.from_dict(None), north["id"],
-                   [{"user_id": ivan["id"], "amount": 2000}], [], [], svc.new_key())
-    rows = rows_of(conn, FUTURE + timedelta(days=1), FUTURE + timedelta(days=1), {ivan["id"]: 5000}, {ivan["id"]})
-    assert rows[ivan["id"]]["fines"] == 1840 and rows[ivan["id"]]["total"] == 3160
+                   [{"user_id": ivan["id"], "amount": 2040}], [], [], svc.new_key())
+    rows = rows_of(conn, FUTURE + timedelta(days=1), FUTURE + timedelta(days=1), {ivan["id"]: 4920}, {ivan["id"]})
+    assert rows[ivan["id"]]["fines"] == 1800 and rows[ivan["id"]]["total"] == 3120
 
 
-def test_the_pool_never_touches_a_manual_payout(conn, make_user):
-    """19.11 hotfix: a hand-entered amount is the pay in full — the lazy pool (accrued from fact days)
-    neither taxes it nor is written off by the payout; it stays as a reference counter."""
+def test_manual_payout_applies_the_lazy_tax(conn, make_user):
+    """09.12 (решение владельца, заменяет 19.11): ручная выплата считается от целых штук (сумма ÷ ставка, вниз);
+    налог на лень применяется первым — min(штуки, копилка) по ставке лени; копилка списывается фиксацией."""
     owner, north, vera, ivan, petya = world(conn, make_user)
     for i, fact in enumerate((10, 15, 5)):
-        did(conn, ivan, WEEK[i], fact)
+        did_issued(conn, ivan, WEEK[i], fact)
     assert payouts.lazy_pool(conn, ivan["id"], 20, WEEK[-1]) == 30
     rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200}, {ivan["id"]})
     r = rows[ivan["id"]]
-    # 1200 ₽ → 10 units, all pay at the full rate: the pay is the entered sum, the pool untouched
-    assert r["lazy_units"] == 0 and r["full_units"] == 10 and r["pieces_pay"] == 1200
+    # 1200 ₽ → 10 шт, копилка 30 → все 10 по ставке лени 100 = 1000
+    assert r["lazy_units"] == 10 and r["full_units"] == 0 and r["pieces_pay"] == 1000 and r["total"] == 1000
     payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 1200}], [], [], svc.new_key())
-    # 09.12: факт периода приведён к оплаченным 10 шт (3+5+2) — копилка следует за фактом, не списывается выплатой
-    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 10
+    # 10 шт списаны; факт периода приведён к оплаченным 10 шт — копилка 0
+    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 0
     rows = rows_of(conn, FUTURE, FUTURE, {ivan["id"]: 2400}, {ivan["id"]})
     assert rows[ivan["id"]]["lazy_units"] == 0 and rows[ivan["id"]]["pieces_pay"] == 2400
     payouts.commit(conn, owner, "Зарплата 2", FUTURE, FUTURE, payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 2400}], [], [], svc.new_key())
-    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE + timedelta(days=30)) == 10  # выплата копилку не списывает
+    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE + timedelta(days=30)) == 0
 
 
 def test_debts_settle_from_the_full_entered_amount(conn, make_user):
@@ -170,20 +169,20 @@ def test_debts_settle_from_the_full_entered_amount(conn, make_user):
     assert [t["id"] for t in r["open_debts"]] == [fine["id"], deduction["id"]]
     assert {t["type"] for t in r["open_debts"]} == {"fine", "deduction"}
     assert next(t for t in r["open_debts"] if t["type"] == "fine")["pieces"] == 12  # units of a fine come too
-    # 1500: the deduction goes first, the fine takes the rest — 300 of it stays as the debt
+    # 1500 → 12 шт = 1440: the deduction goes first, the fine takes the rest — 360 of it stays as the debt
     rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1500}, {ivan["id"]})
     r = rows[ivan["id"]]
-    assert (r["deductions"], r["fines"]) == (360, 1140) and r["carried_debt"] == 300 and r["total"] == 0
+    assert (r["deductions"], r["fines"]) == (360, 1080) and r["carried_debt"] == 360 and r["total"] == 0
     payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 1500}], [], [], svc.new_key())
     assert finance.get(conn, deduction["id"])["status"] == "offset"
     left = finance.get(conn, fine["id"])
-    assert left["status"] == "active" and left["amount"] == 300
-    # the next payout of 300 closes the debt completely
-    rows = rows_of(conn, FUTURE, FUTURE, {ivan["id"]: 300}, {ivan["id"]})
-    assert rows[ivan["id"]]["fines"] == 300 and rows[ivan["id"]]["carried_debt"] == 0
+    assert left["status"] == "active" and left["amount"] == 360
+    # the next payout of 360 (3 шт) closes the debt completely
+    rows = rows_of(conn, FUTURE, FUTURE, {ivan["id"]: 360}, {ivan["id"]})
+    assert rows[ivan["id"]]["fines"] == 360 and rows[ivan["id"]]["carried_debt"] == 0
     payouts.commit(conn, owner, "Зарплата 2", FUTURE, FUTURE, payouts.Rates.from_dict(None), north["id"],
-                   [{"user_id": ivan["id"], "amount": 300}], [], [], svc.new_key())
+                   [{"user_id": ivan["id"], "amount": 360}], [], [], svc.new_key())
     assert finance.get(conn, fine["id"])["status"] == "offset"
 
 
@@ -200,7 +199,7 @@ def test_resetting_the_pools_wipes_the_past_for_everyone(conn, make_user):
 
     free_threshold = rates.for_user(conn, free["id"])["lazy_threshold"]
     for u in (ivan, free):
-        did(conn, u, WEEK[0], 10)
+        did_issued(conn, u, WEEK[0], 10)
     assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 10
     assert payouts.lazy_pool(conn, free["id"], free_threshold, FUTURE) == 0  # exempt — never accumulates
 
@@ -212,16 +211,16 @@ def test_resetting_the_pools_wipes_the_past_for_everyone(conn, make_user):
     # the past is wiped for everyone; nothing accrues until new lazy days happen
     assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 0
     tomorrow = now_local().date() + timedelta(days=1)
-    did(conn, ivan, tomorrow, 7)
+    did_issued(conn, ivan, tomorrow, 7)
     assert payouts.lazy_pool(conn, ivan["id"], 20, tomorrow + timedelta(days=30)) == 7
-    did(conn, free, tomorrow, 7)
+    did_issued(conn, free, tomorrow, 7)
     assert payouts.lazy_pool(conn, free["id"], free_threshold, tomorrow + timedelta(days=30)) == 0  # still exempt
 
 
 def test_the_team_shows_each_persons_pool(conn, make_user):
     """The owner watches the pool in «Команда», next to bonuses, fines and deductions; the staff doesn't."""
     owner, north, vera, ivan, petya = world(conn, make_user)
-    did(conn, ivan, WEEK[0], 10)  # a lazy day — 10 pieces into the pool
+    did_issued(conn, ivan, WEEK[0], 10)  # a lazy day — 10 pieces into the pool
     client = Http(conn)
     r = client.inner.get("/api/admin/team", headers=headers(owner["telegram_id"]))
     assert r.status_code == 200
@@ -244,8 +243,8 @@ def test_bank_text_puts_every_field_on_its_own_line(conn, make_user):
     # the phone and the amount are separate lines: a long tap copies one field, never «phone — сумма»
     assert "+7 900 000-00-00" in text.splitlines() and "1200 ₽" in text.splitlines()
     assert "— +7" not in text and "₽ —" not in text
-    assert "🏦 Сбербанк — 2 чел. — 2000 ₽" in text.splitlines()
-    assert text.strip().endswith("Всего к выплате: 2000 ₽")
+    assert "🏦 Сбербанк — 2 чел. — 1920 ₽" in text.splitlines()
+    assert text.strip().endswith("Всего к выплате: 1920 ₽")
 
 
 class Http:
@@ -303,7 +302,7 @@ def test_a_payout_settles_a_blocked_persons_debt(conn, make_user):
     # editing the same payout keeps the blocked person and recalculates
     payouts.edit(conn, owner, batch["id"], [{"user_id": ivan["id"], "amount": 5000}], svc.new_key())
     item = next(i for i in payouts.batch(conn, batch["id"])["items"] if i["user_id"] == ivan["id"])
-    assert item["total"] == 800  # 5000 − 4200
+    assert item["total"] == 720  # 5000 → 41 шт = 4920 − 4200
 
 
 def test_preview_show_blocked_over_http(conn, make_user):

@@ -164,9 +164,9 @@ def test_owner_led_networks_and_owner_earnings(conn, team, make_user):
     assert networks.get(conn, south["id"])["trainer_id"] == owner["id"] == networks.get(conn, east["id"])["trainer_id"]
     assert svc.get_user_by_tg(conn, 999)["role"] != "trainer"
     networks.set_member(conn, owner, team["masha"]["id"], south["id"], svc.new_key())
-    did(conn, team["masha"], WEEK[0], 30)
-    did(conn, team["ivan"], WEEK[0], 40)
-    did(conn, owner, WEEK[0], 10)                                 # the owner works shifts too: paid for them
+    did_issued(conn, team["masha"], WEEK[0], 30)
+    did_issued(conn, team["ivan"], WEEK[0], 40)
+    did_issued(conn, owner, WEEK[0], 10)                          # the owner works shifts too: paid for them
     app_settings.update(conn, {"revenue_per_piece": 200})
     by, rows = calc(conn)
     assert by["Саня"]["pieces_pay"] == 10 * 100 and by["Саня"]["commission"] == 0  # own pieces only (10 < 20: lazy)
@@ -266,3 +266,15 @@ def test_owner_sets_own_personal_rate(conn, team):
     did(conn, owner, WEEK[0], 25)
     by, _ = calc(conn)
     assert by["Саня"]["personal_volume"] == 25 and by["Саня"]["pieces_pay"] == 25 * 200
+
+
+def did_issued(conn, user, day, fact, plan=20):
+    """09.12: did() + «фактически выдано» за день = весь запрошенный объём — условие копилки налога на лень."""
+    did(conn, user, day, fact, plan)
+    total = conn.execute(
+        "SELECT COALESCE(SUM(volume), 0) FROM shifts WHERE shift_date = ? "
+        "AND status NOT IN ('withdrawn','removed') AND start_time IS NOT NULL", (day.isoformat(),)).fetchone()[0]
+    conn.execute(
+        "INSERT INTO day_actuals (day, actual, plan, met, set_by, set_at) VALUES (?, ?, ?, 1, 999, 't') "
+        "ON CONFLICT(day) DO UPDATE SET actual = excluded.actual, plan = excluded.plan",
+        (day.isoformat(), total, total))

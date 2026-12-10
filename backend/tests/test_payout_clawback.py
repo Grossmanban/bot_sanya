@@ -33,13 +33,13 @@ def test_units_are_net_of_debts_and_floor(conn, make_user):
     owner, north, vera, ivan, petya = world(conn, make_user)
     finance.create(conn, owner, ivan["id"], "deduction", 300, "Брак", key())
     rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200}, {ivan["id"], vera["id"]})
-    assert rows[ivan["id"]]["entered_units"] == 7  # (1200 − 300) // 120 = 7, не 7.5
-    assert rows[vera["id"]]["team_volume"] == 7
+    assert rows[ivan["id"]]["entered_units"] == 10  # штуки из суммы — целые, вниз
+    assert rows[vera["id"]]["team_volume"] == 7  # в зачёт тренеру — после вычета долга: 10 − 3
     rows = rows_of(conn, WEEK[0], WEEK[-1], {petya["id"]: 1250}, {petya["id"]})
     assert rows[petya["id"]]["entered_units"] == 10  # 1250 // 120 — дробные штуки вниз
     finance.create(conn, owner, petya["id"], "fine", None, "Прогул", key(), units=2)  # 240 ₽
-    rows = rows_of(conn, WEEK[0], WEEK[-1], {petya["id"]: 1200}, {petya["id"]})
-    assert rows[petya["id"]]["entered_units"] == 8  # (1200 − 240) // 120
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {petya["id"]: 1200}, {petya["id"], vera["id"]})
+    assert rows[petya["id"]]["entered_units"] == 10 and rows[vera["id"]]["team_volume"] == 8  # 10 − 2 в зачёт
 
 
 def test_fine_after_payout_claws_back_at_the_paid_rate(conn, make_user):
@@ -98,7 +98,7 @@ def test_cancel_and_forgive_release_the_clawback(conn, make_user):
     # следующая выплата удерживает вычет тренера (другая неделя — без пересечения)
     week2 = WEEK[-1] + timedelta(days=1)
     payouts.commit(conn, owner, "Зарплата 2", week2, week2, payouts.Rates.from_dict(None), north["id"],
-                   [{"user_id": vera["id"], "amount": 100}], [], [], key())
+                   [{"user_id": vera["id"], "amount": 120}], [], [], key())
     assert finance.get(conn, linked(conn, fine2["id"])[0]["id"])["status"] == "offset"
     finance.forgive(conn, owner, fine2["id"], None, key())
     bonus = [t for t in linked(conn, fine2["id"]) if t["type"] == "bonus"]
