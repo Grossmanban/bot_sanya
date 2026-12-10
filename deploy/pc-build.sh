@@ -33,6 +33,8 @@ say "Собираю образ на ПК (несколько минут)"
 
 say "Передаю образ на сервер"
 "${SSH[@]}" "docker save bot_sanya-app:latest | \"$PC_GZIP\" -1" | gunzip | docker load
+# прежний загруженный образ теряет тег и висит мёртвым грузом (~300 МБ) — снимаем до проверки диска в install.sh
+docker image prune -f >/dev/null 2>&1 || true
 
 say "Выкладка без сборки на сервере"
 SKIP_BUILD=1 bash "$INSTALL"
