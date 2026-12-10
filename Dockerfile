@@ -4,7 +4,9 @@ WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+# 10.12: .next (~0,5 ГБ) оседал в слое сборки и копился в кэше Docker, который эта версия не отдаёт;
+# для финального образа нужен только out/ — кэш удаляем внутри того же слоя, слой остаётся ~3 МБ
+RUN npm run build && rm -rf .next
 
 # 2) one Python process: Telegram bot + API + static Mini App
 FROM python:3.13-slim
