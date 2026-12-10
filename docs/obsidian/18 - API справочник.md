@@ -252,6 +252,8 @@ kind запроса `internship` остался для уже висящих з�
 `POST /api/admin/header-image` (raw-тело картинки, PNG/JPEG/WebP до 5 МБ; 413 `too_large`, 415 `bad_image`) ·
 `DELETE /api/admin/header-image` · `GET /api/media/header?v=…` (хотфикс 10.12: стабильный URL, `v` — 8 знаков sha256(file_id), сверяется с текущим; замена картинки меняет URL, старая ссылка — 403; кэш `public, max-age=31536000, immutable` — холодное открытие берёт шапку из кэша браузера; подпись exp не нужна, картинка общая для всех) ·
 `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
+Публичное: `GET /api/call?tel=+7…` (10.12: запасной путь звонка для клиентов, которые глотают tel:-нажатие, —
+https-страница переводит в набор номера; номер — только `+` и 7–15 цифр, иначе 422 `bad_phone`; `no-store`).
 Счётчики: `GET /api/admin/pending` (18.11: ключ `no_network` — сотрудники без сети, для владельца/админов). Экспорт: `POST /api/admin/export`.
 
 > [!note] Новые эндпоинты — дописать в эту таблицу (регламент [[00 - Регламент документации]]).

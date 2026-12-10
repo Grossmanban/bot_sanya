@@ -3534,6 +3534,22 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         app_settings.set_raw(conn, "header_image", None)
         return {"image_url": None}
 
+    @api.get("/call")
+    async def call_page(tel: str):
+        """10.12: запасной путь звонка — клиенты, которые молча глотают tel:-нажатие, открывают эту https-страницу
+        во внешнем браузере, а она переводит в набор номера (система предлагает звонок)."""
+        digits = tel[1:] if tel.startswith("+") else tel
+        if not (7 <= len(digits) <= 15 and digits.isdigit()):
+            raise svc.ServiceError("Некорректный номер", 422, "bad_phone")
+        html = (
+            '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<meta http-equiv="refresh" content="0;url=tel:+{digits}"><title>Звонок</title>'
+            '<body style="font-family:sans-serif;padding:2rem;text-align:center">'
+            f'<p><a href="tel:+{digits}" style="font-size:1.2rem">Позвонить: +{digits}</a></p>'
+            f'<script>location.replace("tel:+{digits}")</script>'
+        )
+        return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
+
     @api.get("/media/header")
     async def header_image(v: str):
         fid = app_settings.get_raw(conn, "header_image")

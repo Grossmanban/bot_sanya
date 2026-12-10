@@ -45,6 +45,9 @@ def test_raspred_today_and_tomorrow_buttons(conn, make_user):
 
     run(raspred(make(owner["telegram_id"], bot.RASPRED_TODAY_BUTTON)))
     assert len(answers) == 1 and "Сегодняшний" in answers[0][0] and "Завтрашний" not in answers[0][0]
+    # the fresh keyboard rides along: the client keeps the old one until the bot replaces it
+    keyboard = answers[0][1]
+    assert [[b.text for b in row] for row in keyboard.keyboard] == [[bot.RASPRED_TODAY_BUTTON], [bot.RASPRED_BUTTON]]
     answers.clear()
     run(raspred(make(owner["telegram_id"], bot.RASPRED_BUTTON)))
     assert "Завтрашний" in answers[0][0] and "Сегодняшний" not in answers[0][0]
@@ -63,6 +66,27 @@ def test_the_menu_has_no_command_hint_and_both_buttons(conn, make_user):
     assert not any("кнопкой ниже" in t or "/raspred_zavtra" in t for t in texts)
     keyboard = next(markup for _, markup in answers if markup is not None and hasattr(markup, "keyboard"))
     assert [[b.text for b in row] for row in keyboard.keyboard] == [[bot.RASPRED_TODAY_BUTTON], [bot.RASPRED_BUTTON]]
+
+
+def test_the_new_keyboard_is_pushed_once_to_staff(conn, make_user):
+    """10.12: после смены раскладки бот сам шлёт новую клавиатуру персоналу — один раз на версию, не на каждый старт."""
+    owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
+    employee = make_user(first="Сотрудник")
+
+    class PushBot:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, chat_id, text, reply_markup=None, **kw):
+            self.sent.append((chat_id, text, reply_markup))
+
+    push_bot = PushBot()
+    run(bot.push_raspred_keyboard(push_bot, conn))
+    assert [c for c, _, _ in push_bot.sent] == [owner["telegram_id"]]  # сотруднику без raspred — ничего
+    assert push_bot.sent[0][2].keyboard[0][0].text == bot.RASPRED_TODAY_BUTTON
+    run(bot.push_raspred_keyboard(push_bot, conn))
+    assert len(push_bot.sent) == 1  # версия записана — повторный старт не спамит
+    assert employee["telegram_id"] not in [c for c, _, _ in push_bot.sent]
 
 
 def test_ten_messages_get_one_menu_and_the_next_one_only_after_a_minute(conn, make_user, monkeypatch):

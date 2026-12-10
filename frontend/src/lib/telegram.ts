@@ -1,6 +1,8 @@
 // Minimal typing for the parts of Telegram.WebApp we use.
 // https://core.telegram.org/bots/webapps#initializing-mini-apps
 
+import { toast } from "sonner";
+
 type HapticNotification = "success" | "error" | "warning";
 
 interface TelegramWebApp {
@@ -131,6 +133,26 @@ export function openTelegramLinkSafe(url: string) {
   } catch {
     window.open(url, "_blank");
   }
+}
+
+/** 10.12: some Telegram clients silently swallow a tel: tap. If the page is still here 1.5 s after the tap
+ * (no blur/hide — the system call dialog never appeared), offer the external-browser call page: it jumps
+ * to tel: and the OS offers the call there. */
+export function callFallback(tel: string) {
+  let left = false;
+  const mark = () => { left = true; };
+  const vis = () => { if (document.visibilityState === "hidden") left = true; };
+  window.addEventListener("blur", mark);
+  window.addEventListener("pagehide", mark);
+  document.addEventListener("visibilitychange", vis);
+  window.setTimeout(() => {
+    window.removeEventListener("blur", mark);
+    window.removeEventListener("pagehide", mark);
+    document.removeEventListener("visibilitychange", vis);
+    if (left) return;
+    const url = `${window.location.origin}/api/call?tel=${encodeURIComponent(tel.replace(/^tel:/i, ""))}`;
+    toast("Звонок не начался?", { action: { label: "Открыть набор", onClick: () => openExternal(url) } });
+  }, 1500);
 }
 
 /** An ordinary web link (a manual's link): t.me inside Telegram, others in the browser. */

@@ -2,7 +2,7 @@
 
 import { Copy, Phone } from "lucide-react";
 import { toast } from "sonner";
-import { tapHaptic } from "@/lib/telegram";
+import { callFallback, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 
 /** 10.12: a phone number that is called by a tap («Обзвон», the contacts of «Команда», a contacts request).
@@ -22,7 +22,7 @@ export function PhonePill({ pretty, tel, label, solid, onCall, className, copy =
 }) {
   return (
     <span className={cn("inline-flex max-w-full items-center rounded-full", solid ? "bg-primary text-primary-foreground" : "bg-muted", className)}>
-      <a href={tel} onClick={() => { onCall?.(); tapHaptic(); }}
+      <a href={tel} onClick={() => { onCall?.(); tapHaptic(); callFallback(tel); }}
          aria-label={`Позвонить: ${label ? `${label}, ` : ""}${pretty}`}
          className="press inline-flex h-11 min-w-0 items-center gap-2 rounded-full pl-4 text-[15px] font-semibold tabular"
          style={solid ? { paddingRight: copy ? 6 : 16 } : undefined}>

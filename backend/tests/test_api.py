@@ -523,3 +523,12 @@ def test_header_image(client, conn):
     r = client.delete("/api/admin/header-image", headers=owner)
     assert r.status_code == 200 and r.json()["image_url"] is None
     assert client.get("/api/me", headers=owner).json()["header_image_url"] is None
+
+
+def test_call_page_redirects_to_the_dialer(client):
+    """10.12: запасной путь звонка — https-страница переводит в набор; номер строго проверяется."""
+    r = client.get("/api/call?tel=%2B79001234567")
+    assert r.status_code == 200 and 'location.replace("tel:+79001234567")' in r.text
+    assert r.headers["cache-control"] == "no-store"
+    assert client.get("/api/call?tel=javascript:alert(1)").status_code == 422
+    assert client.get("/api/call?tel=123").status_code == 422

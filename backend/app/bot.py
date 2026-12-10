@@ -641,8 +641,9 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
             return
         day = today_local() if message.text == RASPRED_TODAY_BUTTON else today_local() + timedelta(days=1)
         data = svc.raspred(conn, day, actor)
-        # plain text so it copies cleanly into the work chat
-        await message.answer(data["text"], parse_mode=None)
+        # plain text so it copies cleanly into the work chat; the keyboard rides along — the client keeps the
+        # old reply keyboard until the bot replaces it, so pressing the old button refreshes it (10.12)
+        await message.answer(data["text"], parse_mode=None, reply_markup=admin_reply_keyboard())
 
     # ------------------------------------------------------------ money (ТЗ модуль 4)
 
@@ -1213,3 +1214,23 @@ async def setup_menu_button(bot: Bot, conn: sqlite3.Connection | None = None) ->
     for row in conn.execute("SELECT * FROM users WHERE status != 'rejected' AND account_state != 'blocked'").fetchall():
         await set_menu(bot, row["telegram_id"], dict(row))
         await asyncio.sleep(0.05)  # well under Telegram's limits
+    await push_raspred_keyboard(bot, conn)
+
+
+RASPRED_KEYBOARD_VERSION = "2"  # 10.12: «Распред на сегодня» + «Распред на завтра»
+
+
+async def push_raspred_keyboard(bot: Bot, conn: sqlite3.Connection) -> None:
+    """10.12: the reply keyboard lives on the client until the bot replaces it — after a layout change send
+    the new one once (per version) to everyone who may raspred, so the fresh buttons appear without /start."""
+    if app_settings.get_raw(conn, "raspred_keyboard_version") == RASPRED_KEYBOARD_VERSION:
+        return
+    for row in conn.execute("SELECT id FROM users WHERE status = 'approved' AND account_state != 'blocked'").fetchall():
+        u = svc.get_user(conn, row["id"])
+        if u is not None and perms.can(u, "raspred"):
+            try:
+                await bot.send_message(u["telegram_id"], "📋 Распред", reply_markup=admin_reply_keyboard())
+            except Exception:
+                log.warning("could not push the raspred keyboard to %s", u["telegram_id"])
+            await asyncio.sleep(0.05)
+    app_settings.set_raw(conn, "raspred_keyboard_version", RASPRED_KEYBOARD_VERSION)
