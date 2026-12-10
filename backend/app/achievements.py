@@ -39,6 +39,11 @@ def _owner(conn, actor):
     return actor
 
 
+def _obj(v):
+    """JSON-поле из строки БД или уже разобранный объект (ответы API отдают объект)."""
+    return v if isinstance(v, (dict, list)) else json.loads(v)
+
+
 def _art(row: dict) -> dict:
     """10.12: подписанный URL своей картинки достижения; без картинки — None (фронт покажет значок)."""
     row["icon_url"] = media.photo_url(row["id"], kind="achievement") if row.get("icon_image") else None
@@ -50,14 +55,23 @@ def list_achievements(conn: sqlite3.Connection, include_archived: bool = False) 
     if not include_archived:
         sql += " WHERE deleted_at IS NULL"
     sql += " ORDER BY id"
-    return [_art(dict(r)) for r in conn.execute(sql)]
+    out = []
+    for r in conn.execute(sql):
+        row = dict(r)
+        row["condition_params"] = _obj(row["condition_params"])
+        row["reward"] = _obj(row["reward"])
+        out.append(_art(row))
+    return out
 
 
 def _ach(conn: sqlite3.Connection, ach_id: int) -> dict:
     row = conn.execute("SELECT * FROM ladder_achievements WHERE id = ?", (ach_id,)).fetchone()
     if row is None:
         raise ServiceError("Достижение не найдено", 404, "not_found")
-    return _art(dict(row))
+    row = dict(row)
+    row["condition_params"] = _obj(row["condition_params"])
+    row["reward"] = _obj(row["reward"])
+    return _art(row)
 
 
 def create_achievement(conn: sqlite3.Connection, actor: dict, data: dict, key: str) -> tuple[dict, bool]:
@@ -95,13 +109,13 @@ def update_achievement(conn: sqlite3.Connection, actor: dict, ach_id: int, data:
         # condition_type=None ронял проверку, а enabled=None молча выключал достижение при любой правке
         data = {k: v for k, v in data.items() if v is not None}
         ctype = data.get("condition_type", ach["condition_type"])
-        params = data.get("condition_params", json.loads(ach["condition_params"]))
+        params = data.get("condition_params", _obj(ach["condition_params"]))
         if ctype not in CONDITIONS:
             raise ServiceError("Неизвестный тип условия", 422, "bad_achievement")
         rarity = data.get("rarity", ach["rarity"])
         if rarity not in RARITY:
             raise ServiceError("Неизвестная редкость", 422, "bad_achievement")
-        changed_conditions = ctype != ach["condition_type"] or params != json.loads(ach["condition_params"])
+        changed_conditions = ctype != ach["condition_type"] or params != _obj(ach["condition_params"])
         version = ach["version"]
         if changed_conditions:
             version += 1
@@ -109,7 +123,7 @@ def update_achievement(conn: sqlite3.Connection, actor: dict, ach_id: int, data:
                 "INSERT INTO ladder_achievement_versions (achievement_id, version, snapshot, changed_by, changed_at) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (ach_id, ach["version"], json.dumps({"condition_type": ach["condition_type"],
-                 "condition_params": json.loads(ach["condition_params"]), "reward": json.loads(ach["reward"])},
+                 "condition_params": _obj(ach["condition_params"]), "reward": _obj(ach["reward"])},
                  ensure_ascii=False), actor["telegram_id"], now_iso()))
         icon_image = data.get("icon_image", ach["icon_image"])
         conn.execute(
@@ -120,7 +134,7 @@ def update_achievement(conn: sqlite3.Connection, actor: dict, ach_id: int, data:
              (data.get("description", ach["description"]) or "")[:500], rarity,
              (data.get("icon") or ach["icon"])[:40], 1 if data.get("secret", ach["secret"]) else 0,
              ctype, json.dumps(params, ensure_ascii=False),
-             json.dumps(data.get("reward", json.loads(ach["reward"])), ensure_ascii=False),
+             json.dumps(data.get("reward", _obj(ach["reward"])), ensure_ascii=False),
              (str(icon_image)[:200] or None) if icon_image else None,
              1 if data.get("enabled", ach["enabled"]) else 0, version, now_iso(), ach_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACHIEVEMENT_CHANGED", key=key,
@@ -144,7 +158,7 @@ def delete_achievement(conn: sqlite3.Connection, actor: dict, ach_id: int, key: 
 # ---------------------------------------------------------------- progress and detection
 
 def progress(conn: sqlite3.Connection, user: dict, ach: dict) -> dict:
-    p = json.loads(ach["condition_params"])
+    p = _obj(ach["condition_params"])
     t = ach["condition_type"]
     if t == "lp_earned":
         cur = conn.execute("SELECT COALESCE(SUM(delta), 0) FROM lp_transactions WHERE user_id = ? AND status = 'active' AND delta > 0",
@@ -254,6 +268,9 @@ def create_manual_claim(conn: sqlite3.Connection, actor: dict, ach_id: int, user
             return None, False
         actor = _fresh_actor(conn, actor)
         target = svc.get_user(conn, user_id)
+        # 10.12: в пикере и на сервере — только действующие сотрудники (без онбординга, скрытых, заблокированных)
+        if target is None or target["status"] != "approved" or target["hidden_at"] or target["account_state"] == "blocked":
+            raise ServiceError("Выдать можно только действующему сотруднику", 422, "not_active")
         if not perms.can(actor, "achievement_confirm", target):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
         ach = _ach(conn, ach_id)
@@ -295,7 +312,7 @@ def decide_claim(conn: sqlite3.Connection, actor: dict, claim_id: int, approve: 
             conn.execute("UPDATE ladder_achievement_claims SET status = 'confirmed', decided_by = ?, decided_at = ?, "
                          "decision_reason = ? WHERE id = ? AND status = 'pending'",
                          (actor["telegram_id"], now_iso(), reason, claim_id))
-            reward = json.loads(ach["reward"])
+            reward = _obj(ach["reward"])
             if reward.get("lp"):
                 reward_tx = lp._apply_op(conn, actor, target, "award", None, "Достижение", int(reward["lp"]),
                                          ach["title"], None, f"{key}:reward")
@@ -354,7 +371,7 @@ def revoke_claim(conn: sqlite3.Connection, actor: dict, claim_id: int, key: str)
         conn.execute("UPDATE ladder_achievement_claims SET status = 'revoked', decided_by = ?, decided_at = ?, "
                      "decision_reason = ? WHERE id = ? AND status = 'confirmed'",
                      (actor["telegram_id"], now_iso(), "Отозвано руководителем", claim_id))
-        reward = json.loads(ach["reward"])
+        reward = _obj(ach["reward"])
         if reward.get("lp") and ladder.bonus_of(target) > 0:
             lp._apply_op(conn, actor, target, "deduct", None, "Отзыв достижения", int(reward["lp"]),
                          f"Отзыв достижения «{ach['title']}»", None, f"{key}:revoke")
@@ -379,7 +396,7 @@ def my_achievements(conn: sqlite3.Connection, user: dict) -> dict:
                         "rarity": ach["rarity"], "icon": ach["icon"], "icon_image": ach["icon_image"],
                         "icon_url": ach["icon_url"], "secret": bool(ach["secret"]),
                         "condition_type": ach["condition_type"], "condition_label": CONDITIONS[ach["condition_type"]],
-                        "reward": json.loads(ach["reward"]), "progress": progress(conn, user, ach), "confirmed": got,
+                        "reward": _obj(ach["reward"]), "progress": progress(conn, user, ach), "confirmed": got,
                         "confirmed_at": confirmed[ach["id"]]["decided_at"] if got else None})
     ever = [ladder.rank(user["ladder_status"])] + [ladder.rank(r["new_status"]) for r in conn.execute(
         "SELECT new_status FROM ladder_status_history WHERE user_id = ?", (user["id"],))]

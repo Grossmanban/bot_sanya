@@ -202,7 +202,10 @@ function Catalog() {
       {(creating || editing) && (
         <Editor ach={editing} conditions={conditions} onClose={() => { setCreating(false); setEditing(null); }} reload={reload} />
       )}
-      {manualFor && <ManualIssue ach={manualFor} people={team?.items ?? []} onClose={() => setManualFor(null)} reload={reload} />}
+      {manualFor && (
+        <ManualIssue ach={manualFor} onClose={() => setManualFor(null)} reload={reload}
+                     people={(team?.items ?? []).filter((p) => p.status === "approved" && !p.hidden && p.account_state !== "blocked")} />
+      )}
     </div>
   );
 }
@@ -318,7 +321,7 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
   );
 }
 
-function ManualIssue({ ach, people, onClose, reload }: { ach: Achievement; people: { id: number; name: string }[]; onClose: () => void; reload: () => Promise<unknown> }) {
+function ManualIssue({ ach, people, onClose, reload }: { ach: Achievement; people: { id: number; name: string; status?: string; hidden?: boolean; account_state?: string }[]; onClose: () => void; reload: () => Promise<unknown> }) {
   const { busy, run } = useAction();
   const [uid, setUid] = useState<number | null>(null);
   const [reason, setReason] = useState("");

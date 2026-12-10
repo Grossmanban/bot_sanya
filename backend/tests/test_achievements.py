@@ -172,7 +172,7 @@ def test_partial_update_keeps_other_fields(conn, make_user):
     assert r.status_code == 200
     a = r.json()["achievement"]
     assert a["title"] == "Новое имя" and a["enabled"]
-    assert json.loads(a["condition_params"]) == {"status": "GRINDER"}
+    assert a["condition_params"] == {"status": "GRINDER"}
 
 
 def test_icon_image_public_list_and_revoke(conn, make_user):
@@ -236,3 +236,74 @@ def test_user_achievements_endpoint_protection(conn, make_user):
     assert client.get(f"/api/ladder/user/{u['id']}/achievements", headers=hu).status_code == 200
     ho = headers(999, "Саня", "Владелец", "boss")
     assert client.get(f"/api/ladder/user/{other['id']}/achievements", headers=ho).status_code == 200
+
+
+def test_editor_roundtrip_keeps_condition_and_reward(conn, make_user):
+    """10.12: редактор каталога видит условие и награду как объекты (раньше JSON-строка разбиралась
+    посимвольно, и сохранение сбрасывало статус на BROKE, а награду теряло)."""
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+
+    from .test_api import headers
+    from .test_features import FakeNotifier
+    owner = setup(conn)
+    client = TestClient(create_app(conn, FakeNotifier(conn)))
+    h = headers(999, "Саня", "Владелец", "boss")
+    r = client.post("/api/admin/achievements", json={
+        "title": "Начало положено", "description": "получил гриндер", "rarity": "common", "icon": "star",
+        "condition_type": "status_reached", "condition_params": {"status": "GRINDER"}, "reward": {"lp": 30},
+        "idempotency_key": key()}, headers=h)
+    assert r.status_code == 200
+    ach = r.json()["achievement"]
+    assert ach["condition_params"] == {"status": "GRINDER"} and ach["reward"] == {"lp": 30}
+    got = client.get("/api/admin/achievements", headers=h).json()["items"][0]
+    assert got["condition_params"] == {"status": "GRINDER"}      # редактор откроет GRINDER, не BROKE
+    r = client.patch(f"/api/admin/achievements/{ach['id']}", json={"title": "Начало положено!", "idempotency_key": key()}, headers=h)
+    a = r.json()["achievement"]
+    assert a["condition_params"] == {"status": "GRINDER"} and a["reward"] == {"lp": 30} and a["enabled"]
+
+
+def test_png_kept_as_document(conn):
+    """10.12: PNG/WebP уходят в Telegram документом — send_photo пережимает в JPEG и даёт белый фон."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.notify import Notifier
+
+    class RecBot:
+        def __init__(self):
+            self.calls = []
+
+        async def send_document(self, chat_id, document, caption=None, parse_mode=None, **kw):
+            self.calls.append(("document", document.filename))
+            return SimpleNamespace(document=SimpleNamespace(file_id="doc-1"))
+
+        async def send_photo(self, chat_id, photo, caption=None, parse_mode=None, **kw):
+            self.calls.append(("photo", photo.filename))
+            return SimpleNamespace(photo=[SimpleNamespace(file_id="photo-1")])
+
+    bot = RecBot()
+    n = Notifier(bot, conn)
+    fid = asyncio.run(n.store_photo(1, b"\x89PNG\r\n\x1a\nxx", "png", "k"))
+    assert fid == "doc-1" and bot.calls == [("document", "image.png")]
+    fid = asyncio.run(n.store_photo(1, b"\xff\xd8\xffxx", "jpg", "k"))
+    assert fid == "photo-1" and bot.calls[-1] == ("photo", "report.jpg")
+
+
+def test_manual_issue_only_active_employees(conn, make_user):
+    """10.12: ручная выдача — только действующие сотрудники; онбординг, скрытые и заблокированные вне пикера."""
+    owner = setup(conn)
+    ach = mkach(conn, owner, ctype="manual", params={})
+    pend = make_user(first="Ждун", approve=False)
+    with pytest.raises(svc.ServiceError) as e:
+        achievements.create_manual_claim(conn, owner, ach["id"], pend["id"], "тест", key())
+    assert e.value.code == "not_active"
+    blocked = make_user(first="Блок")
+    conn.execute("UPDATE users SET account_state = 'blocked' WHERE id = ?", (blocked["id"],))
+    with pytest.raises(svc.ServiceError) as e:
+        achievements.create_manual_claim(conn, owner, ach["id"], blocked["id"], "тест", key())
+    assert e.value.code == "not_active"
+    ok = make_user(first="Работ")
+    claim, changed = achievements.create_manual_claim(conn, owner, ach["id"], ok["id"], "тест", key())
+    assert changed and claim["id"]

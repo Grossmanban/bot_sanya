@@ -727,6 +727,12 @@ class Notifier:
         and return the file_id. Without a bot (local dev) the file is saved to MEDIA_DIR."""
         if self.bot is None:
             return media.save_local(data, ext)
+        if ext in ("png", "webp"):
+            # 10.12: Telegram пережимает send_photo в JPEG и убивает альфу (белый фон у PNG);
+            # документ сохраняет исходные байты — картинка достижения/шапки остаётся PNG
+            msg = await self._retry(lambda: self.bot.send_document(
+                chat_id, BufferedInputFile(data, f"image.{ext}"), caption=caption[:1024], parse_mode="HTML"))
+            return msg.document.file_id
         try:
             msg = await self._retry(lambda: self.bot.send_photo(
                 chat_id, BufferedInputFile(data, f"report.{ext}"), caption=caption[:1024], parse_mode="HTML"))
