@@ -483,6 +483,11 @@ def _txs_of_key(conn: sqlite3.Connection, key: str) -> list[dict]:
     return [t for t in found if t is not None]
 
 
+def made_by_key(conn: sqlite3.Connection, key: str) -> list[dict]:
+    """What a request with this key made — for the other modules (10.12: the duel's stake)."""
+    return _txs_of_key(conn, key)
+
+
 def create(conn: sqlite3.Connection, actor: dict, user_id: int, type: str, amount: int | None, reason: str, key: str,
            event_date: date | None = None, media: str | None = None, units: int | None = None,
            product: str | None = None, alice_task_id: int | None = None) -> TxResult:
@@ -550,6 +555,35 @@ def create(conn: sqlite3.Connection, actor: dict, user_id: int, type: str, amoun
         log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type=event, key=key,
                   new={"tx": tx["id"], "amount": tx["amount"], "units": tx["pieces"], "status": status}, description=reason)
     return TxResult(tx, True, event)
+
+
+def duel_transfer(conn: sqlite3.Connection, actor: dict, winner_id: int, loser_id: int, amount: int, title: str,
+                  key: str) -> list[dict]:
+    """10.12, «Дуэль»: ставка «перевод» — проигравший платит победителю: бонус победителю и вычет проигравшему на
+    одну сумму. Такую ставку ставят владелец и администратор (решение заказчика 10.12), поэтому вычет пишет модуль
+    дуэлей, а не право money. Обе проводки идут под одним ключом — ключом ставки: одна дуэль — один перевод.
+    Возвращает [бонус победителя, вычет проигравшего]."""
+    amount = _amount(amount)
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return _txs_of_key(conn, key)
+        actor = _fresh_actor(conn, actor)
+        if not perms.sees_everyone(actor):
+            raise ServiceError("Перевод между сотрудниками проводят владелец и администратор", 403, "forbidden")
+        winner, loser = _target(conn, winner_id), _target(conn, loser_id)
+        if winner["id"] == loser["id"]:
+            raise ServiceError("Перевод — между двумя разными людьми", 422, "bad_transfer")
+        day = today_local().isoformat()
+        won = record(conn, user_id=winner_id, type="bonus", amount=amount,
+                     reason=f"Победа в дуэли «{title}» — перевод от {svc.full_name(loser)}",
+                     actor_tg=actor["telegram_id"], event_date=day)
+        lost = record(conn, user_id=loser_id, type="deduction", amount=amount,
+                      reason=f"Проигрыш в дуэли «{title}» — перевод {svc.full_name(winner)}",
+                      actor_tg=actor["telegram_id"], event_date=day)
+        log_event(conn, user_id=loser_id, actor_id=actor["telegram_id"], event_type="DUEL_TRANSFER", key=key,
+                  new={"tx": [won["id"], lost["id"]], "amount": amount, "winner": winner_id}, description=title)
+    return [won, lost]
 
 
 def piece_deduction(conn: sqlite3.Connection, actor: dict, user_id: int, day: date, pieces: int, reason: str, key: str,

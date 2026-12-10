@@ -6,12 +6,13 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_settings, calllist, events, ladder, limits, networks, permissions as perms, profiles, reports
+from app import app_settings, calllist, duels, events, ladder, limits, networks, permissions as perms, profiles, reports
 from app import services as svc
 from app.api import create_app
 from app.auth import validate_init_data
 from app.config import settings
 from app.notify import Notifier
+from app.timeutil import ddmm
 from scripts import stand
 
 DAY = timedelta(days=1)
@@ -204,6 +205,62 @@ def test_demo_events_on_any_weekday(conn, monkeypatch, weekday):
     feed = events.visible(conn, people["employee"], now)
     assert [(e["mode"], events.view(conn, e, people["employee"], now)["phase"]) for e in feed] == [
         ("raffle", "finished"), ("raffle", "finished"), ("accumulative", "live"), ("first_to_reach", "upcoming")]
+
+
+def test_demo_duels(conn, monkeypatch):
+    """10.12: the stand's duels — the demo employee is in six: a race that waits for his own answer, one by entries
+    where he can send a result right now, one by yesterday's report (he leads), one by entries with a fine at stake
+    (his last result is on check), one tied to the live event (he is behind) and one he won the day before
+    yesterday; the staff list holds all six and one card."""
+    freeze(monkeypatch, svc.today_local())
+    people = stand.seed(conn)
+    artem, owner = people["employee"], people["owner"]
+    now = svc.now_local()
+    views = [duels.view(conn, d, artem, now) for d in duels.mine(conn, artem, now)]
+    assert [(v["title"], v["phase"], v["my"]["score"], v["my"]["rival_score"], v["my"]["pending"]) for v in views] == [
+        ("Гонка до 30", "offered", 0, 0, False), ("Утренний спурт", "live", 10, 13, False),
+        ("Вчерашний отчёт", "live", 24, 0, False), ("Вечерний спарринг", "live", 18, 14, True),
+        ("Дуэль на марафоне", "live", 24, 40, False), ("Дуэль дня", "finished", 23, 19, False)]
+    # the race is first — it waits for the employee himself; the rival said yes and is «Имя Ф.»
+    assert (views[0]["my"]["can_answer"], views[0]["my"]["rival_accepted"], views[0]["a"]["name"]) == (True, True, "Мария Л.")
+    assert views[1]["my"]["can_submit"] and views[1]["a"]["name"] == "Ольга М."  # Olga challenges — she is first
+    assert views[2]["rule"] == ("Кто больше сделает за период — по отчёту за "
+                                + ddmm(date.fromisoformat(views[2]["report_date"])))
+    # the fine is at stake; the result on check keeps a new one from being sent
+    assert (views[3]["stake"]["line"], views[3]["my"]["can_submit"]) == (f"Проигравший — штраф 5\u00a0шт.", False)
+    assert views[4]["source"] == "event" and views[4]["event"]["title"] == "Дневной марафон"
+    assert (views[5]["result"], views[5]["my"]["won"], views[5]["stake_outcome"]) == ("win", True, "Приз: энергетик")
+    # a rival sees the duel without the manager's rights and only their own results
+    assert all(not v["can_manage"] for v in views) and [len(v["entries"]) for v in views] == [0, 1, 0, 3, 0, 2]
+
+    staff = duels.managed(conn, owner)
+    assert [(d["title"], d["status"]) for d in staff] == [
+        ("Утренний спурт", "active"), ("Вчерашний отчёт", "active"), ("Гонка до 30", "offered"),
+        ("Вечерний спарринг", "active"), ("Дуэль на марафоне", "active"), ("Дуэль дня", "finished")]
+    cards = duels.pending_entries(conn, owner)
+    assert [(c["name"], c["value"], c["elapsed_min"], c["duel"]) for c in cards] == [
+        ("Соколов Артём", 7, 125, "Вечерний спарринг")]
+    assert [d["id"] for d in duels.managed(conn, people["trainer"])] == [d["id"] for d in staff]  # her network
+
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    as_role = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    assert len(client.get("/api/duels", headers=as_role("employee")).json()["items"]) == 6
+    assert client.get("/api/me", headers=as_role("employee")).json()["duels"] == 6
+    board = client.get("/api/admin/duels", headers=as_role("owner")).json()
+    assert len(board["items"]) == 6 and len(board["pending"]) == 1
+    # a new duel can be tied to the live marathon and to tomorrow's race (by the frozen clock — not the real one)
+    assert {e["title"] for e in duels.event_options(conn, owner, now)} == {"Дневной марафон", "Смена лидеров"}
+
+
+@pytest.mark.parametrize("weekday", range(7), ids=["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
+def test_demo_duels_on_any_weekday(conn, monkeypatch, weekday):
+    """The duels are counted from the clock too: one waits for the answer, four run, one is won."""
+    freeze(monkeypatch, monday_of(svc.today_local()) + weekday * DAY)
+    people = stand.seed(conn)
+    now = svc.now_local()
+    assert [duels.view(conn, d, people["employee"], now)["phase"] for d in duels.mine(conn, people["employee"], now)] == [
+        "offered", "live", "live", "live", "live", "finished"]
 
 
 def test_stand_opens_as_each_person(conn):

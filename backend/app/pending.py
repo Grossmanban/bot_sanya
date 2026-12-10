@@ -10,7 +10,7 @@ unmarked who already has an «unmarked» violation for that day is «Дисци�
 import sqlite3
 from datetime import date, timedelta
 
-from . import day_actual, products, recruiting, violations
+from . import day_actual, duels, products, recruiting, violations
 from . import permissions as perms
 from . import services as svc
 from .timeutil import today_local
@@ -18,7 +18,7 @@ from .timeutil import today_local
 KEYS = ("review", "no_show", "actual_missing", "actual_overdue", "fines_pending", "fines_draft", "violations",
         "registrations", "onboarding_new", "internship_review", "training_requests", "profile_changes", "contact_changes",
         "payment_changes",
-        "urgent", "unmarked", "events_pending", "no_network", "limit_requests",
+        "urgent", "unmarked", "events_pending", "duels_pending", "no_network", "limit_requests",
         "ladder_promotions", "ladder_demotions", "achievement_claims",
         "alice_moderation", "alice_failed", "plus_moderation", "plus_failed")
 ALICE_GIVE_UP = 20  # alice.deliver stops retrying after this many attempts
@@ -80,6 +80,8 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
                    WHERE x.status = 'pending_review' AND e.status = 'active' AND e.deleted_at IS NULL"""):
             if mine(r["user_id"]) and r["user_id"] != viewer["id"]:
                 out["events_pending"] += 1
+    if perms.can(viewer, "duels"):  # 10.12: the results of the duels the viewer has a hand in
+        out["duels_pending"] = len(duels.pending_entries(conn, viewer))
     if perms.can(viewer, "global_actual"):
         out["actual_missing"] = len(day_actual.missing_days(conn, today))
         out["actual_overdue"] = len(overdue_actual_days(conn, today))
@@ -166,7 +168,8 @@ def _actual_start(conn: sqlite3.Connection) -> str:
 LABELS = {
     "review": "📝 Отчёты на проверке", "no_show": "🚫 Неявки без решения", "violations": "⚖️ Дисциплина",
     "urgent": "⚡ Срочные заявки на сегодня", "unmarked": "🗓 Не отметили день (сегодня, завтра)",
-    "events_pending": "🏁 Заявки в событиях", "fines_pending": "🧾 Штрафы тренеров на согласовании",
+    "events_pending": "🏁 Заявки в событиях", "duels_pending": "⚔️ Заявки в дуэлях",
+    "fines_pending": "🧾 Штрафы тренеров на согласовании",
     "fines_draft": "💸 Штрафы без суммы", "registrations": "👤 Заявки на доступ", "onboarding_new": "🧑‍🎓 Новые анкеты",
     "internship_review": "🎯 Стажировки на проверку", "training_requests": "⏳ Обучение: ожидает согласования",
     "profile_changes": "🪪 Изменения профилей", "contact_changes": "📞 Изменения контактов", "payment_changes": "💳 Изменения реквизитов", "actual_missing": "📊 Дни без общего факта",

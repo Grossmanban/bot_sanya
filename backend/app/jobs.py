@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiogram.types import InlineKeyboardMarkup
 
-from . import alice, app_settings, broadcasts, digest, events, export, goals, groups, notify, products, recruiting, reports, violations
+from . import alice, app_settings, broadcasts, digest, duels, events, export, goals, groups, notify, products, recruiting, reports, violations
 from . import backup as backup_kit
 from . import services as svc
 from .config import settings
@@ -157,6 +157,14 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
         ran.append("event_raffle")
         # the winner's message waits for the wheel to stop on the screens (by the real clock)
         await safe("event_raffle", notifier.event_raffle_won, event, spin, events.spin_left(spin))
+    # 10.12: «Дуэль» — an offer nobody answered in time expires; the duels whose time or result has come are
+    # counted and their stake applied; a duel on an event falls with it
+    for duel, what, moved in plain("duels_due", duels.due, conn, now) or []:
+        ran.append(f"duel_{what}")
+        if what == "finished":
+            await safe("duel_finished", notifier.duel_finished, duel, moved)
+        else:  # expired — nobody answered in time; cancelled — by the arranger or with its event
+            await safe(f"duel_{what}", notifier.duel_closed, duel, what)
     # 19.11: a broadcast's read deadline passed — the unread ones get the fine the author set (once per broadcast)
     for done in await safe("ack_fine", broadcasts.enforce_deadlines, conn, notifier, now) or []:
         ran.append(f"ack_fine:{done['broadcast']}x{done['fined']}")

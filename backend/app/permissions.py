@@ -101,6 +101,10 @@ CAN = {
     "lp": {OWNER, ADMIN, TRAINER},  # LP operations and history within manages (a trainer — their network)
     "achievements": {OWNER},        # the achievements catalog and reward templates — owner only
     "achievement_confirm": {OWNER, ADMIN, TRAINER},  # confirm an achievement claim (a trainer — manages)
+    "duels": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 10.12: «Дуэль» for their own people (a trainer — their network, an
+    # instructor — their people); an employee — by the personal toggle «Дуэли — может устраивать». The grant alone
+    # doesn't widen the circle: for that there is duels_all
+    "duels_all": {OWNER, ADMIN},       # 10.12: duels between any two people of the team, not only one's own
 }
 
 # 30.11: personal grants live in user_grants (a list of capabilities in user["grants"]). Everything except
@@ -112,8 +116,9 @@ GRANTABLE = (frozenset(CAN) | {"lp_manage"}) - {"roles", "grants", "ladder", "lp
 # these grants only the owner may give or take (LADDER «Управление LP», docs/tz-ladder.md §8.4)
 OWNER_ONLY_GRANTS = {"lp_manage"}
 
-# a granted capability may open related ones: «Рассылка всем» also opens the «Рассылка» section itself
-GRANT_IMPLIES = {"broadcast_all": ("broadcast_network",)}
+# a granted capability may open related ones: «Рассылка всем» also opens the «Рассылка» section itself; the toggle
+# «Дуэли — вся команда» without the right to arrange them would promise what the person can't do (10.12)
+GRANT_IMPLIES = {"broadcast_all": ("broadcast_network",), "duels_all": ("duels",)}
 
 # the granting UI reads this catalog (GET /api/admin/grants-catalog): Russian title, hint, group
 GRANT_GROUPS = ("Финансы", "Смены и график", "Люди", "Связь", "Настройки и материалы")
@@ -141,7 +146,9 @@ GRANT_CATALOG = {
     "block": ("Блокировка", "Блокировать и разблокировать сотрудников, скрывать из команды", "Люди"),
     "delete_accounts": ("Удаление аккаунтов", "Полное удаление аккаунта сотрудника со всеми данными — безвозвратно", "Люди"),
     "networks": ("Сети", "Создание и правка сетей, привязка тренеров и инструкторов", "Люди"),
-    "all_people": ("Цели и события всей команды", "Общекомандные цели и события, не только своей сети", "Люди"),
+    "all_people": ("События и цели — вся команда", "Общекомандные события и цели, не только своей сети", "Люди"),
+    "duels": ("Дуэли — может устраивать", "Устраивать дуэли для своих людей: вызов, приём заявок, ставка", "Люди"),
+    "duels_all": ("Дуэли — вся команда", "Устраивать дуэли между любыми сотрудниками, не только своими людьми", "Люди"),
     "invites": ("Приглашения", "Инвайты, QR-коды и обновление ссылок доступа", "Люди"),
     "access_log": ("Попытки доступа", "Журнал попыток входа и восстановление доступа", "Люди"),
     "groups": ("Группы Telegram", "«Предзакреп» / «Основная команда»: режимы и состав", "Люди"),

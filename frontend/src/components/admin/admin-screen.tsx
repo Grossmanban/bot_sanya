@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   CalendarCheck, CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
-  Lock, MapPin, Megaphone, PhoneCall, RefreshCw, Search, Settings, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
+  Lock, MapPin, Megaphone, PhoneCall, RefreshCw, Search, Settings, Swords, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -44,6 +44,7 @@ import { NetworksSection } from "./networks-section";
 import { PayoutsSection } from "../finance/payouts-section";
 import { GoalsSection } from "../goals/goals";
 import { EventsAdmin } from "../events/events-admin";
+import { DuelsAdmin } from "./duels-section";
 import { ExportCard, PointsSection, SettingsSection } from "./admin-extra";
 import { AssignSection } from "./assign-section";
 import { LimitsSection } from "./limits-section";
@@ -58,7 +59,7 @@ import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
 
-type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -86,6 +87,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "calllist", label: "Обзвон", need: "schedule" },
   { id: "goals", label: "Цели", need: "review" },
   { id: "events", label: "События", need: "review" },
+  // 10.12: «Дуэли» — one employee against another by consent; managers for their people, employees by the toggles
+  { id: "duels", label: "Дуэли", need: "duels" },
   { id: "networks", label: "Сети", need: "registrations" },
   { id: "points", label: "Точки", need: "points" },
   { id: "alice", label: "Алиса", need: "alice" },
@@ -105,12 +108,12 @@ const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts"] },
   { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
-  { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events"] },
+  { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events", "duels"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
 ];
 // «Решения» is shown to whoever decides anything at all (the same capabilities pending.counts looks at)
 const DECIDES: Capability[] = ["review", "schedule", "registrations", "global_actual", "approve_fines", "fine_direct",
-  "profiles", "money", "alice", "settings", "ladder", "achievement_confirm"];
+  "profiles", "money", "alice", "settings", "ladder", "achievement_confirm", "duels"];
 const RED: Section[] = ["reports", "discipline"];
 const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s))!.id;
 
@@ -237,6 +240,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "payouts": return <PayoutsSection />;
       case "goals": return <GoalsSection me={me} />;
       case "events": return <EventsAdmin me={me} />;
+      case "duels": return <DuelsAdmin me={me} />;
       case "points": return <PointsSection />;
       case "access": return <AccessSection />;
       case "groups": return <GroupsSection />;
@@ -355,7 +359,7 @@ function Count({ n, active, red }: { n: number; active: boolean; red: boolean })
 // 09.12: the icons of the sections on the manager's home — the waiting decisions and the short way to the main ones
 const SECTION_ICON: Partial<Record<Section, LucideIcon>> = {
   team: Users, calllist: PhoneCall, onboarding: GraduationCap, reports: FileText, discipline: TriangleAlert, day: CalendarDays,
-  actual: CalendarCheck, limits: Lock, payouts: Wallet, penalties: Wallet, events: Trophy, goals: Target,
+  actual: CalendarCheck, limits: Lock, payouts: Wallet, penalties: Wallet, events: Trophy, goals: Target, duels: Swords,
   assign: MapPin, analytics: TrendingUp, broadcast: Megaphone, settings: Settings,
 };
 const SHORT: Partial<Record<Section, string>> = { assign: "Точки", analytics: "Аналитика", broadcast: "Рассылка", settings: "Настройки" };

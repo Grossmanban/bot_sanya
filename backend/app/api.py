@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, calllist, contacts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import achievements, analytics, assign, ladder, limits, lp, recruiting
+from . import achievements, analytics, assign, duels, ladder, limits, lp, recruiting
 from . import alice, manuals, notify, ocr, pending, products, profiles, reports, templates, training, violations
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -487,6 +487,31 @@ class RaffleSpin(BaseModel):
 
 class RaffleBonus(BaseModel):
     amount: int
+    idempotency_key: str
+
+
+class DuelBody(BaseModel):
+    """10.12: a challenge to two people — where the result comes from, the format and the stake."""
+    title: str
+    user_a: int
+    user_b: int
+    source: str = "entries"         # entries | report | event
+    format: str = "most"            # first | most (an event duel is always «who makes more»)
+    stake_type: str = "none"        # none | fine | transfer | prize
+    stake_amount: int | None = None  # units of a fine or rubles of a transfer
+    stake_text: str | None = None   # the manager's own prize
+    description: str | None = None
+    photo_file_id: str | None = None
+    starts_at: str | None = None    # entries: both; report: only the finish; event: taken from the event
+    ends_at: str | None = None
+    target: int | None = None       # the goal of a race
+    event_id: int | None = None
+    report_date: str | None = None  # the shift day of a report duel
+    idempotency_key: str
+
+
+class DuelCancel(BaseModel):
+    reason: str | None = None
     idempotency_key: str
 
 
@@ -1160,6 +1185,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             "user": public_user(user),
             "role_title": perms.ROLE_TITLES[perms.role_of(user)],
             "events": len(events.visible(conn, user)),
+            # 10.12: the duels of this person — the «События» tab holds both
+            "duels": len(duels.mine(conn, user)),
             "network": (networks.get(conn, user["network_id"]) or {}).get("name") if user["network_id"] else None,
             "capabilities": perms.capabilities(user),
             # ТЗ 27.10 §28: «Работа» shows only the products the person has access to
@@ -1698,6 +1725,67 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if not media.verify(entry_id, exp, sig, kind="event"):
             raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
         entry = events.get_entry(conn, entry_id)
+        found = await notifier.fetch_photo(entry["photo_file_id"]) if entry else None
+        if found is None:
+            raise svc.ServiceError("Фото недоступно", 404, "not_found")
+        return Response(found[0], media_type=found[1], headers={"Cache-Control": "private, max-age=3600"})
+
+    # 10.12: «Дуэль» — one against one by consent: the answer to the challenge, the result, the duel's picture
+
+    @api.get("/duels")
+    async def my_duels(user: dict = Depends(current_user)):
+        return {"items": [duels.view(conn, d, user) for d in duels.mine(conn, user)]}
+
+    @api.get("/duels/{duel_id}")
+    async def my_duel(duel_id: int, user: dict = Depends(current_user)):
+        return {"duel": duels.view(conn, duels.readable(conn, user, duel_id), user)}
+
+    @api.post("/duels/{duel_id}/accept")
+    async def accept_duel(duel_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        duel, changed = duels.accept(conn, user, duel_id, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.duel_answered(duel, svc.get_user(conn, user["id"]), refused=False))
+        return {"duel": duels.view(conn, duel, user), "changed": changed}
+
+    @api.post("/duels/{duel_id}/decline")
+    async def decline_duel(duel_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        duel, changed = duels.decline(conn, user, duel_id, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.duel_answered(duel, svc.get_user(conn, user["id"]), refused=True))
+        return {"duel": duels.view(conn, duel, user), "changed": changed}
+
+    @api.post("/duels/{duel_id}/entries")
+    async def duel_entry(duel_id: int, request: Request, value: int = Query(...), idempotency_key: str = Query(...),
+                         user: dict = Depends(current_user)):
+        if svc._seen(conn, idempotency_key):
+            return {"duel": duels.view(conn, duels.readable(conn, user, duel_id), user), "changed": False}
+        duel = duels.readable(conn, user, duel_id)
+        duels.check_submit(conn, duel, user, now_local())  # before the upload: nothing goes to Telegram for nothing
+        if duel["format"] == "first" and value < duel["target"]:
+            raise svc.ServiceError(f"Цель дуэли — {duel['target']} шт.", 409, "below_target")
+        data, ext = await read_photo(request, required=True)
+        file_id = await notifier.store_photo(user["telegram_id"], data, ext,
+                                             f"⚔️ Ваша заявка в дуэли «{duel['title']}»: {value} шт.")
+        entry, changed = duels.submit(conn, user, duel_id, value, file_id, idempotency_key)
+        if changed:
+            notifier.spawn(notifier.duel_entry(entry))
+        return {"duel": duels.view(conn, duels.get(conn, duel_id), user), "changed": changed}
+
+    @api.get("/media/duel/{duel_id}")
+    async def duel_photo(duel_id: int, exp: int, sig: str):
+        if not media.verify(duel_id, exp, sig, kind="duel"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        duel = duels.get(conn, duel_id)
+        found = await notifier.fetch_photo(duel["photo_file_id"]) if duel and duel["photo_file_id"] else None
+        if found is None:
+            raise svc.ServiceError("Фото недоступно", 404, "not_found")
+        return Response(found[0], media_type=found[1], headers={"Cache-Control": "private, max-age=3600"})
+
+    @api.get("/media/duel_entry/{entry_id}")
+    async def duel_entry_photo(entry_id: int, exp: int, sig: str):
+        if not media.verify(entry_id, exp, sig, kind="duel_entry"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        entry = duels.get_entry(conn, entry_id)
         found = await notifier.fetch_photo(entry["photo_file_id"]) if entry else None
         if found is None:
             raise svc.ServiceError("Фото недоступно", 404, "not_found")
@@ -2815,6 +2903,52 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             notifier.spawn(notifier.tx_created(result["tx"], admin))
         return {"event": event_admin_view(events.get(conn, event_id), admin), "tx": finance.public(result["tx"]),
                 "changed": result["changed"]}
+
+    # 10.12: «Дуэль» — a challenge to two people, the results on check, the stake
+
+    @api.get("/admin/duels")
+    async def admin_duels(admin: dict = Depends(staff("duels"))):
+        return {"items": [duels.view(conn, d, admin) for d in duels.managed(conn, admin)],
+                "pending": duels.pending_entries(conn, admin), "events": duels.event_options(conn, admin)}
+
+    @api.post("/admin/duels")
+    async def admin_duel_create(body: DuelBody, admin: dict = Depends(staff("duels"))):
+        duel = duels.create(conn, admin, title=body.title, source=body.source, format=body.format,
+                            stake_type=body.stake_type, key=body.idempotency_key, user_a=body.user_a, user_b=body.user_b,
+                            description=body.description, photo_file_id=body.photo_file_id,
+                            starts_at=when(body.starts_at), ends_at=when(body.ends_at), target=body.target,
+                            event_id=body.event_id,
+                            report_date=svc.parse_date(body.report_date) if body.report_date else None,
+                            stake_amount=body.stake_amount, stake_text=body.stake_text)
+        if duel["status"] == "offered":  # a repeated request returns the duel made before — nobody is called twice
+            notifier.spawn(notifier.duel_created(duel))
+        return {"duel": duels.view(conn, duel, admin)}
+
+    @api.post("/admin/duel-entries/{entry_id}/review")
+    async def admin_duel_review(entry_id: int, body: EntryReview, admin: dict = Depends(staff("duels"))):
+        result = duels.review(conn, admin, entry_id, body.approve, body.reason, body.idempotency_key)
+        if result.changed:
+            notifier.spawn(notifier.duel_entry_reviewed(result, admin))
+            if result.finished:  # the race is over: the stake moves at once, the result goes out with it
+                settled = duels.apply_stake(conn, result.finished)
+                notifier.spawn(notifier.duel_finished(settled["duel"], settled["txs"] if settled["changed"] else None))
+        return {"duel": duels.view(conn, duels.get(conn, result.duel["id"]), admin), "changed": result.changed}
+
+    @api.post("/admin/duels/{duel_id}/cancel")
+    async def admin_duel_cancel(duel_id: int, body: DuelCancel, admin: dict = Depends(staff("duels"))):
+        duel, changed = duels.cancel(conn, admin, duel_id, body.reason, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.duel_closed(duel, "cancelled", admin))
+        return {"duel": duels.view(conn, duel, admin), "changed": changed}
+
+    @api.post("/admin/duels/{duel_id}/stake")
+    async def admin_duel_stake(duel_id: int, body: KeyOnly, admin: dict = Depends(staff("duels"))):
+        """The stake by hand — when it couldn't move by itself (the arranger left or lost the right)."""
+        result = duels.stake(conn, admin, duel_id, body.idempotency_key)
+        if result["changed"]:
+            for tx in result["txs"]:
+                notifier.spawn(notifier.tx_created(tx, admin))
+        return {"duel": duels.view(conn, result["duel"], admin), "changed": result["changed"]}
 
     # ------------------------------------------------------------ goals (ТЗ модуль 5)
 

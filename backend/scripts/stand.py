@@ -38,7 +38,7 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, events, limits, lp, networks, reports, training, violations  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, duels, events, limits, lp, networks, reports, training, violations  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -243,6 +243,54 @@ def seed(conn) -> dict:
         scored(waiting, who, value, at(day(-1), hhmm))
     scored(waiting, dmitry, 20, at(day(-1), "16:00"), ok=False)            # the screenshot wasn't accepted — out of the wheel
     events.finish_due(conn, at(day(-1), "19:00"))
+    # 10.12: «Дуэль» — the demo employee is in six. A race that waits for his own answer; one by entries where he can
+    # send a result right now (10 to 13); one by yesterday's report (he leads 24:0); one by entries with a fine at
+    # stake (his last result is on check); one tied to the live event (he is behind); and one he won the day before
+    # yesterday — a text prize, no money
+    def duel(title: str, one: dict, two: dict, made: datetime, **kw) -> dict:
+        return duels.create(conn, owner, title=title, user_a=one["id"], user_b=two["id"], key=svc.new_key(), now=made,
+                            **kw)
+
+    def sent(duel: dict, who: dict, value: int, moment: datetime) -> None:
+        entry, _ = duels.submit(conn, who, duel["id"], value, "photo-file-id", svc.new_key(), moment)
+        duels.review(conn, owner, entry["id"], True, None, svc.new_key(), moment + timedelta(minutes=3))
+
+    won = duel("Дуэль дня", artem, maria, at(day(-2), "16:00"), source=duels.ENTRIES, format=duels.MOST,
+               stake_type=duels.PRIZE, stake_text="энергетик", starts_at=at(day(-2), "17:00"),
+               ends_at=at(day(-2), "22:00"), description="Кто сделает больше за вечер. Проигравший приносит победителю энергетик.")
+    for who, hhmm in ((maria, "16:10"), (artem, "16:20")):
+        duels.accept(conn, who, won["id"], svc.new_key(), at(day(-2), hhmm))
+    for who, value, hhmm in ((artem, 12, "18:00"), (maria, 9, "18:30"), (artem, 11, "20:00"), (maria, 10, "21:00")):
+        sent(won, who, value, at(day(-2), hhmm))
+    duels.due(conn, at(day(-2), "22:20"))                                   # 23 to 19 — the prize is his
+    tied = duel("Дуэль на марафоне", artem, pyotr, now, source=duels.EVENT, format=duels.MOST, event_id=live["id"],
+                stake_type=duels.NONE, description="Считается подтверждённое в «Дневном марафоне». Сдавать ничего не нужно.")
+    sparring = duel("Вечерний спарринг", artem, dmitry, start - timedelta(minutes=15), source=duels.ENTRIES,
+                    format=duels.MOST, stake_type=duels.FINE, stake_amount=5, starts_at=start,
+                    ends_at=now + timedelta(hours=2, minutes=50), description="Кто сделает больше до конца дня.")
+    race = duel("Гонка до 30", maria, artem, now, source=duels.ENTRIES, format=duels.FIRST, target=30,
+                stake_type=duels.NONE, starts_at=now + timedelta(hours=3), ends_at=now + timedelta(hours=8),
+                description="Кто первым сделает 30 шт. и подтвердит скриншот.")
+    by_report = duel("Вчерашний отчёт", pyotr, artem, now, source=duels.REPORT, format=duels.MOST, report_date=day(-1),
+                     ends_at=at(day(1), "23:59"), stake_type=duels.NONE,
+                     description="Считается принятый отчёт за смену. Сдавать ничего не нужно.")
+    sprint = duel("Утренний спурт", olga, artem, now - timedelta(hours=1, minutes=15), source=duels.ENTRIES,
+                  format=duels.MOST, stake_type=duels.NONE, starts_at=now - timedelta(hours=1),
+                  ends_at=now + timedelta(minutes=55), description="Кто больше сделает за отведённое время.")
+    for who, minutes in ((dmitry, 12), (artem, 8)):                         # both said yes before the start
+        duels.accept(conn, who, sparring["id"], svc.new_key(), start - timedelta(minutes=minutes))
+    for who, value, minutes in ((artem, 8, 105), (dmitry, 6, 95), (artem, 10, 50), (dmitry, 8, 40)):
+        sent(sparring, who, value, start + timedelta(minutes=minutes))       # 18 to 14
+    duels.submit(conn, artem, sparring["id"], 7, "photo-file-id", svc.new_key(),
+                 start + timedelta(minutes=125))                            # on check — the card for the staff
+    for who, minutes in ((olga, 70), (artem, 68)):
+        duels.accept(conn, who, sprint["id"], svc.new_key(), now - timedelta(minutes=minutes))
+    for who, value, minutes in ((olga, 13, 40), (artem, 10, 20)):
+        sent(sprint, who, value, now - timedelta(minutes=minutes))           # 13 to 10 — he may send again
+    for who in (pyotr, artem):                                              # the event duel and the report one are on
+        duels.accept(conn, who, tied["id"], svc.new_key(), now)
+        duels.accept(conn, who, by_report["id"], svc.new_key(), now)
+    duels.accept(conn, maria, race["id"], svc.new_key(), now)               # the employee hasn't answered yet
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)
     return {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}

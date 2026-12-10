@@ -87,6 +87,30 @@ personal}` — норма недели, сколько выходов запис
 Заявка (`POST …/entries`): в гонке и в колесе число не меньше цели/порога (409 `below_target`); кто уже в колесе, повторно
 не подаёт (409 `already_in_raffle`).
 
+**10.12, дуэли ([[27 - Дуэли]]).** `GET /api/duels` → `{items: [дуэль…]}` — дуэли человека (ждущая его ответа — первой,
+дальше открытые, новые раньше; завершённые держатся в списке `feed_hide_after_days` дней, несостоявшиеся — сутки);
+`GET /api/duels/{id}` → `{duel}` (404 чужая). `POST /api/duels/{id}/accept` и `…/decline` `{idempotency_key}` →
+`{duel, changed}`; повтор того же запроса ничего не меняет, даже когда дуэль уже закрылась. `POST /api/duels/{id}/entries?value=&idempotency_key=`
+(raw-тело — скриншот, как у заявки события) → `{duel, changed}`: только по заявкам (`source = entries`), только пока идёт,
+одна заявка на проверке за раз, со статусом «Работаю», в гонке — число не меньше цели (409 `below_target`). Отказы: 404
+`not_found`; 409 `closed` (не ждёт ответа / уже завершена), `expired` (время на ответ вышло), `already_accepted`,
+`not_started`, `over`, `pending` (предыдущая заявка ещё на проверке), `nothing_to_submit` (по отчёту и событию сдавать
+нечего). Картинки: `GET /api/media/duel/{id}` (картинка дуэли), `GET /api/media/duel_entry/{id}` (скриншот заявки) —
+подписанные ссылки, как остальные медиа. `GET /api/me`: поле `duels` — сколько у человека дуэлей (вкладка «События» видна,
+если есть событие или дуэль).
+
+Карточка дуэли (`duels.view`): `id`, `title`, `description`, `description_html`, `photo_url`, `created_at`, `starts_at`,
+`ends_at`, `accept_until`, `status` (`offered`/`active`/`finished`/`declined`/`expired`/`cancelled`), `phase` для экрана —
+`offered` (ждёт ответа) | `upcoming` (оба согласны, до старта) | `live` | `review` (время вышло, последние результаты на
+проверке) | `finished` | `declined` | `expired` | `cancelled`; `version`, `source`, `format`, `target`, `rule` («Кто первым
+сделает 30 шт. — по заявкам»), `how_to_win`, `report_date`, `event {id, title, status}`; `a` и `b` — соперники
+`{user_id, name, accepted, score, pending, won, lost}` (сопернику другой показан как «Имя Ф.», руководителю — ФИО);
+`stake {type, amount, text, line}`; `stake_outcome` (после финиша: «Штраф 3 шт. — начислен», «Ставка не начислена: …»);
+`stake_txs`; `result` (`win`/`draw`/`none`), `winner_id`, `finished_at`, `reason`, `server_now`, `can_manage`; `entries[]` —
+результаты (руководителю — все, сопернику — только свои; `elapsed_min` — минут от старта дуэли до подачи); `my` — для
+соперника: `accepted`, `rival_accepted`, `rival_refused`, `rival_name`, `can_answer`, `score`, `rival_score`, `pending`,
+`can_submit`, `not_working`, `won`, `lost`; для руководителя — `null`.
+
 ## «Работа» (продукты; `{product}` = alice | plus)
 
 > [!warning] 18.11: раздел выключен — `products.PRODUCTS_ENABLED = False`; все маршруты «Работы», «Алисы» и
@@ -219,6 +243,22 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 1–180 минут после «Позвать»). Колесо, которое уже крутилось, не перезапускается (409 `raffle_spun`) — событие можно
 «Повторить» новым. События журнала: `EVENT_RAFFLE_INVITED`, `EVENT_RAFFLE_SPUN`, `EVENT_PRIZE_PAID`.
 
+**10.12, дуэли ([[27 - Дуэли]])** — право `duels`; круг дуэлей — свои люди, у владельца/администратора и тумблера
+«Дуэли — вся команда» — вся команда (`duels.can_manage`):
+
+| Маршрут | Тело | Что делает | Отказы |
+|---|---|---|---|
+| `GET /api/admin/duels` | — | `{items}` — дуэли, которыми руководит смотрящий (открытые раньше, новые раньше, до 100); `{pending}` — результаты на проверке (`name`, `value`, `elapsed_min`, `photo_url`, `duel`, `duel_id`); `{events}` — события, к которым можно привязать новую дуэль | — |
+| `POST /api/admin/duels` | `{title, user_a, user_b, source: entries\|report\|event, format: first\|most, stake_type: none\|fine\|transfer\|prize, stake_amount?, stake_text?, target?, starts_at?, ends_at?, event_id?, report_date?, description?, photo_file_id?, idempotency_key}` | вызов двум сотрудникам; обоим уходит сообщение с кнопкой. По заявкам — старт не раньше текущего времени, таймер от минуты до месяца; по отчёту — день не позже сегодня и не старше 30 дней, `ends_at` — «итог не позже»; по событию — времена берутся у события | 403 `forbidden` (без права; соперник не из своих людей; штраф без `fine_direct`/`fine_request`; перевод не владельцем/администратором); 422 `title_required`, `bad_source`, `bad_format`, `target_required` (для гонки), `bad_rival` (не сотрудник, руководитель, скрытый, один и тот же), `bad_range`, `bad_date`, `bad_stake`, `bad_amount`, `stake_text`, `not_eligible` (не участвует в событии); 409 `no_event` |
+| `POST /api/admin/duel-entries/{id}/review` | `{approve, reason?, idempotency_key}` | подтвердить (засчитывается) или отклонить (причина обязательна) результат; подтверждённый результат, достигший цели гонки, завершает дуэль сразу — с итогом и ставкой | 409 `already_decided` («Уже решено: … — кто и когда»), `closed`; 422 `reason_required` |
+| `POST /api/admin/duels/{id}/cancel` | `{reason?, idempotency_key}` | отменить, пока ждёт ответа или идёт: без результата и ставки, уведомление соперникам | 409 `closed` (уже завершена) |
+| `POST /api/admin/duels/{id}/stake` | `{idempotency_key}` | «Начислить ставку» руками, когда она не начислилась сама (устроивший уволен или потерял право) | 409 `no_stake`, `already_paid`, `stake_failed` (всё ещё некому); 403 |
+
+Ответ действий — `{duel}` или `{duel, changed}`. `GET /api/admin/pending`: ключ `duels_pending`. Каталог грантов
+`GET /api/admin/grants-catalog`: `duels` («Дуэли — может устраивать»), `duels_all` («Дуэли — вся команда»), `all_people`
+переименован в «События и цели — вся команда». События журнала: `DUEL_CREATED`, `DUEL_ACCEPTED`, `DUEL_DECLINED`,
+`DUEL_CANCELLED`, `DUEL_ENTRY`, `DUEL_ENTRY_CONFIRMED`, `DUEL_ENTRY_REJECTED`, `DUEL_FINISHED`, `DUEL_STAKE`, `DUEL_TRANSFER`.
+
 ## Админ: онбординг и обучение
 
 `GET /api/admin/onboarding` (18.11: у тренеров в `trainers` — `role` для приоритета в списке; 19.11: в анкетах
@@ -307,6 +347,10 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-11 (вторая машина, «Дуэль») — сотруднику: `GET /api/duels`, `GET /api/duels/{id}`,
+  `POST /api/duels/{id}/accept|decline|entries`, `GET /api/media/duel/{id}`, `GET /api/media/duel_entry/{id}`, поле `duels`
+  в `GET /api/me`; руководителю: `GET/POST /api/admin/duels`, `POST /api/admin/duel-entries/{id}/review`,
+  `POST /api/admin/duels/{id}/cancel|stake`, ключ `duels_pending`; карточка дуэли (`duels.view`) — [[27 - Дуэли]].
 - 2026-12-10 (вечер, налог v2) — `lazy-history`: дни по правилу своего дня (v2 — ниже порога ИЛИ запроса), поле
   `tolerance`; настройка `lazy_day_tolerance` (percent 0–100, по умолчанию 5, право `money`) в `PATCH /admin/settings`;
   копилка считается с границей `raw:lazy_rule_v2_since` (миграция 73) — [[06 - Финансы, ставки и вычеты]].

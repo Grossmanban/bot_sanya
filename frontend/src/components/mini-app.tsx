@@ -127,9 +127,9 @@ export function MiniApp() {
   // a button in the bot may open a place: «🏁 Проверить в приложении» → Админ → События (a non-staff falls back below)
   const [shown, setTabState] = useState<Tab>(() => {
     const link = takeLink();
-    if (link?.open === "events") {
-      writeSession("admin-section", "events");
-      writeSession("admin-group:products", "events");
+    if (link?.open === "events" || link?.open === "duels") {  // 10.12: «Проверить в приложении» — Админ → Дуэли too
+      writeSession("admin-section", link.open);
+      writeSession("admin-group:products", link.open);
       writeSession("tab", "admin");
       return "admin";
     }
@@ -137,7 +137,8 @@ export function MiniApp() {
       writeSession("tab", "schedule");
       return "schedule";
     }
-    if (link?.open === "event") {  // 10.12: «Смотреть розыгрыш» — the event itself opens in «События»
+    if (link?.open === "event" || link?.open === "duel") {
+      // 10.12: «Смотреть розыгрыш» — the event itself opens in «События»; «Вас вызывают на дуэль» — the duel in its second half
       writeSession("tab", "events");
       return "events";
     }
@@ -233,9 +234,10 @@ export function MiniApp() {
   } else {
     const user = me.user;
     const staff = isStaff(user);
-    // the events tab appears while there is an active (or just finished) event for this person
+    // the events tab appears while there is an active (or just finished) event for this person — or a duel (10.12)
     // «Работа» appears with access to at least one product (ТЗ 27.10 §28)
-    const tabs = TABS.filter((t) => (t.id !== "admin" || staff) && (t.id !== "events" || (me.events ?? 0) > 0)
+    const tabs = TABS.filter((t) => (t.id !== "admin" || staff)
+      && (t.id !== "events" || (me.events ?? 0) > 0 || (me.duels ?? 0) > 0)
       && (t.id !== "career" || !!me.ladder_enabled)
       && (t.id !== "work" || (me.products?.length ?? 0) > 0) && (t.id !== "training" || !!me.training || (me.manuals ?? 0) > 0))
       .map((t) => (t.id === "admin" ? { ...t, label: STAFF_TAB[user.role] } : t));

@@ -2211,3 +2211,68 @@ def _analytics_controls(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_analytics_controls)
+
+
+def _duels(conn: sqlite3.Connection) -> None:
+    """75 (10.12, просьба заказчика): «Дуэль» — один на один по согласию обоих (этап 3 плана 10.12).
+    duels: соперники user_a/user_b, источник результата source ('entries' — заявки со скриншотом внутри дуэли,
+    'report' — принятый отчёт за смену report_date, 'event' — подтверждённое в событии event_id), формат format
+    ('first' — кто первым сделает target, 'most' — кто больше за период), ставка stake_type ('none', 'fine' —
+    штраф в штуках, 'transfer' — перевод от проигравшего победителю, 'prize' — свой приз текстом stake_text),
+    stake_amount, согласие accepted_a_at/accepted_b_at, accept_until — до кого ждут ответа, статус status
+    ('offered' → 'active' → 'finished' | 'declined' | 'expired' | 'cancelled'), итог result ('win' | 'draw' |
+    'none') и winner_id, stake_tx — JSON-список проводок ставки, stake_error — почему ставка не начислилась.
+    duel_entries — заявки дуэли (число, скриншот, pending_review → confirmed | rejected)."""
+    conn.execute("""CREATE TABLE duels (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        title            TEXT NOT NULL,
+        description      TEXT,
+        description_html TEXT,
+        photo_file_id    TEXT,
+        created_by       INTEGER NOT NULL,
+        created_at       TEXT NOT NULL,
+        starts_at        TEXT NOT NULL,
+        ends_at          TEXT NOT NULL,
+        accept_until     TEXT NOT NULL,
+        user_a           INTEGER NOT NULL REFERENCES users(id),
+        user_b           INTEGER NOT NULL REFERENCES users(id),
+        source           TEXT NOT NULL CHECK (source IN ('entries','report','event')),
+        format           TEXT NOT NULL CHECK (format IN ('first','most')),
+        target           INTEGER,
+        event_id         INTEGER REFERENCES events(id),
+        report_date      TEXT,
+        stake_type       TEXT NOT NULL DEFAULT 'none' CHECK (stake_type IN ('none','fine','transfer','prize')),
+        stake_amount     INTEGER,
+        stake_text       TEXT,
+        accepted_a_at    TEXT,
+        accepted_b_at    TEXT,
+        status           TEXT NOT NULL DEFAULT 'offered'
+                         CHECK (status IN ('offered','active','finished','declined','expired','cancelled')),
+        winner_id        INTEGER REFERENCES users(id),
+        result           TEXT CHECK (result IN ('win','draw','none')),
+        finished_at      TEXT,
+        reason           TEXT,
+        stake_tx         TEXT,
+        stake_error      TEXT,
+        version          INTEGER NOT NULL DEFAULT 1,
+        key              TEXT NOT NULL UNIQUE
+    )""")
+    conn.execute("""CREATE TABLE duel_entries (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        duel_id        INTEGER NOT NULL REFERENCES duels(id),
+        user_id        INTEGER NOT NULL REFERENCES users(id),
+        attempt        INTEGER NOT NULL,
+        value          INTEGER NOT NULL CHECK (value > 0),
+        photo_file_id  TEXT NOT NULL,
+        status         TEXT NOT NULL DEFAULT 'pending_review'
+                       CHECK (status IN ('pending_review','confirmed','rejected')),
+        reason         TEXT,
+        submitted_at   TEXT NOT NULL,
+        reviewed_by    INTEGER,
+        reviewed_at    TEXT
+    )""")
+    conn.execute("CREATE INDEX ix_duel_entries_duel ON duel_entries (duel_id, status)")
+    conn.execute("CREATE INDEX ix_duels_status ON duels (status)")
+
+
+MIGRATIONS.append(_duels)

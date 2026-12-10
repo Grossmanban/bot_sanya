@@ -2636,6 +2636,165 @@ class Notifier:
             f"🎡 <b>КОЛЕСО УДАЧИ</b>\nСобытие: {escape(event['title'])}\nПобедитель: {who(user)}\n"
             f"Прокрут №{spin['spin']}" + ("" if spin["spun_by"] else " — по таймеру")))
 
+    # ------------------------------------------------------------ duels (10.12)
+
+    def _duel_terms(self, duel: dict) -> str:
+        """The conditions every message about a duel carries: the rule, how to win, the time, the stake."""
+        from . import duels
+
+        return (f"{escape(duels.rule(self.conn, duel))}\n⚔️ {escape(duels.how_to_win(self.conn, duel))}\n"
+                f"⏱ {_shown('starts_at', duel['starts_at'])} – {_shown('ends_at', duel['ends_at'])}\n"
+                f"🎯 Ставка: {escape(duels.stake_line(duel))}")
+
+    def _duel_markup(self, duel: dict, text: str = "⚔️ Открыть дуэль") -> InlineKeyboardMarkup | None:
+        """The button opens this very duel in the app (`?open=duel&id=…`): the answer and the result are given here."""
+        if not settings.webapp_url.startswith("https://"):
+            return None
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text=text, web_app=WebAppInfo(url=app_link(open="duel", id=duel["id"])))]])
+
+    def _duel_people(self, duel: dict) -> list[dict]:
+        """Both rivals and the arranger — each once."""
+        from . import duels
+
+        people = [svc.get_user(self.conn, i) for i in (duel["user_a"], duel["user_b"])]
+        people.append(svc.get_user_by_tg(self.conn, duel["created_by"]))
+        out, seen = [], set()
+        for user in people:
+            if user is not None and user["telegram_id"] not in seen:
+                seen.add(user["telegram_id"])
+                out.append(user)
+        return out
+
+    async def duel_created(self, duel: dict) -> int:
+        """The challenge to both rivals: against whom, the terms, the stake — and until when to answer."""
+        from . import duels
+
+        sent = 0
+        for user_id in (duel["user_a"], duel["user_b"]):
+            user = svc.get_user(self.conn, user_id)
+            other = svc.get_user(self.conn, duels.rival_of(duel, user_id))
+            if user is None or other is None:
+                continue
+            text = (f"⚔️ <b>Вас вызывают на дуэль «{escape(duel['title'])}»</b>\n"
+                    f"Против: {escape(svc.short_name(other))}\n{self._duel_terms(duel)}\n"
+                    f"Ответьте до {_shown('starts_at', duel['accept_until'])} — без ответа дуэль не состоится.")
+            if duel["description_html"] or duel["description"]:
+                text += "\n\n" + (duel["description_html"] or escape(duel["description"]))
+            sent += await self._deliver(user["telegram_id"], text, duel["photo_file_id"],
+                                        self._duel_markup(duel, "⚔️ Ответить на вызов")) is not None
+            await asyncio.sleep(0.05)
+        return sent
+
+    async def duel_answered(self, duel: dict, user: dict, refused: bool) -> None:
+        """The arranger learns of the answer; a refusal is told to the other rival too — the duel is off. When
+        both have said yes, both are told the duel is on."""
+        from . import duels
+
+        title, name = escape(duel["title"]), escape(svc.full_name(user))
+        other = svc.get_user(self.conn, duels.rival_of(duel, user["id"]))
+        maker = svc.get_user_by_tg(self.conn, duel["created_by"])
+        if refused:
+            text = f"❌ Дуэль «{title}» не состоится: {name} — отказ."
+            for chat in dict.fromkeys(u["telegram_id"] for u in (maker, other) if u is not None):
+                await self.send(chat, text)
+            return
+        if maker is not None and maker["telegram_id"] != user["telegram_id"]:
+            left = f" Ждём ответа: {escape(svc.full_name(other))}." if duel["status"] != "active" and other else ""
+            await self.send(maker["telegram_id"], f"✅ Дуэль «{title}»: {name} — согласие.{left}")
+        if duel["status"] == "active":
+            await self.duel_started(duel)
+
+    async def duel_started(self, duel: dict) -> int:
+        """Both said yes: the duel is on — from now, or from the start time."""
+        from . import duels
+
+        runs = duels._dt(duel["starts_at"]) <= now_local()
+        text = (f"⚔️ <b>Дуэль «{escape(duel['title'])}» действует</b> — вы оба согласны.\n"
+                + ("Она уже идёт." if runs else f"Начало: {_shown('starts_at', duel['starts_at'])}.")
+                + f"\n{self._duel_terms(duel)}")
+        if duel["source"] == duels.ENTRIES:
+            text += "\nРезультат сдавайте здесь, в приложении."
+        markup = self._duel_markup(duel, "⚔️ Сдать результат" if duel["source"] == duels.ENTRIES else "⚔️ Открыть дуэль")
+        sent = 0
+        for user_id in (duel["user_a"], duel["user_b"]):
+            user = svc.get_user(self.conn, user_id)
+            if user is not None:
+                sent += await self.send(user["telegram_id"], text, markup)
+                await asyncio.sleep(0.05)
+        return sent
+
+    async def duel_entry(self, entry: dict) -> None:
+        """A result waits for the arranger's check: the screenshot and the button opening «Админ → Дуэли»."""
+        from . import duels
+
+        duel, user = duels.get(self.conn, entry["duel_id"]), svc.get_user(self.conn, entry["user_id"])
+        maker = svc.get_user_by_tg(self.conn, duel["created_by"]) if duel else None
+        if duel is None or user is None or maker is None:
+            return
+        text = (f"⚔️ <b>Заявка в дуэли «{escape(duel['title'])}»</b>\n{who(user)}: <b>{entry['value']} шт.</b>"
+                "\nПодтвердить или отклонить — в приложении.")
+        markup = None
+        if settings.webapp_url.startswith("https://"):  # 30.10, as with events: the decision is taken in the app
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="⚔️ Проверить в приложении", web_app=WebAppInfo(url=app_link(open="duels", id=duel["id"])))]])
+
+        await self._photo_or_text(maker["telegram_id"], entry["photo_file_id"], text, markup)
+
+    async def duel_entry_reviewed(self, result, actor: dict) -> None:
+        """The rival learns the decision on their result; a turned down one may be sent again while the duel runs."""
+        entry, duel = result.entry, result.duel
+        user = svc.get_user(self.conn, entry["user_id"])
+        if user is None:
+            return
+        if entry["status"] == "confirmed":
+            text = f"✅ Засчитано {entry['value']} шт. в дуэли «{escape(duel['title'])}»."
+        else:
+            text = (f"❌ Заявка в дуэли «{escape(duel['title'])}» отклонена.\nПричина: {escape(entry['reason'] or '')}"
+                    + ("\nОтправьте результат снова." if duel["status"] == "active" else ""))
+        await self.send(user["telegram_id"], text, self._duel_markup(duel))
+
+    async def duel_finished(self, duel: dict, moved: list[dict] | None = None) -> None:
+        """The result — to both rivals and the arranger. `moved` — the stake's transactions made just now: they go
+        through the usual money notices (to the people, to the archive, a trainer's fine — for approval)."""
+        from . import duels
+
+        winner = svc.get_user(self.conn, duel["winner_id"]) if duel["winner_id"] else None
+        verdict = (f"👑 Победитель: {escape(svc.full_name(winner))}" if winner is not None
+                   else "Ничья — ставка не применяется." if duel["result"] == "draw"
+                   else "До цели никто не дошёл — победителя нет.")
+        outcome = duels.stake_outcome(self.conn, duel)
+        text = f"⚔️ <b>Дуэль «{escape(duel['title'])}» завершена</b>\n{verdict}"
+        if outcome:
+            text += f"\n🎯 {escape(outcome[0].upper() + outcome[1:])}"
+        markup = self._duel_markup(duel)
+        for user in self._duel_people(duel):
+            await self.send(user["telegram_id"], text, markup)
+            await asyncio.sleep(0.05)
+        a, b = svc.get_user(self.conn, duel["user_a"]), svc.get_user(self.conn, duel["user_b"])
+        await self.archive(["дуэль"], (
+            f"⚔️ <b>ДУЭЛЬ «{escape(duel['title'])}» ЗАВЕРШЕНА</b>\n"
+            + (f"Победитель: {who(winner)}" if winner is not None else verdict)
+            + f"\nСоперники: {who(a) if a else '—'} и {who(b) if b else '—'}"
+            + (f"\nСтавка: {escape(outcome)}" if outcome else "")))
+        maker = svc.get_user_by_tg(self.conn, duel["created_by"])
+        for tx in moved or []:
+            await self.tx_created(tx, maker or {"telegram_id": duel["created_by"], "first_name": "", "last_name": ""})
+
+    async def duel_closed(self, duel: dict, what: str, actor: dict | None = None) -> None:
+        """A duel that didn't take place: no answer came in time (expired), or it was cancelled — by the arranger,
+        or together with its event."""
+        title = escape(duel["title"])
+        if what == "expired":
+            text = f"⌛ Дуэль «{title}» не состоялась — ответа не было до {_shown('starts_at', duel['accept_until'])}."
+        else:
+            text = f"❌ Дуэль «{title}» отменена."
+            if duel["reason"] and not duel["reason"].startswith("Отменил: "):
+                text += f"\nПричина: {escape(duel['reason'])}"
+        for user in self._duel_people(duel):
+            if actor is None or user["telegram_id"] != actor["telegram_id"]:  # who cancelled it knows
+                await self.send(user["telegram_id"], text)
+
     # ------------------------------------------------------------ the day's global actual (ТЗ 3.5)
 
     async def team_approved(self, shift: dict, report: dict | None = None) -> None:

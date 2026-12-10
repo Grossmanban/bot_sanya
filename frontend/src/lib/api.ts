@@ -87,7 +87,8 @@ export type Capability =
   | "bonus" | "pause" | "review" | "schedule" | "broadcast_all" | "broadcast_network" | "settings" | "points"
   | "registrations" | "export" | "raspred" | "all_people" | "forgive_fines" | "invites" | "access_log" | "groups"
   | "products" | "alice" | "profiles" | "contacts" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
-  | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage" | "analytics";
+  | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage" | "analytics"
+  | "duels" | "duels_all";
 
 /** ТЗ 27.10 §28: «Работа» — products a person has access to */
 export type Product = "alice" | "plus";
@@ -296,6 +297,8 @@ export interface Me {
   capabilities?: Capability[];
   network?: string | null;
   events?: number;
+  /** 10.12: the duels of this person — the «События» tab holds both halves */
+  duels?: number;
   /** a candidate (status pending): their questionnaire — none yet / returned to the reserve, or where it stands */
   application?: { status: ApplicationStatus; priority: boolean; training: { training_date: string | null;
     training_time: string | null; training_location: string | null } } | null;
@@ -666,6 +669,115 @@ export interface PendingEntry {
   pace?: number | null;
 }
 
+/** 10.12: «Дуэль» — one rival as the screen shows them: a manager sees the full name, a rival — «Имя Ф.». */
+export interface DuelSide {
+  user_id: number;
+  name: string;
+  accepted: boolean;
+  score: number;
+  /** results of theirs still waiting for the check */
+  pending: number;
+  won: boolean;
+  lost: boolean;
+}
+
+export interface DuelEntry {
+  id: number;
+  user_id: number;
+  name: string | null;
+  attempt: number;
+  value: number;
+  status: "pending_review" | "confirmed" | "rejected";
+  reason: string | null;
+  submitted_at: string;
+  /** minutes from the start of the duel to the result */
+  elapsed_min: number | null;
+  reviewed_at: string | null;
+  reviewer: string | null;
+  photo_url: string;
+}
+
+/** 10.12: «Дуэль» — a challenge to two people, on only with both «yes». */
+export interface Duel {
+  id: number;
+  title: string;
+  description: string | null;
+  description_html: string | null;
+  photo_url: string | null;
+  created_at: string;
+  starts_at: string;
+  ends_at: string;
+  /** the answer is waited for until then; a refusal or silence — and the duel doesn't take place */
+  accept_until: string;
+  status: "offered" | "active" | "finished" | "declined" | "expired" | "cancelled";
+  phase: "offered" | "upcoming" | "live" | "review" | "finished" | "declined" | "expired" | "cancelled";
+  version: number;
+  /** entries — by results sent inside the duel; report — by the accepted shift report; event — by an event */
+  source: "entries" | "report" | "event";
+  /** first — whoever makes the target first; most — whoever makes more by the finish */
+  format: "first" | "most";
+  target: number | null;
+  rule: string;
+  how_to_win: string;
+  report_date: string | null;
+  event: { id: number; title: string; status: string } | null;
+  a: DuelSide;
+  b: DuelSide;
+  stake: { type: "none" | "fine" | "transfer" | "prize"; amount: number | null; text: string | null; line: string };
+  /** after the finish: what became of the stake */
+  stake_outcome: string | null;
+  stake_txs: Tx[];
+  result: "win" | "draw" | "none" | null;
+  winner_id: number | null;
+  finished_at: string | null;
+  reason: string | null;
+  server_now: string;
+  can_manage: boolean;
+  /** a manager sees every result of the duel, a rival — only their own */
+  entries: DuelEntry[];
+  /** the half the signed-in duellist stands on; null for a manager who isn't one of the two */
+  my: null | {
+    accepted: boolean;
+    rival_accepted: boolean;
+    /** the rival gave it up (the one who refused knows it themselves) */
+    rival_refused: boolean;
+    rival_name: string;
+    can_answer: boolean;
+    score: number;
+    pending: boolean;
+    rival_score: number;
+    can_submit: boolean;
+    not_working: boolean;
+    won: boolean;
+    lost: boolean;
+  };
+}
+
+export type DuelChanges = {
+  title: string;
+  user_a: number;
+  user_b: number;
+  source?: Duel["source"];
+  format?: Duel["format"];
+  stake_type?: Duel["stake"]["type"];
+  /** units of a fine or rubles of a transfer */
+  stake_amount?: number | null;
+  stake_text?: string | null;
+  description?: string | null;
+  photo_file_id?: string | null;
+  /** entries: both; report: only the finish; event: taken from the event */
+  starts_at?: string | null;
+  ends_at?: string | null;
+  target?: number | null;
+  event_id?: number | null;
+  report_date?: string | null;
+};
+
+export type PendingDuelEntry = DuelEntry & { duel_id: number; duel: string };
+
+/** an event a duel can be tied to right now */
+export type DuelEventOption = { id: number; title: string; rule: string; starts_at: string; ends_at: string };
+
 export interface Goal extends Lifecycle {
   id: number;
   title: string;
@@ -892,6 +1004,8 @@ export type ReportCounts = {
   payment_changes?: number;
   unmarked?: number;
   events_pending?: number;
+  /** 10.12: the results of duels waiting for the check */
+  duels_pending?: number;
   /** 18.11: approved employees of no network — a decision for «Сети» → «Без сети» */
   no_network?: number;
   alice_moderation?: number;
@@ -2066,6 +2180,14 @@ export const api = {
   event: (id: number) => request<{ event: LiveEvent }>(`/api/events/${id}`),
   submitEntry: (id: number, value: number, photo: Blob, key: string) =>
     upload<{ event: LiveEvent; changed: boolean }>(`/api/events/${id}/entries?value=${value}&idempotency_key=${key}`, photo),
+  /** 10.12: «Дуэли» — the second half of the tab */
+  duels: () => request<{ items: Duel[] }>("/api/duels"),
+  duel: (id: number) => request<{ duel: Duel }>(`/api/duels/${id}`),
+  /** «Принять» / «Отказаться»: the duel is on only with the second «yes» */
+  answerDuel: (id: number, accept: boolean, key: string) =>
+    post<{ duel: Duel; changed: boolean }>(`/api/duels/${id}/${accept ? "accept" : "decline"}`, { idempotency_key: key }),
+  submitDuelEntry: (id: number, value: number, photo: Blob, key: string) =>
+    upload<{ duel: Duel; changed: boolean }>(`/api/duels/${id}/entries?value=${value}&idempotency_key=${key}`, photo),
   goals: () => request<{ items: Goal[] }>("/api/goals"),
   archive: () => request<{ events: LiveEvent[]; goals: Goal[] }>("/api/archive"),
   joinGoal: (id: number) => post<{ goal: Goal }>(`/api/goals/${id}/join`, {}),
@@ -2355,6 +2477,15 @@ export const api = {
       post<{ event: LiveEvent; changed: boolean }>(`/api/admin/events/${id}/raffle/spin`, { exclude_previous: excludePrevious, idempotency_key: key }),
     raffleBonus: (id: number, amount: number, key: string) =>
       post<{ event: LiveEvent; tx: Tx; changed: boolean }>(`/api/admin/events/${id}/raffle/bonus`, { amount, idempotency_key: key }),
+    /** 10.12: «Дуэли» — a challenge to two people, the results on check, the stake */
+    duels: () => request<{ items: Duel[]; pending: PendingDuelEntry[]; events: DuelEventOption[] }>("/api/admin/duels"),
+    createDuel: (body: DuelChanges, key: string) => post<{ duel: Duel }>("/api/admin/duels", { ...body, idempotency_key: key }),
+    reviewDuelEntry: (id: number, approve: boolean, reason: string | null, key: string) =>
+      post<{ duel: Duel; changed: boolean }>(`/api/admin/duel-entries/${id}/review`, { approve, reason, idempotency_key: key }),
+    cancelDuel: (id: number, reason: string | null, key: string) =>
+      post<{ duel: Duel; changed: boolean }>(`/api/admin/duels/${id}/cancel`, { reason, idempotency_key: key }),
+    /** the stake by hand — when it couldn't move by itself (the arranger left or lost the right) */
+    duelStake: (id: number, key: string) => post<{ duel: Duel; changed: boolean }>(`/api/admin/duels/${id}/stake`, { idempotency_key: key }),
     goals: () => request<{ items: Goal[]; prize_types: string[]; hide_after_days: number }>("/api/admin/goals"),
     createGoal: (
       body: { title: string; kind: Goal["kind"]; mode: Goal["mode"]; target: number; date_from: string; date_to: string;

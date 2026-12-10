@@ -43,3 +43,9 @@ export function linkedEvent(): number | null {
   const target = parse();
   return target?.open === "event" ? target.id : null;
 }
+
+/** 10.12: the duel a bot message opens («Вас вызывают на дуэль», «Дуэль действует»), while the app is on that link. */
+export function linkedDuel(): number | null {
+  const target = parse();
+  return target?.open === "duel" ? target.id : null;
+}

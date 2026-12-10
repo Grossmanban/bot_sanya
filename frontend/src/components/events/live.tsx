@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type EventSummary, type LiveEvent } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
-import { linkedEvent } from "@/lib/link";
+import { linkedDuel, linkedEvent } from "@/lib/link";
 import { usePaneActive } from "@/lib/panes";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
@@ -21,6 +21,8 @@ import { displayHtml } from "../admin/rich-editor";
 
 // 10.12: the wheel of fortune — its own piece, loaded when a wheel event is first opened
 const RafflePanel = dynamic(() => import("./raffle").then((m) => m.RafflePanel), { loading: () => <Skeleton className="h-96 rounded-3xl" /> });
+// 10.12: «Дуэли» — the second half of the tab, loaded when the person switches to it
+const DuelsScreen = dynamic(() => import("./duels").then((m) => m.DuelsScreen), { loading: () => <Skeleton className="h-96 rounded-3xl" /> });
 
 /** Countdown to a moment, ticking every second. */
 export function useCountdown(iso: string) {
@@ -71,13 +73,16 @@ function PhaseBadge({ event, dark }: { event: LiveEvent; dark?: boolean }) {
   );
 }
 
-/** The employee's events: a list, or straight into the only one. Polls the board every 5 s. */
+/** The employee's events: a list, or straight into the only one. Polls the board every 5 s. 10.12: the tab has
+ * a second half — «Дуэли» — behind the switch on top. */
 export function EventsScreen() {
   const { data, reload, setData } = useLoad(() => api.events(), []);
   // 10.12: opened from the bot («Смотреть розыгрыш», «Колесо удачи выбрало вас») — that very event
   const [openId, setOpenId] = useState<number | null>(() => linkedEvent());
   const link = useRef(linkedEvent());
   const [archive, setArchive] = useState(false);
+  // 10.12: events or duels; a bot link to a duel («Вас вызывают на дуэль») opens the duels at once
+  const [part, setPart] = useState<"events" | "duels">(() => (linkedDuel() != null ? "duels" : "events"));
   // 10.12: only while the tab is the open one — kept in the page, it asks nothing
   const active = usePaneActive();
   // the event the link points at may have left the feed for «Архив» — it is asked for once more, then opens like the others
@@ -96,15 +101,29 @@ export function EventsScreen() {
     const t = setInterval(reload, turning ? 1000 : 5000);
     return () => clearInterval(t);
   }, [reload, active, turning]);
+  const halves = (
+    <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1" role="tablist" aria-label="События и дуэли">
+      {(["events", "duels"] as const).map((p) => (
+        <button key={p} role="tab" aria-selected={part === p} onClick={() => { tapHaptic(); setPart(p); }}
+                className={cn("press h-10 rounded-xl text-sm font-semibold", part === p ? "bg-card shadow-lift" : "text-muted-foreground")}>
+          {p === "events" ? "События" : "Дуэли"}
+        </button>
+      ))}
+    </div>
+  );
+  if (part === "duels") {
+    return <div className="mx-auto max-w-2xl space-y-4">{halves}<DuelsScreen onEvents={() => setPart("events")} /></div>;
+  }
   if (archive) {
     return (
       <div className="mx-auto max-w-2xl space-y-4">
+        {halves}
         <Button variant="ghost" size="sm" className="h-9 rounded-xl" onClick={() => setArchive(false)}><ChevronLeft /> События</Button>
         <ArchiveList />
       </div>
     );
   }
-  if (!data) return <Skeleton className="h-96 rounded-3xl" />;
+  if (!data) return <div className="mx-auto max-w-2xl space-y-4">{halves}<Skeleton className="h-96 rounded-3xl" /></div>;
   const items = data.items;
   const current = items.find((e) => e.id === openId) ?? (items.length === 1 ? items[0] : null);
   const toArchive = (
@@ -114,17 +133,27 @@ export function EventsScreen() {
   );
   if (current) {
     return (
-      <div className="space-y-6">
-        <EventView event={current} onBack={items.length > 1 ? () => setOpenId(null) : undefined} onChanged={reload} />
-        {toArchive}
+      <div className="space-y-4">
+        {halves}
+        <div className="space-y-6">
+          <EventView event={current} onBack={items.length > 1 ? () => setOpenId(null) : undefined} onChanged={reload} />
+          {toArchive}
+        </div>
       </div>
     );
   }
   if (!items.length) {
-    return <div className="mx-auto max-w-2xl space-y-4"><p className="rounded-3xl bg-card p-6 text-muted-foreground shadow-lift">Сейчас событий нет.</p>{toArchive}</div>;
+    return (
+      <div className="mx-auto max-w-2xl space-y-4">
+        {halves}
+        <p className="rounded-3xl bg-card p-6 text-muted-foreground shadow-lift">Сейчас событий нет.</p>
+        {toArchive}
+      </div>
+    );
   }
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="mx-auto max-w-2xl space-y-4">
+      {halves}
       <ul className="space-y-3">
         {items.map((e) => (
           <li key={e.id}>
@@ -157,8 +186,8 @@ export function EventsScreen() {
   );
 }
 
-/** HH:MM:SS as three tiles; days when it's far. */
-function Clock({ iso, stopped }: { iso: string; stopped?: boolean }) {
+/** HH:MM:SS as three tiles; days when it's far. The duels' hero (./duels) shows the same clock. */
+export function Clock({ iso, stopped }: { iso: string; stopped?: boolean }) {
   const c = useCountdown(iso);
   if (!stopped && c.days > 0) {
     return <p className="font-display text-3xl font-semibold tabular">{c.days} {plural(c.days, "день", "дня", "дней")} {c.hours} ч</p>;
