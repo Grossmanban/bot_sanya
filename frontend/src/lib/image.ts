@@ -1,7 +1,9 @@
-/** Screenshots are compressed on the phone before upload: long side ≤ 1920 px, JPEG. */
+/** Screenshots are compressed on the phone before upload: long side ≤ 1920 px, JPEG.
+ * keepAlpha (хотфикс 10.12, картинка шапки): PNG/WebP с прозрачностью экспортируются в PNG —
+ * JPEG не умеет альфу и превращал прозрачный фон в чёрный. */
 const MAX_BYTES = 10 * 1024 * 1024;
 
-export async function compressImage(file: File, maxSide = 1920, quality = 0.85): Promise<Blob> {
+export async function compressImage(file: File, maxSide = 1920, quality = 0.85, keepAlpha = false): Promise<Blob> {
   if (!file.type.startsWith("image/")) throw new Error("Нужна картинка: скриншот или фото");
   let bitmap: ImageBitmap;
   try {
@@ -17,7 +19,8 @@ export async function compressImage(file: File, maxSide = 1920, quality = 0.85):
   canvas.height = Math.round(bitmap.height * scale);
   canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+  const type = keepAlpha && (file.type === "image/png" || file.type === "image/webp") ? "image/png" : "image/jpeg";
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
   if (!blob) return file;
   if (blob.size > MAX_BYTES) throw new Error("Файл больше 10 МБ");
   return blob;
