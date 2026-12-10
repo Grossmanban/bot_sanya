@@ -1,5 +1,7 @@
 "use client";
 
+import { Snow } from "./festive/snow";
+
 import { useCallback, useEffect, useState } from "react";
 import { Briefcase, CalendarDays, Crown, ExternalLink, GraduationCap, ShieldCheck, Trophy, UserRound } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
@@ -270,6 +272,10 @@ export function MiniApp() {
               </div>
             </div>
           </header>
+
+          {/* 09.12: the «New Year mood» — snow over the screens while the owner's switch is on; above the content,
+              under the tab bar and the sheets, and never in the way of a touch */}
+          {me.festive_theme && <Snow />}
 
           <main key={tab} className="screen-in mx-auto w-full max-w-2xl flex-1 px-4 pb-36 md:px-6 lg:max-w-6xl lg:px-10 lg:pt-10 lg:pb-12">
             {tab === "schedule" && (

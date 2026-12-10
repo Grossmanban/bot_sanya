@@ -284,6 +284,41 @@ html {
   animation-duration: 5s;
 }
 
+/* 09.12: the «New Year mood» snow — a flake falls straight down and sways on its own; the screen stays still */
+@keyframes snow-fall {
+  from {
+    transform: translate3d(0, -6vh, 0);
+  }
+  to {
+    transform: translate3d(0, 106vh, 0);
+  }
+}
+@keyframes snow-sway {
+  from {
+    transform: translateX(-14px);
+  }
+  to {
+    transform: translateX(14px);
+  }
+}
+.snow-fall {
+  animation-name: snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+.snow-sway {
+  animation-name: snow-sway;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+@media (prefers-reduced-motion: reduce) {
+  .snow-fall {
+    display: none;
+  }
+}
+
 .press {
   transition: transform 0.15s ease, background-color 0.2s ease, opacity 0.2s ease;
 }

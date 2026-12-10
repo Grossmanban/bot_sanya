@@ -224,6 +224,10 @@ class StandApp:
 def main() -> None:
     conn = connect(os.environ["DB_PATH"])
     seed(conn)
+    # the «New Year mood» is on on the stand so that it can be looked at (STAND_SNOW=0 turns it off); the seed
+    # itself leaves it off — the tests check that it is off by default
+    if os.environ.get("STAND_SNOW", "1") != "0":
+        app_settings.update(conn, {"festive_theme": True})
     app = StandApp(create_app(conn, Notifier(SilentBot(), conn), "stand_bot"), stub_script())
     host, port = os.environ.get("STAND_HOST", "0.0.0.0"), int(os.environ.get("STAND_PORT", "8090"))
     print(f"stand: http://127.0.0.1:{port}/?as=employee  (trainer, owner) · demo database in {WORK}", flush=True)

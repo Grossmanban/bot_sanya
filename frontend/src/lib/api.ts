@@ -304,6 +304,8 @@ export interface Me {
   products_enabled?: boolean;
   /** 01.12 LADDER: the career system is on (owner enables it in «Настройки») */
   ladder_enabled?: boolean;
+  /** 09.12: the owner's «New Year mood» switch — the app draws snow while it is on */
+  festive_theme?: boolean;
   /** ТЗ «Яндекс Плюс» §11: products this person may tie goals and events to (owner, admins — all; others — their own) */
   manageable_products?: Product[];
   /** ТЗ 28.10 §3: «Обучение» — the trainer of a candidate or a grant */
