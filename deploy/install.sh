@@ -142,7 +142,16 @@ else
   else
     URL="https://github.com/$REPO.git"
   fi
-  git clone -q --branch "$BRANCH" "$URL" "$DIR" || die "не удалось скачать репозиторий (проверьте токен)"
+  if [ -d "$DIR" ]; then
+    # 10.12 (переезд): папка могла быть создана заранее под перенесённый .env — git clone в непустую папку
+    # не идёт; разворачиваем репозиторий в существующей папке, .env остаётся нетронутым
+    git -C "$DIR" init -q
+    git -C "$DIR" remote add origin "$URL" 2>/dev/null || git -C "$DIR" remote set-url origin "$URL"
+    git -C "$DIR" fetch -q origin "$BRANCH" && git -C "$DIR" checkout -q -B "$BRANCH" "origin/$BRANCH" \
+      || die "не удалось скачать репозиторий (проверьте токен)"
+  else
+    git clone -q --branch "$BRANCH" "$URL" "$DIR" || die "не удалось скачать репозиторий (проверьте токен)"
+  fi
   # don't keep the token in .git/config; updates will ask again
   git -C "$DIR" remote set-url origin "https://github.com/$REPO.git"
 fi
