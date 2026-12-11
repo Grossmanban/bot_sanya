@@ -171,7 +171,8 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     # 11.12: «Опрос» — a poll whose deadline has come closes once (results_sent) and the results go out
     for poll in plain("polls_due", polls.due, conn, now) or []:
         ran.append(f"poll_closed:{poll['id']}")
-        await safe("poll_closed", notifier.poll_results, poll)
+        notices = plain("poll_rewards", polls.settle_rewards, conn, poll) or []
+        await safe("poll_closed", notifier.poll_results, poll, notices)
     # 19.11: grouped staff notifications — each chat's queued notices go as one digest at most once per the
     # configured interval; during the quiet hours they only accumulate and come right after they end
     if not digest.quiet_now(conn, now) and _every(conn, "digest_flush", now, minutes=int(cfg["staff_digest_every_min"])):

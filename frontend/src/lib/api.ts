@@ -2071,6 +2071,9 @@ export interface Broadcast {
   poll_status?: "active" | "closed" | null;
   poll_voted?: number;
   poll_deadline_at?: string | null;
+  /** 11.12: правка/удаление отправленного */
+  deleted_at?: string | null;
+  edited_at?: string | null;
 }
 
 export interface BroadcastTemplate {
@@ -2157,6 +2160,8 @@ export interface PollResults {
   total_voters: number;
   recipients: number;
   options: PollResultOption[];
+  /** 11.12: не проголосовавшие — только автору/администратору */
+  non_voters?: { user_id: number; name: string }[];
 }
 
 export interface Poll {
@@ -2164,6 +2169,7 @@ export interface Poll {
   broadcast_id: number;
   question: string;
   description_html: string | null;
+  description?: string | null;
   media_url: string | null;
   media_kind: "photo" | "video" | null;
   multiple: boolean;
@@ -2173,8 +2179,20 @@ export interface Poll {
   random_order: boolean;
   quiz: boolean;
   deadline_at: string | null;
+  deadline_min?: number | null;
+  deadline_value?: number | null;
+  deadline_unit?: "sec" | "min" | "hour" | "day" | null;
   phase: "active" | "closed";
   closed_reason: "deadline" | "manual" | null;
+  visibility?: "auto" | "shown" | "hidden";
+  version?: number;
+  deleted_at?: string | null;
+  can_manage?: boolean;
+  reward_type?: "money" | "lp" | "prize" | "none";
+  reward_amount?: number | null;
+  reward_text?: string | null;
+  penalty_type?: "money" | "lp" | "none";
+  penalty_amount?: number | null;
   options: PollOption[];
   my: {
     voted: boolean;
@@ -2203,6 +2221,13 @@ export interface PollDraft {
   random_order?: boolean;
   quiz?: boolean;
   deadline_min?: number | null;
+  deadline_value?: number | null;
+  deadline_unit?: "sec" | "min" | "hour" | "day" | null;
+  reward_type?: "money" | "lp" | "prize" | "none";
+  reward_amount?: number | null;
+  reward_text?: string | null;
+  penalty_type?: "money" | "lp" | "none";
+  penalty_amount?: number | null;
   idempotency_key: string;
 }
 
@@ -2490,9 +2515,25 @@ export const api = {
     broadcastTest: (body: { html: string; signed: boolean; require_ack: boolean; media_file_id: string | null;
       media_kind: "photo" | "video"; allow_reply: boolean; poll_question?: string | null; poll_description?: string | null }) =>
       post<{ ok: boolean }>("/api/admin/broadcasts/test", body),
-    pollResults: (broadcastId: number) => request<{ poll: Poll }>(`/api/admin/broadcasts/${broadcastId}/poll`),
+    pollResults: (broadcastId: number) => request<{ poll: Poll; window?: { delete_until: string | null; can_delete: boolean; can_edit: boolean } }>(`/api/admin/broadcasts/${broadcastId}/poll`),
     closePoll: (broadcastId: number, key: string) =>
       post<{ poll: Poll; changed: boolean }>(`/api/admin/broadcasts/${broadcastId}/poll/close`, { idempotency_key: key }),
+    pollUpdate: (broadcastId: number, version: number, changes: Record<string, unknown>, key: string) =>
+      request<{ poll: Poll; changed: boolean }>(`/api/admin/broadcasts/${broadcastId}/poll`,
+        { method: "PATCH", body: JSON.stringify({ version, ...changes, idempotency_key: key }) }),
+    pollVisibility: (broadcastId: number, hidden: boolean, key: string) =>
+      post<{ poll: Poll; changed: boolean }>(`/api/admin/broadcasts/${broadcastId}/poll/visibility`, { hidden, idempotency_key: key }),
+    pollDelete: (broadcastId: number, key: string) =>
+      post<{ poll: Poll; changed: boolean; messages: { deleted: number; failed: number; expired: number } | null }>(
+        `/api/admin/broadcasts/${broadcastId}/poll/delete`, { idempotency_key: key }),
+    pollRemind: (broadcastId: number, userIds: number[] | null, key: string) =>
+      post<{ sent: number }>(`/api/admin/broadcasts/${broadcastId}/poll/remind`, { user_ids: userIds, idempotency_key: key }),
+    broadcastEdit: (id: number, html: string, key: string) =>
+      post<{ broadcast: Broadcast; changed: boolean; messages: { edited: number; failed: number } | null }>(
+        `/api/admin/broadcasts/${id}/edit`, { html, idempotency_key: key }),
+    broadcastDeleteSent: (id: number, key: string) =>
+      post<{ broadcast: Broadcast; changed: boolean; messages: { deleted: number; failed: number; expired: number } | null }>(
+        `/api/admin/broadcasts/${id}/delete-sent`, { idempotency_key: key }),
     uploadVideo: (file: Blob) => upload<{ file_id: string }>("/api/admin/media/video", file),
     onboarding: (tab: "new" | "scheduled" | "internship" | "done" | "rejected") =>
       request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected", number>;
@@ -2569,7 +2610,8 @@ export const api = {
       id ? patch<{ template: BroadcastTemplate }>(`/api/admin/broadcast-templates/${id}`, { title, html })
         : post<{ template: BroadcastTemplate }>("/api/admin/broadcast-templates", { title, html, kind }),
     deleteTemplate: (id: number) => post<{ deleted: boolean }>(`/api/admin/broadcast-templates/${id}/delete`, {}),
-    receipts: (id: number) => request<{ broadcast: Broadcast; items: Receipt[]; poll?: Poll | null }>(`/api/admin/broadcasts/${id}`),
+    receipts: (id: number) => request<{ broadcast: Broadcast; items: Receipt[]; poll?: Poll | null;
+      window?: { delete_until: string | null; can_delete: boolean; can_edit: boolean } }>(`/api/admin/broadcasts/${id}`),
     remind: (id: number, userIds: number[] | null) =>
       post<{ sent: number }>(`/api/admin/broadcasts/${id}/remind`, { user_ids: userIds }),
     /** 08.12: повтор исходного сообщения только недоставленным — без дублей доставленным */

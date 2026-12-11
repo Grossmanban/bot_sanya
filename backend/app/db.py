@@ -2574,3 +2574,26 @@ def _ach_unique_reward(conn):
 
 
 MIGRATIONS.append(_ach_unique_reward)
+
+
+def _polls_lifecycle(conn):
+    """81 (11.12, просьба заказчика): lifecycle опросов как у событий (visibility/hidden_at/deleted_at/version),
+    кастомный срок (deadline_value + deadline_unit, deadline_min остаётся для пресетов), награды викторины
+    (reward/penalty: money/lp/prize/none) и метки рассылок для правки/удаления отправленных сообщений."""
+    conn.execute("ALTER TABLE polls ADD COLUMN visibility TEXT NOT NULL DEFAULT 'auto'")
+    conn.execute("ALTER TABLE polls ADD COLUMN hidden_at TEXT")
+    conn.execute("ALTER TABLE polls ADD COLUMN deleted_at TEXT")
+    conn.execute("ALTER TABLE polls ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+    conn.execute("ALTER TABLE polls ADD COLUMN updated_at TEXT")
+    conn.execute("ALTER TABLE polls ADD COLUMN deadline_value INTEGER")
+    conn.execute("ALTER TABLE polls ADD COLUMN deadline_unit TEXT CHECK (deadline_unit IN ('sec','min','hour','day'))")
+    conn.execute("ALTER TABLE polls ADD COLUMN reward_type TEXT NOT NULL DEFAULT 'none' CHECK (reward_type IN ('money','lp','prize','none'))")
+    conn.execute("ALTER TABLE polls ADD COLUMN reward_amount INTEGER")
+    conn.execute("ALTER TABLE polls ADD COLUMN reward_text TEXT")
+    conn.execute("ALTER TABLE polls ADD COLUMN penalty_type TEXT NOT NULL DEFAULT 'none' CHECK (penalty_type IN ('money','lp','none'))")
+    conn.execute("ALTER TABLE polls ADD COLUMN penalty_amount INTEGER")
+    conn.execute("ALTER TABLE broadcasts ADD COLUMN deleted_at TEXT")
+    conn.execute("ALTER TABLE broadcasts ADD COLUMN edited_at TEXT")
+
+
+MIGRATIONS.append(_polls_lifecycle)

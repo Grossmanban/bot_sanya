@@ -15,7 +15,7 @@ from datetime import datetime
 from . import permissions as perms
 from . import services as svc
 from .db import transaction
-from .services import ServiceError
+from .services import ServiceError, _check_key, _fresh_actor, _seen, log_event
 from .timeutil import now_iso
 
 MAX_TITLE = 60
@@ -85,6 +85,48 @@ def delete_template(conn: sqlite3.Connection, actor: dict, template_id: int) -> 
 def get(conn: sqlite3.Connection, broadcast_id: int) -> dict | None:
     row = conn.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
     return dict(row) if row else None
+
+
+def _may_change_sent(conn: sqlite3.Connection, actor: dict, broadcast_id: int) -> dict:
+    b = get(conn, broadcast_id)
+    if b is None:
+        raise ServiceError("Рассылка не найдена", 404, "not_found")
+    actor = _fresh_actor(conn, actor)
+    if not (perms.can(actor, "broadcast_all") or b["author_id"] == actor["telegram_id"]):
+        raise ServiceError("Меняет только автор или владелец", 403, "forbidden")
+    return b
+
+
+def edit_sent(conn: sqlite3.Connection, actor: dict, broadcast_id: int, html: str, key: str) -> tuple[dict, bool]:
+    """11.12 (просьба заказчика): правка текста отправленной рассылки — бот отредактирует сообщение у
+    получателей (notify.edit_broadcast), а не отправит заново. Строка остаётся в истории с меткой edited_at."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return get(conn, broadcast_id), False
+        b = _may_change_sent(conn, actor, broadcast_id)
+        if conn.execute("SELECT 1 FROM polls WHERE broadcast_id = ?", (broadcast_id,)).fetchone():
+            raise ServiceError("Опрос редактируется в разделе опроса", 409, "is_poll")
+        clean, text = svc.prepare_message(html)
+        conn.execute("UPDATE broadcasts SET html = ?, text = ?, edited_at = ? WHERE id = ?",
+                     (clean, text, now_iso(), broadcast_id))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="BROADCAST_EDITED", key=key,
+                  new={"broadcast": broadcast_id})
+    return get(conn, broadcast_id), True
+
+
+def delete_sent(conn: sqlite3.Connection, actor: dict, broadcast_id: int, key: str) -> tuple[dict, bool]:
+    """11.12: удаление отправленной рассылки — бот удалит сообщение из чатов получателей (окно 48 ч,
+    notify.delete_broadcast). Строка остаётся в истории с меткой deleted_at."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return get(conn, broadcast_id), False
+        b = _may_change_sent(conn, actor, broadcast_id)
+        conn.execute("UPDATE broadcasts SET deleted_at = ? WHERE id = ?", (now_iso(), broadcast_id))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="BROADCAST_DELETED", key=key,
+                  new={"broadcast": broadcast_id})
+    return get(conn, broadcast_id), True
 
 
 def can_reply(conn: sqlite3.Connection, broadcast_id: int, user: dict | None) -> dict:

@@ -173,6 +173,18 @@ function PollView({ poll, onBack, onChanged }: { poll: Poll; onBack?: () => void
           <div className="space-y-3">
             {results.options.map((o) => <ResultRow key={o.id} poll={poll} option={o} total={results.total_voters} />)}
           </div>
+          {poll.quiz && poll.reward_type && poll.reward_type !== "none" && (
+            <p className="rounded-2xl bg-go-soft px-4 py-2 text-xs text-go">
+              {poll.reward_type === "prize"
+                ? <>🎁 Приз за правильный ответ: {poll.reward_text}</>
+                : poll.reward_type === "money"
+                  ? <>🎁 За правильный ответ — бонус {poll.reward_amount} ₽</>
+                  : <>✨ За правильный ответ — +{poll.reward_amount} LP</>}
+              {poll.penalty_type && poll.penalty_type !== "none" && (
+                <span className="block text-cancel">⚠️ За неправильный — {poll.penalty_type === "money" ? `штраф ${poll.penalty_amount} ₽` : `−${poll.penalty_amount} LP`}</span>
+              )}
+            </p>
+          )}
           {!closed && poll.my.can_change && !editing && (
             <Button variant="secondary" className="h-11 w-full rounded-2xl font-semibold" onClick={() => { setSelected(poll.my.option_ids); setEditing(true); }}>
               Изменить ответ

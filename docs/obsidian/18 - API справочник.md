@@ -348,12 +348,21 @@ kind запроса `internship` остался для уже висящих з�
 
 **11.12, опросы ([[29 - Опросы]]).** `POST /api/admin/broadcasts` с полем `poll` (PollDraft: `question`, `description`,
 `options[{text,correct}]`, `multiple`/`show_names`/`allow_suggest`/`allow_change`/`random_order`/`quiz`, `deadline_min`
-(null|30|60|180|360|1440), `idempotency_key`) — создаёт опрос+рассылку атомарно и шлёт с кнопкой «📊 Пройти опрос»;
-ответ `{broadcast, poll}` (без `poll` — прежний путь рассылки). Право `broadcast_network` (fence сети/`broadcast_all`).
-`GET /api/admin/broadcasts/{id}/poll` → `{poll}` полные итоги (fence квитанций: `broadcast_all` или автор);
-`POST /api/admin/broadcasts/{id}/poll/close` `{idempotency_key}` → `{poll, changed}` (закрыть вручную, разослать итоги).
-`GET /api/admin/broadcasts/{id}` (квитанции) — блок `poll`; в списке `GET /api/admin/broadcasts` — `poll_id`,
-`poll_status`, `poll_voted`, `poll_deadline_at`. `POST /api/admin/broadcasts/test` — `poll_question`/`poll_description`
+(null|30|60|180|360|1440) **или** `deadline_value`+`deadline_unit` (sec/min/hour/day), `reward_type`/`reward_amount`/
+`reward_text`/`penalty_type`/`penalty_amount` (награды викторины), `idempotency_key`) — создаёт опрос+рассылку атомарно
+и шлёт с кнопкой «📊 Пройти опрос»; ответ `{broadcast, poll}` (без `poll` — прежний путь рассылки). Право
+`broadcast_network` (fence сети/`broadcast_all`).
+`GET /api/admin/broadcasts/{id}/poll` → `{poll, window}` полные итоги + `non_voters` (fence квитанций: `broadcast_all`
+или автор); `PATCH /api/admin/broadcasts/{id}/poll` `{version, …поля, idempotency_key}` → `{poll, changed}` (правка;
+варианты/тип заблокированы после первого голоса — 409 `has_votes`, устаревшая версия — 409 `stale`);
+`POST …/poll/close` `{key}` → `{poll, changed}` (закрыть, разослать итоги и награды);
+`POST …/poll/visibility` `{hidden, key}`, `POST …/poll/delete` `{key}` → `{poll, changed, messages}`,
+`POST …/poll/remind` `{user_ids?, key}` → `{sent}` (напоминание не проголосовавшим).
+`POST /api/admin/broadcasts/{id}/edit` `{html, key}` / `…/delete-sent` `{key}` → `{broadcast, changed, messages}`
+(правка/удаление отправленного у всех получателей; окно удаления 48 ч).
+`GET /api/admin/broadcasts/{id}` (квитанции) — блок `poll`, `window {delete_until, can_delete, can_edit}`, полный
+список получателей `items`; в списке `GET /api/admin/broadcasts` — `poll_id`, `poll_status`, `poll_voted`,
+`poll_deadline_at`. `POST /api/admin/broadcasts/test` — `poll_question`/`poll_description`
 (превью себе, кнопка id 0). Участник (`current_user`, только доставленные): `GET /api/polls` → `{items:[Poll]}`,
 `GET /api/polls/{id}` → `{poll}` (404 не доставлен), `POST /api/polls/{id}/vote` `{option_ids[], idempotency_key}` →
 `{poll, changed}`, `POST /api/polls/{id}/suggest` `{text, idempotency_key}` → `{poll, changed}`. `GET /api/me`: поле
@@ -420,6 +429,7 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-11 (доработки опросов, миграция 81) — `PATCH /admin/broadcasts/{id}/poll` (правка, version/has_votes/stale), `POST …/poll/visibility|delete|remind`, `POST /admin/broadcasts/{id}/edit|delete-sent` (правка/удаление отправленного, окно 48 ч); PollDraft += кастомный срок (`deadline_value`/`deadline_unit`) и награды викторины (`reward_*`/`penalty_*`); квитанции и `/poll` несут `window` и `non_voters` — [[29 - Опросы]].
 - 2026-12-11 (вторая машина, этап 2 ТЗ финансовой системы) — путь в описании `contacts_reminder` приведён к новым группам
   «Настроек» («Настройки → Тексты и шаблоны → Тексты сообщений»); маршруты не менялись — [[22 - Настройки приложения]].
 - 2026-12-11 (миграция 80) — достижения: `AchievementBody.unique` (уникальное скрыто полностью до получения); смена `reward.lp` в `PATCH /admin/achievements/{id}` сверяет награду у уже выданных в обе стороны (доначисление/вычет разницы, вычет только бонусных); `GET /ladder/me/achievements` — уникальные неполученные скрыты, каталог по возрастанию редкости (секретные-заглушки внизу) — [[24 - LADDER (статусы, LP, достижения)]].

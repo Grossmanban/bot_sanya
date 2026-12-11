@@ -685,10 +685,11 @@ class Notifier:
         return await self._send_broadcast(broadcast["id"], recipients, body, broadcast["media_file_id"],
                                           poll_keyboard(poll["id"]), broadcast["media_kind"])
 
-    async def poll_results(self, poll: dict) -> None:
+    async def poll_results(self, poll: dict, notices: list[dict] | None = None) -> None:
         """11.12: the poll has closed — the results go to the author (a summary) and to every delivered
         participant (a short note), each with the «Результаты» button. Names only when show_names; ✓ on the
-        correct options of a quiz. One pass (results_sent was set in the closing transaction)."""
+        correct options of a quiz. One pass (results_sent was set in the closing transaction).
+        notices — награды/штрафы викторины (settle_rewards): персональное сообщение каждому."""
         from . import polls as polls_mod
 
         b = self.conn.execute("SELECT * FROM broadcasts WHERE id = ?", (poll["broadcast_id"],)).fetchone()
@@ -708,6 +709,23 @@ class Notifier:
             if d["telegram_id"] == poll["created_by"] or not d["delivered"]:
                 continue
             await self.send(d["telegram_id"], summary, markup)
+            await asyncio.sleep(0.05)
+        for n in notices or []:
+            u = svc.get_user(self.conn, n["user_id"])
+            if u is None:
+                continue
+            q = escape(poll["question"])
+            if n["kind"] == "prize":
+                text = f"🎁 Правильный ответ в опросе «{q}»! Ваш приз: {escape(n['text'] or '')}"
+            elif n["kind"] == "bonus":
+                text = f"🎁 За правильный ответ в опросе «{q}» начислен бонус {n['amount']} ₽."
+            elif n["kind"] == "deduction":
+                text = f"⚠️ За неправильный ответ в опросе «{q}» вычет {n['amount']} ₽."
+            elif n["kind"] == "lp_award":
+                text = f"✨ За правильный ответ в опросе «{q}» начислено +{n['amount']} LP."
+            else:
+                text = f"⚠️ За неправильный ответ в опросе «{q}» списано −{n['amount']} LP."
+            await self.send(u["telegram_id"], text, poll_keyboard(poll["id"], results=True))
             await asyncio.sleep(0.05)
 
     async def assign_broadcast(self, broadcast_id: int, recipients: list[dict], bodies: dict[int, str],
@@ -777,6 +795,94 @@ class Notifier:
             """UPDATE broadcasts SET delivered =
                (SELECT COUNT(*) FROM broadcast_deliveries WHERE broadcast_id = ? AND delivered = 1) WHERE id = ?""",
             (broadcast_id, broadcast_id))
+        return sent
+
+    async def _edit_message(self, chat_id: int, message_id: int, body: str, media: str | None, markup) -> bool:
+        """Правка одного отправленного сообщения: медиа — подпись, иначе текст; при несовпадении типа —
+        запасной вариант. Ошибки Telegram (сообщение удалено пользователем и т.п.) не роняют запрос."""
+        try:
+            if media and not media.startswith("local:"):
+                try:
+                    await self._retry(lambda: self.bot.edit_message_caption(
+                        chat_id=chat_id, message_id=message_id, caption=body[:1024], parse_mode="HTML", reply_markup=markup))
+                    return True
+                except Exception:
+                    pass
+            await self._retry(lambda: self.bot.edit_message_text(
+                text=body, chat_id=chat_id, message_id=message_id, parse_mode="HTML", reply_markup=markup,
+                disable_web_page_preview=True))
+            return True
+        except Exception as exc:
+            log.warning("edit message %s/%s failed: %s", chat_id, message_id, exc)
+            return False
+
+    async def edit_broadcast(self, broadcast_id: int, body: str, media: str | None = None,
+                             media_kind: str = "photo", markup=None) -> dict:
+        """11.12 (просьба заказчика): правка уже отправленного сообщения у всех получателей — бот редактирует,
+        а не шлёт заново. У правки своих сообщений лимита по времени нет. Возвращает {edited, failed}."""
+        if self.bot is None:
+            log.info("[edit broadcast %s] %s", broadcast_id, body[:80])
+            return {"edited": 0, "failed": 0}
+        rows = [r for r in svc.broadcast_deliveries(self.conn, broadcast_id) if r["delivered"] and r["message_id"]]
+        edited = failed = 0
+        for r in rows:
+            ok = await self._edit_message(r["telegram_id"], r["message_id"], body, media, markup)
+            edited += ok
+            failed += (not ok)
+            await asyncio.sleep(0.05)
+        return {"edited": edited, "failed": failed}
+
+    async def delete_broadcast(self, broadcast_id: int) -> dict:
+        """11.12: удаление отправленного сообщения из чатов всех получателей. Окно Telegram — 48 ч от sent_at;
+        после — пропускаем (expired). Ошибки не роняют. Возвращает {deleted, failed, expired}."""
+        if self.bot is None:
+            log.info("[delete broadcast %s]", broadcast_id)
+            return {"deleted": 0, "failed": 0, "expired": 0}
+        now = now_local()
+        deleted = failed = expired = 0
+        for r in svc.broadcast_deliveries(self.conn, broadcast_id):
+            if not r["delivered"] or not r["message_id"]:
+                continue
+            if r["sent_at"] and datetime.fromisoformat(r["sent_at"]) + timedelta(hours=48) < now:
+                expired += 1
+                continue
+            try:
+                await self._retry(lambda: self.bot.delete_message(chat_id=r["telegram_id"], message_id=r["message_id"]))
+                deleted += 1
+                self.conn.execute("UPDATE broadcast_deliveries SET delivered = 0, message_id = NULL WHERE id = ?", (r["id"],))
+            except Exception as exc:
+                log.warning("delete message %s/%s failed: %s", r["telegram_id"], r["message_id"], exc)
+                failed += 1
+            await asyncio.sleep(0.05)
+        self.conn.execute(
+            """UPDATE broadcasts SET delivered =
+               (SELECT COUNT(*) FROM broadcast_deliveries WHERE broadcast_id = ? AND delivered = 1) WHERE id = ?""",
+            (broadcast_id, broadcast_id))
+        return {"deleted": deleted, "failed": failed, "expired": expired}
+
+    async def poll_remind(self, poll: dict, broadcast: dict, user_ids: list[int] | None = None) -> int:
+        """11.12: напоминание о голосовании тем, кто ещё не проголосовал (адресно или всем)."""
+        from . import polls as polls_mod
+        from . import richtext
+
+        non = {n["user_id"] for n in polls_mod.non_voters(self.conn, poll)}
+        rows = [r for r in svc.broadcast_deliveries(self.conn, broadcast["id"])
+                if r["user_id"] in non and (user_ids is None or r["user_id"] in user_ids)]
+        body = "⏰ <b>Напоминание:</b> вы ещё не проголосовали.\n\n" + self.broadcast_body(
+            richtext.plain_to_html(poll["question"])
+            + (f"\n\n{poll['description_html']}" if poll["description_html"] else ""), broadcast["signature"])
+        if poll["deadline_at"]:
+            d = poll["deadline_at"]
+            body += f"\n\n⏳ Опрос открыт до {d[8:10]}.{d[5:7]} {d[11:16]} МСК"
+        sent = 0
+        for r in rows:
+            mid = await self._deliver(r["telegram_id"], body, broadcast["media_file_id"],
+                                      poll_keyboard(poll["id"]), broadcast["media_kind"])
+            if mid is not None:
+                sent += 1
+                self.conn.execute("UPDATE broadcast_deliveries SET reminded_at = ?, reminders = reminders + 1 WHERE id = ?",
+                                  (svc.now_iso(), r["id"]))
+            await asyncio.sleep(0.05)
         return sent
 
     async def send_photo(self, chat_id: int | str, photo: str, caption: str, markup=None) -> bool:

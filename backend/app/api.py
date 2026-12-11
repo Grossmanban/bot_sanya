@@ -859,6 +859,56 @@ class PollDraft(BaseModel):
     random_order: bool = False
     quiz: bool = False
     deadline_min: int | None = None
+    deadline_value: int | None = None
+    deadline_unit: str | None = None
+    reward_type: str = "none"
+    reward_amount: int | None = None
+    reward_text: str | None = None
+    penalty_type: str = "none"
+    penalty_amount: int | None = None
+    idempotency_key: str
+
+
+class PollUpdate(BaseModel):
+    """11.12: правка опроса. version — оптимистичная блокировка; передаются только меняемые поля."""
+    version: int
+    question: str | None = None
+    description: str | None = None
+    options: list[PollOptionDraft] | None = None
+    multiple: bool | None = None
+    show_names: bool | None = None
+    allow_suggest: bool | None = None
+    allow_change: bool | None = None
+    random_order: bool | None = None
+    quiz: bool | None = None
+    deadline_min: int | None = None
+    deadline_value: int | None = None
+    deadline_unit: str | None = None
+    reward_type: str | None = None
+    reward_amount: int | None = None
+    reward_text: str | None = None
+    penalty_type: str | None = None
+    penalty_amount: int | None = None
+    idempotency_key: str
+
+    def changes(self) -> dict:
+        data = self.model_dump()
+        out = {k: data[k] for k in self.model_fields_set if k not in ("version", "idempotency_key")}
+        if "options" in out and out["options"] is not None:
+            out["options"] = [o.model_dump() if hasattr(o, "model_dump") else o for o in out["options"]]
+        if any(k in self.model_fields_set for k in ("deadline_min", "deadline_value", "deadline_unit")):
+            for k in ("deadline_min", "deadline_value", "deadline_unit"):
+                out.setdefault(k, None)
+        return out
+
+
+class PollVisibility(BaseModel):
+    hidden: bool
+    idempotency_key: str
+
+
+class BroadcastEdit(BaseModel):
+    html: str
     idempotency_key: str
 
 
@@ -2528,7 +2578,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                 audiences=body.audiences, user_ids=body.user_ids, network_id=body.network_id, only_unmarked=only_unmarked,
                 media_file_id=body.media_file_id, media_kind=body.media_kind, signed=body.signed, signature=signature,
                 description=p.description, multiple=p.multiple, show_names=p.show_names, allow_suggest=p.allow_suggest,
-                allow_change=p.allow_change, random_order=p.random_order, quiz=p.quiz, deadline_min=p.deadline_min)
+                allow_change=p.allow_change, random_order=p.random_order, quiz=p.quiz, deadline_min=p.deadline_min,
+                deadline_value=p.deadline_value, deadline_unit=p.deadline_unit, reward_type=p.reward_type,
+                reward_amount=p.reward_amount, reward_text=p.reward_text, penalty_type=p.penalty_type,
+                penalty_amount=p.penalty_amount)
             if changed:
                 notifier.spawn(notifier.poll(poll, row, recipients))
             return {"broadcast": row, "poll": polls.view(conn, poll, admin)}
@@ -2552,7 +2605,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                   "reminded_at": d["reminded_at"], "fined_at": d["fined_at"], "replies": replies.get(d["user_id"], [])}
                  for d in svc.broadcast_deliveries(conn, broadcast_id)]
         poll = polls.get_by_broadcast(conn, broadcast_id)
-        return {"broadcast": dict(row), "items": items,
+        sent = [d["sent_at"] for d in svc.broadcast_deliveries(conn, broadcast_id) if d["delivered"] and d["sent_at"]]
+        delete_until = (datetime.fromisoformat(min(sent)) + timedelta(hours=48)).isoformat(timespec="seconds") if sent else None
+        window = {"delete_until": delete_until, "can_delete": bool(delete_until and delete_until > now_iso()),
+                  "can_edit": True}
+        return {"broadcast": dict(row), "items": items, "window": window,
                 "poll": polls.view(conn, poll, admin) if poll else None}
 
     @api.get("/admin/broadcasts/{broadcast_id}/poll")
@@ -2561,7 +2618,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         poll = polls.get_by_broadcast(conn, broadcast_id)
         if poll is None or not polls.can_manage(conn, admin, poll):
             raise svc.ServiceError("Опрос не найден", 404, "not_found")
-        return {"poll": polls.view(conn, poll, admin)}
+        sent = [d["sent_at"] for d in svc.broadcast_deliveries(conn, broadcast_id) if d["delivered"] and d["sent_at"]]
+        delete_until = (datetime.fromisoformat(min(sent)) + timedelta(hours=48)).isoformat(timespec="seconds") if sent else None
+        window = {"delete_until": delete_until, "can_delete": bool(delete_until and delete_until > now_iso()), "can_edit": True}
+        return {"poll": polls.view(conn, poll, admin), "window": window}
 
     @api.post("/admin/broadcasts/{broadcast_id}/poll/close")
     async def admin_broadcast_poll_close(broadcast_id: int, body: KeyOnly, admin: dict = Depends(staff("broadcast_network"))):
@@ -2572,8 +2632,87 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Бот не запущен", 503, "no_bot")
         closed, changed = polls.close(conn, admin, poll["id"], body.idempotency_key)
         if changed:
-            notifier.spawn(notifier.poll_results(closed))
+            notices = polls.settle_rewards(conn, closed)
+            notifier.spawn(notifier.poll_results(closed, notices))
         return {"poll": polls.view(conn, closed, admin), "changed": changed}
+
+    @api.patch("/admin/broadcasts/{broadcast_id}/poll")
+    async def admin_broadcast_poll_update(broadcast_id: int, body: PollUpdate, admin: dict = Depends(staff("broadcast_network"))):
+        poll = polls.get_by_broadcast(conn, broadcast_id)
+        if poll is None or not polls.can_manage(conn, admin, poll):
+            raise svc.ServiceError("Опрос не найден", 404, "not_found")
+        updated, changed, message_changed = polls.update(conn, admin, poll["id"], body.version,
+                                                         body.changes(), body.idempotency_key)
+        if changed and message_changed and notifier.bot is not None:
+            row = conn.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
+            body_html = notify.poll_body(updated["question"], updated["description"], row["signature"])
+            if updated["deadline_at"]:
+                d = updated["deadline_at"]
+                body_html += f"\n\n⏳ Опрос открыт до {d[8:10]}.{d[5:7]} {d[11:16]} МСК"
+            html, _ = svc.prepare_message(body_html)
+            notifier.spawn(notifier.edit_broadcast(broadcast_id, html, row["media_file_id"], row["media_kind"],
+                                                   notify.poll_keyboard(updated["id"])))
+        return {"poll": polls.view(conn, updated, admin), "changed": changed}
+
+    @api.post("/admin/broadcasts/{broadcast_id}/poll/visibility")
+    async def admin_broadcast_poll_visibility(broadcast_id: int, body: PollVisibility, admin: dict = Depends(staff("broadcast_network"))):
+        poll = polls.get_by_broadcast(conn, broadcast_id)
+        if poll is None or not polls.can_manage(conn, admin, poll):
+            raise svc.ServiceError("Опрос не найден", 404, "not_found")
+        updated, changed = polls.set_visibility(conn, admin, poll["id"], body.hidden, body.idempotency_key)
+        return {"poll": polls.view(conn, updated, admin), "changed": changed}
+
+    @api.post("/admin/broadcasts/{broadcast_id}/poll/delete")
+    async def admin_broadcast_poll_delete(broadcast_id: int, body: KeyOnly, admin: dict = Depends(staff("broadcast_network"))):
+        poll = polls.get_by_broadcast(conn, broadcast_id)
+        if poll is None or not polls.can_manage(conn, admin, poll):
+            raise svc.ServiceError("Опрос не найден", 404, "not_found")
+        updated, changed = polls.delete(conn, admin, poll["id"], body.idempotency_key)
+        result = None
+        if changed and notifier.bot is not None:
+            result = await notifier.delete_broadcast(broadcast_id)
+        return {"poll": polls.view(conn, updated, admin), "changed": changed, "messages": result}
+
+    @api.post("/admin/broadcasts/{broadcast_id}/poll/remind")
+    async def admin_broadcast_poll_remind(broadcast_id: int, body: RemindBody, admin: dict = Depends(staff("broadcast_network"))):
+        poll = polls.get_by_broadcast(conn, broadcast_id)
+        if poll is None or not polls.can_manage(conn, admin, poll):
+            raise svc.ServiceError("Опрос не найден", 404, "not_found")
+        if poll["status"] != "active":
+            raise svc.ServiceError("Опрос уже закрыт", 409, "closed")
+        if notifier.bot is None:
+            raise svc.ServiceError("Бот не запущен", 503, "no_bot")
+        row = conn.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
+        sent = await notifier.poll_remind(poll, dict(row), body.user_ids)
+        return {"sent": sent}
+
+    @api.post("/admin/broadcasts/{broadcast_id}/edit")
+    async def admin_broadcast_edit(broadcast_id: int, body: BroadcastEdit, admin: dict = Depends(staff("broadcast_network"))):
+        row = conn.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
+        if row is None or (not perms.can(admin, "broadcast_all") and row["author_id"] != admin["telegram_id"]):
+            raise svc.ServiceError("Рассылка не найдена", 404, "not_found")
+        if polls.get_by_broadcast(conn, broadcast_id) is not None:
+            raise svc.ServiceError("Опрос редактируется в разделе опроса", 409, "is_poll")
+        if notifier.bot is None:
+            raise svc.ServiceError("Бот не запущен", 503, "no_bot")
+        updated, changed = broadcasts.edit_sent(conn, admin, broadcast_id, body.html, body.idempotency_key)
+        result = None
+        if changed:
+            html = notifier.broadcast_body(updated["html"], updated["signature"])
+            result = await notifier.edit_broadcast(broadcast_id, html, updated["media_file_id"], updated["media_kind"],
+                                                   notify_keyboard(broadcast_id, bool(updated["require_ack"]), bool(updated["allow_reply"])))
+        return {"broadcast": updated, "changed": changed, "messages": result}
+
+    @api.post("/admin/broadcasts/{broadcast_id}/delete-sent")
+    async def admin_broadcast_delete_sent(broadcast_id: int, body: KeyOnly, admin: dict = Depends(staff("broadcast_network"))):
+        row = conn.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
+        if row is None or (not perms.can(admin, "broadcast_all") and row["author_id"] != admin["telegram_id"]):
+            raise svc.ServiceError("Рассылка не найдена", 404, "not_found")
+        if notifier.bot is None:
+            raise svc.ServiceError("Бот не запущен", 503, "no_bot")
+        updated, changed = broadcasts.delete_sent(conn, admin, broadcast_id, body.idempotency_key)
+        result = await notifier.delete_broadcast(broadcast_id) if changed else None
+        return {"broadcast": updated, "changed": changed, "messages": result}
 
     @api.get("/polls")
     async def my_polls(user: dict = Depends(current_user)):

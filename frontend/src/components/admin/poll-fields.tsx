@@ -18,15 +18,27 @@ export interface PollState {
   random_order: boolean;
   quiz: boolean;
   deadline_min: number | null;
+  deadline_custom: boolean;
+  deadline_value: string;
+  deadline_unit: "sec" | "min" | "hour" | "day";
+  reward_type: "money" | "lp" | "prize" | "none";
+  reward_amount: string;
+  reward_text: string;
+  penalty_type: "money" | "lp" | "none";
+  penalty_amount: string;
 }
 
 export const emptyPoll = (): PollState => ({
   question: "", description: "", options: [{ text: "", correct: false }],
   multiple: false, show_names: false, allow_suggest: false, allow_change: false, random_order: false, quiz: false,
-  deadline_min: null,
+  deadline_min: null, deadline_custom: false, deadline_value: "", deadline_unit: "min",
+  reward_type: "none", reward_amount: "", reward_text: "", penalty_type: "none", penalty_amount: "",
 });
 
 const MAX_OPTIONS = 10;
+const UNITS: { v: PollState["deadline_unit"]; label: string }[] = [
+  { v: "sec", label: "секунды" }, { v: "min", label: "минуты" }, { v: "hour", label: "часы" }, { v: "day", label: "дни" },
+];
 const input = "w-full rounded-2xl border-0 bg-muted px-4 text-sm outline-none focus:ring-2 focus:ring-ring/25";
 
 function Toggle({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
@@ -106,15 +118,75 @@ export function PollFields({ value, onChange }: { value: PollState; onChange: (p
         <span className="block text-sm font-semibold">Срок опроса</span>
         <div className="flex flex-wrap gap-2">
           {([[null, "Без срока"], [30, "30 мин"], [60, "1 час"], [180, "3 часа"], [360, "6 часов"], [1440, "Сутки"]] as const).map(([v, label]) => (
-            <button key={label} type="button" onClick={() => set({ deadline_min: v })}
+            <button key={label} type="button" onClick={() => set({ deadline_min: v, deadline_custom: false })}
                     className={cn("press rounded-full px-3.5 py-1.5 text-sm font-semibold",
-                      value.deadline_min === v ? "bg-primary text-primary-foreground" : "bg-muted")}>
+                      !value.deadline_custom && value.deadline_min === v ? "bg-primary text-primary-foreground" : "bg-muted")}>
               {label}
             </button>
           ))}
+          <button type="button" onClick={() => set({ deadline_custom: true, deadline_min: null })}
+                  className={cn("press rounded-full px-3.5 py-1.5 text-sm font-semibold",
+                    value.deadline_custom ? "bg-primary text-primary-foreground" : "bg-muted")}>
+            Своё время
+          </button>
         </div>
+        {value.deadline_custom && (
+          <div className="flex items-center gap-2">
+            <input className={cn(input, "h-11 w-28 text-center tabular")} inputMode="numeric" value={value.deadline_value}
+                   onChange={(e) => set({ deadline_value: e.target.value.replace(/[^\d]/g, "") })} placeholder="Число" />
+            <select className={cn(input, "h-11 flex-1")} value={value.deadline_unit}
+                    onChange={(e) => set({ deadline_unit: e.target.value as PollState["deadline_unit"] })}>
+              {UNITS.map((u) => <option key={u.v} value={u.v}>{u.label}</option>)}
+            </select>
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">Когда срок пройдёт, опрос закроется сам, а итоги придут вам и участникам.</p>
       </div>
+
+      {value.quiz && (
+        <div className="space-y-2 rounded-2xl bg-muted/40 p-3">
+          <span className="block text-sm font-semibold">Награды викторины <span className="font-normal text-muted-foreground">· необязательно</span></span>
+          <div className="space-y-1.5">
+            <span className="block text-xs font-semibold text-muted-foreground">За правильный ответ</span>
+            <div className="flex flex-wrap gap-2">
+              {([["none", "Ничего"], ["money", "Бонус ₽"], ["lp", "Баллы LP"], ["prize", "Свой приз"]] as const).map(([v, label]) => (
+                <button key={v} type="button" onClick={() => set({ reward_type: v })}
+                        className={cn("press rounded-full px-3 py-1.5 text-xs font-semibold",
+                          value.reward_type === v ? "bg-primary text-primary-foreground" : "bg-muted")}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {(value.reward_type === "money" || value.reward_type === "lp") && (
+              <input className={cn(input, "h-11")} inputMode="numeric" value={value.reward_amount}
+                     onChange={(e) => set({ reward_amount: e.target.value.replace(/[^\d]/g, "") })}
+                     placeholder={value.reward_type === "money" ? "Сумма бонуса, ₽" : "Сколько LP"} />
+            )}
+            {value.reward_type === "prize" && (
+              <input className={cn(input, "h-11")} value={value.reward_text} maxLength={300}
+                     onChange={(e) => set({ reward_text: e.target.value })} placeholder="Например: кофе за счёт компании" />
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <span className="block text-xs font-semibold text-muted-foreground">За неправильный ответ</span>
+            <div className="flex flex-wrap gap-2">
+              {([["none", "Ничего"], ["money", "Штраф ₽"], ["lp", "Вычет LP"]] as const).map(([v, label]) => (
+                <button key={v} type="button" onClick={() => set({ penalty_type: v })}
+                        className={cn("press rounded-full px-3 py-1.5 text-xs font-semibold",
+                          value.penalty_type === v ? "bg-primary text-primary-foreground" : "bg-muted")}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {(value.penalty_type === "money" || value.penalty_type === "lp") && (
+              <input className={cn(input, "h-11")} inputMode="numeric" value={value.penalty_amount}
+                     onChange={(e) => set({ penalty_amount: e.target.value.replace(/[^\d]/g, "") })}
+                     placeholder={value.penalty_type === "money" ? "Сумма штрафа, ₽" : "Сколько LP"} />
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">Применяется один раз при закрытии опроса по итоговому ответу. Правильный — выбраны все правильные варианты и ни одного лишнего. Денежный бонус/штраф проводит владелец (или администратор с правом); баллы LP — при праве на LP.</p>
+        </div>
+      )}
     </div>
   );
 }

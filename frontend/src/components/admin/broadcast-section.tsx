@@ -14,7 +14,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { api, newKey, type Broadcast, type BroadcastPerson, type BroadcastTemplate, type User } from "@/lib/api";
@@ -105,6 +105,10 @@ export function BroadcastSection({ me }: { me: User }) {
       seen.add(k);
     }
     if (poll.quiz && !options.some((o) => o.correct)) { toast.error("Отметьте хотя бы один правильный ответ"); return null; }
+    if (poll.deadline_custom && (!poll.deadline_value || Number(poll.deadline_value) <= 0)) { toast.error("Укажите своё время опроса (число больше нуля)"); return null; }
+    if (poll.quiz && (poll.reward_type === "money" || poll.reward_type === "lp") && (!poll.reward_amount || Number(poll.reward_amount) <= 0)) { toast.error("Укажите сумму награды за правильный ответ"); return null; }
+    if (poll.quiz && poll.reward_type === "prize" && !poll.reward_text.trim()) { toast.error("Опишите приз за правильный ответ"); return null; }
+    if (poll.quiz && (poll.penalty_type === "money" || poll.penalty_type === "lp") && (!poll.penalty_amount || Number(poll.penalty_amount) <= 0)) { toast.error("Укажите сумму штрафа за неправильный ответ"); return null; }
     return { ...poll, question, options };
   };
 
@@ -142,7 +146,16 @@ export function BroadcastSection({ me }: { me: User }) {
           poll: { question: p.question, description: p.description || null,
             options: p.options.map((o) => ({ text: o.text, correct: o.correct })),
             multiple: p.multiple, show_names: p.show_names, allow_suggest: p.allow_suggest, allow_change: p.allow_change,
-            random_order: p.random_order, quiz: p.quiz, deadline_min: p.deadline_min, idempotency_key: newKey() },
+            random_order: p.random_order, quiz: p.quiz,
+            deadline_min: p.deadline_custom ? null : p.deadline_min,
+            deadline_value: p.deadline_custom ? Number(p.deadline_value) : null,
+            deadline_unit: p.deadline_custom ? p.deadline_unit : null,
+            reward_type: p.quiz ? p.reward_type : "none",
+            reward_amount: p.quiz && (p.reward_type === "money" || p.reward_type === "lp") ? Number(p.reward_amount) : null,
+            reward_text: p.quiz && p.reward_type === "prize" ? p.reward_text.trim() : null,
+            penalty_type: p.quiz ? p.penalty_type : "none",
+            penalty_amount: p.quiz && (p.penalty_type === "money" || p.penalty_type === "lp") ? Number(p.penalty_amount) : null,
+            idempotency_key: newKey() },
         }), "Опрос запущен");
         setPoll(emptyPoll());
         setPhoto(null);
@@ -302,7 +315,7 @@ export function BroadcastSection({ me }: { me: User }) {
           <h2 className="px-5 pt-5 pb-2 font-semibold md:px-6">Отправленные</h2>
           <ul className="divide-y">
             {data.items.map((b) => (
-              <HistoryItem key={b.id} b={b} audiences={data.audiences} networks={data.networks} />
+              <HistoryItem key={b.id} b={b} audiences={data.audiences} networks={data.networks} refresh={reload} />
             ))}
           </ul>
         </section>
@@ -432,7 +445,7 @@ function Recipients({ people, networks, trainerNetwork, value, onChange, unmarke
 const ASSIGN_AUDIENCE = "assign:";
 const isAssignAudience = (a: string) => a.startsWith(ASSIGN_AUDIENCE);
 
-function HistoryItem({ b, audiences, networks }: { b: Broadcast; audiences: Record<string, string>; networks: { id: number; name: string }[] }) {
+function HistoryItem({ b, audiences, networks, refresh }: { b: Broadcast; audiences: Record<string, string>; networks: { id: number; name: string }[]; refresh: () => Promise<unknown> }) {
   // html is sanitized by the server to Telegram's tag whitelist; spoilers become spans for display
   const html = b.html?.replace(/<tg-spoiler>/g, '<span class="tg-spoiler">').replace(/<\/tg-spoiler>/g, "</span>");
   const [open, setOpen] = useState(false);
@@ -479,7 +492,7 @@ function HistoryItem({ b, audiences, networks }: { b: Broadcast; audiences: Reco
         )}
       </p>
       <SentMessage b={b} html={html} meta={`${who}, ${ddmm(b.created_at.slice(0, 10))} в ${b.created_at.slice(11, 16)}`}
-                   open={full} onOpenChange={setFull} />
+                   open={full} onOpenChange={setFull} refresh={refresh} />
       {!!b.poll_id && (
         <>
           <button onClick={() => setOpen((v) => !v)} className="press mt-2 inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold">
@@ -494,7 +507,7 @@ function HistoryItem({ b, audiences, networks }: { b: Broadcast; audiences: Reco
             )}
             <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-180")} />
           </button>
-          {open && <PollResults broadcastId={b.id} />}
+          {open && <PollResults broadcastId={b.id} onChanged={refresh} />}
         </>
       )}
       {(!!b.require_ack || !!b.allow_reply) && (
@@ -531,8 +544,8 @@ function HistoryItem({ b, audiences, networks }: { b: Broadcast; audiences: Reco
 }
 
 /** A sent broadcast in full: the header, the photo or video and all the text — as people got it in the bot. */
-function SentMessage({ b, html, meta, open, onOpenChange }: {
-  b: Broadcast; html: string | undefined; meta: string; open: boolean; onOpenChange: (v: boolean) => void;
+function SentMessage({ b, html, meta, open, onOpenChange, refresh }: {
+  b: Broadcast; html: string | undefined; meta: string; open: boolean; onOpenChange: (v: boolean) => void; refresh: () => Promise<unknown>;
 }) {
   const [broken, setBroken] = useState(false);
   return (
@@ -541,6 +554,8 @@ function SentMessage({ b, html, meta, open, onOpenChange }: {
         <div className="pb-safe space-y-3 overflow-y-auto px-5 pt-2 pb-4">
           <DrawerTitle className="font-display text-xl font-semibold">Отправленное сообщение</DrawerTitle>
           <p className="text-xs text-muted-foreground">{meta}</p>
+          {b.deleted_at && <p className="text-xs font-semibold text-cancel">Сообщение удалено у получателей</p>}
+          {b.edited_at && !b.deleted_at && <p className="text-xs text-muted-foreground">Изменено {b.edited_at.slice(0, 16).replace("T", " ")}</p>}
           {b.media_url && (broken ? (
             <p className="flex items-center gap-2 rounded-2xl bg-muted px-4 py-3 text-sm text-muted-foreground">
               {b.media_kind === "video" ? <Film className="size-4 shrink-0" /> : <ImageIcon className="size-4 shrink-0" />}
@@ -561,7 +576,113 @@ function SentMessage({ b, html, meta, open, onOpenChange }: {
               <p className="text-[15px] break-words whitespace-pre-wrap">{b.text}</p>
             )}
           </div>
+          {open && !b.poll_id && <SentManage b={b} onChanged={refresh} />}
           <Button variant="secondary" className="press h-12 w-full rounded-2xl" onClick={() => onOpenChange(false)}>Закрыть</Button>
+        </div>
+      </DrawerContent>
+    </Drawer>
+  );
+}
+
+/** 11.12: управление отправленной рассылкой — полный список получателей со статусами, правка и удаление
+ * отправленного сообщения у всех (бот редактирует/удаляет, не шлёт заново), окно удаления 48 ч. */
+function SentManage({ b, onChanged }: { b: Broadcast; onChanged: () => Promise<unknown> }) {
+  const { data, reload } = useLoad(() => api.admin.receipts(b.id), [b.id]);
+  const { busy, run } = useAction();
+  const [editing, setEditing] = useState(false);
+  const [del, setDel] = useState(false);
+  if (!data) return <Skeleton className="h-20 rounded-2xl" />;
+  const win = data.window;
+  const items = data.items;
+  async function remove() {
+    const res = await run("del", (k) => api.admin.broadcastDeleteSent(b.id, k), "Сообщение удалено у получателей");
+    if (res) {
+      setDel(false);
+      const m = res.messages;
+      if (m && m.expired > 0) toast.info(`Удалено не у всех: у ${m.expired} вышло окно 48 ч`);
+      else if (m && m.failed > 0) toast.info(`Удалено ${m.deleted}, не удалось ${m.failed}`);
+      await reload(); await onChanged();
+    }
+  }
+  return (
+    <div className="space-y-3 rounded-2xl bg-muted/50 p-3">
+      <div className="space-y-1">
+        <p className="text-sm font-semibold">Кому отправлено ({items.length})</p>
+        <ul className="space-y-0.5">
+          {items.map((r) => (
+            <li key={r.user_id} className="flex items-center justify-between gap-2 text-sm">
+              <span className="min-w-0 truncate">{r.name}</span>
+              <span className={cn("shrink-0 text-xs", !r.delivered ? "text-cancel" : r.read_at ? "text-go" : "text-muted-foreground")}>
+                {!r.delivered ? "не доставлено" : r.read_at ? "прочитано" : "доставлено"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      {!b.deleted_at && (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" className="h-10 flex-1 rounded-2xl font-semibold" disabled={!!busy} onClick={() => setEditing(true)}>
+            <Pencil className="size-4" /> Изменить
+          </Button>
+          <Button variant="secondary" className="h-10 flex-1 rounded-2xl font-semibold text-cancel" disabled={!!busy || (win ? !win.can_delete : false)} onClick={() => setDel(true)}>
+            <Trash2 className="size-4" /> Удалить
+          </Button>
+        </div>
+      )}
+      {win && !b.deleted_at && (
+        <p className="text-xs text-muted-foreground">
+          {win.can_delete
+            ? <>Удалить можно до {win.delete_until?.slice(0, 16).replace("T", " ")} (окно Telegram 48 ч). Изменение доступно всегда.</>
+            : <>Время удаления вышло (48 ч) — сообщение у получателей уже не удалить. Изменить текст можно всегда.</>}
+        </p>
+      )}
+      <AlertDialog open={del} onOpenChange={setDel}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Удалить сообщение у всех?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Бот удалит это сообщение из чатов всех получателей ({items.length}). Действие необратимо.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+            <AlertDialogAction className="rounded-xl bg-cancel text-white hover:bg-cancel/90" disabled={!!busy} onClick={remove}>
+              {busy === "del" ? <LoaderCircle className="animate-spin" /> : null} Удалить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {editing && <BroadcastEditDrawer b={b} onClose={() => setEditing(false)} reload={async () => { await reload(); await onChanged(); }} />}
+    </div>
+  );
+}
+
+function BroadcastEditDrawer({ b, onClose, reload }: { b: Broadcast; onClose: () => void; reload: () => Promise<void> }) {
+  const { busy, run } = useAction();
+  const editor = useRef<RichEditorHandle>(null);
+  useEffect(() => { editor.current?.setHtml(b.html || b.text || ""); }, [b.html, b.text]);
+  async function save() {
+    const html = editor.current?.getHtml().html ?? "";
+    if (!html.trim()) { toast.error("Напишите текст сообщения"); return; }
+    const res = await run("edit", (k) => api.admin.broadcastEdit(b.id, html, k), "Сообщение изменено у получателей");
+    if (res) {
+      const m = res.messages;
+      if (m && m.failed > 0) toast.info(`Изменено ${m.edited}, не удалось ${m.failed}`);
+      await reload(); onClose();
+    }
+  }
+  return (
+    <Drawer open onOpenChange={(o) => !o && onClose()} repositionInputs={false}>
+      <DrawerContent className="mx-auto max-h-[92dvh] max-w-2xl rounded-t-[24px] border-0 bg-card">
+        <DrawerTitle className="sr-only">Изменить сообщение</DrawerTitle>
+        <DrawerDescription className="sr-only">Бот отредактирует отправленное сообщение у получателей</DrawerDescription>
+        <div className="pb-safe space-y-3 overflow-y-auto px-5 pt-2">
+          <h2 className="font-display text-xl font-semibold">Изменить сообщение</h2>
+          <p className="text-xs text-muted-foreground">Бот отредактирует уже отправленное сообщение у всех получателей — заново оно не отправится. Изменение доступно без ограничения по времени.</p>
+          <RichEditor ref={editor} placeholder="Текст сообщения" />
+          <Button className="press h-12 w-full rounded-2xl font-semibold" disabled={!!busy} onClick={save}>
+            {busy === "edit" ? <LoaderCircle className="animate-spin" /> : null} Сохранить
+          </Button>
         </div>
       </DrawerContent>
     </Drawer>

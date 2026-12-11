@@ -418,7 +418,181 @@ def test_http_non_recipient_404(conn, make_user):
     assert c.post(f"/api/polls/{poll['id']}/vote", json={"option_ids": [1], "idempotency_key": key()}, headers=bh).status_code == 404
 
 
+# ---------------------------------------------------------------- lifecycle, правка, кастомный срок (11.12)
+
+
+def test_visibility_delete_and_mine(conn, team):
+    t = team
+    poll, b, _, _ = mk(conn, t["owner"], [t["a"]["id"]])
+    deliver(conn, b["id"], t["a"])
+    assert [p["id"] for p in polls.mine(conn, t["a"])] == [poll["id"]]
+    p2, changed = polls.set_visibility(conn, t["owner"], poll["id"], True, key())
+    assert changed and p2["visibility"] == "hidden"
+    assert polls.mine(conn, t["a"]) == []                       # скрыт из ленты участника
+    polls.set_visibility(conn, t["owner"], poll["id"], False, key())
+    assert [p["id"] for p in polls.mine(conn, t["a"])] == [poll["id"]]
+    with pytest.raises(svc.ServiceError) as e:                  # не автор не может
+        polls.set_visibility(conn, t["trainer"], poll["id"], True, key())
+    assert e.value.code == "forbidden"
+    p3, changed = polls.delete(conn, t["owner"], poll["id"], key())
+    assert changed and p3["deleted_at"]
+    assert polls.mine(conn, t["a"]) == []
+    with pytest.raises(svc.ServiceError) as e:
+        polls.readable(conn, t["a"], poll["id"])
+    assert e.value.code == "not_found"
+    assert polls.can_manage(conn, t["owner"], p3)               # менеджер видит удалённый
+
+
+def test_update_locks_after_votes(conn, team):
+    t = team
+    poll, b, _, _ = mk(conn, t["owner"], [t["a"]["id"]], options=[{"text": "Да"}, {"text": "Нет"}])
+    deliver(conn, b["id"], t["a"])
+    p2, changed, msg = polls.update(conn, t["owner"], poll["id"], poll["version"],
+                                    {"question": "Новый вопрос", "options": [{"text": "А"}, {"text": "Б"}]}, key())
+    assert changed and msg and p2["question"] == "Новый вопрос"
+    assert [o["text"] for o in opts(conn, poll["id"])] == ["А", "Б"]
+    polls.vote(conn, t["a"], poll["id"], [opts(conn, poll["id"])[0]["id"]], key())
+    fresh = polls.get(conn, poll["id"])
+    with pytest.raises(svc.ServiceError) as e:                  # варианты после голоса заблокированы
+        polls.update(conn, t["owner"], poll["id"], fresh["version"], {"options": [{"text": "В"}]}, key())
+    assert e.value.code == "has_votes"
+    p3, changed, msg = polls.update(conn, t["owner"], poll["id"], fresh["version"], {"question": "Ещё вопрос"}, key())
+    assert changed and msg and p3["question"] == "Ещё вопрос"
+    with pytest.raises(svc.ServiceError) as e:                  # устаревшая версия
+        polls.update(conn, t["owner"], poll["id"], 1, {"question": "x"}, key())
+    assert e.value.code == "stale"
+
+
+def test_custom_deadline(conn, team):
+    t = team
+    poll, _, _, _ = mk(conn, t["owner"], [t["a"]["id"]], deadline_value=90, deadline_unit="sec", now=at(THU, "09:00"))
+    assert poll["deadline_min"] is None and poll["deadline_value"] == 90 and poll["deadline_unit"] == "sec"
+    assert poll["deadline_at"] == (at(THU, "09:00") + timedelta(seconds=90)).isoformat(timespec="seconds")
+    assert [p["id"] for p in polls.due(conn, at(THU, "09:02"))] == [poll["id"]]
+    with pytest.raises(svc.ServiceError) as e:
+        mk(conn, t["owner"], [t["a"]["id"]], deadline_min=60, deadline_value=5, deadline_unit="min")
+    assert e.value.code == "bad_deadline"
+    with pytest.raises(svc.ServiceError) as e:
+        mk(conn, t["owner"], [t["a"]["id"]], deadline_value=5, deadline_unit="week")
+    assert e.value.code == "bad_deadline"
+
+
+# ---------------------------------------------------------------- награды викторины (11.12)
+
+
+def test_quiz_rewards_money_and_lp(conn, team):
+    t = team
+    poll, b, _, _ = mk(conn, t["owner"], [t["a"]["id"], t["b"]["id"]],
+                       options=[{"text": "Верно", "correct": True}, {"text": "Неверно"}], quiz=True,
+                       reward_type="money", reward_amount=100, penalty_type="lp", penalty_amount=20)
+    deliver(conn, b["id"], t["a"])
+    deliver(conn, b["id"], t["b"])
+    o = opts(conn, poll["id"])
+    polls.vote(conn, t["a"], poll["id"], [o[0]["id"]], key())    # правильно
+    conn.execute("UPDATE users SET lp_total = 50 WHERE id = ?", (t["b"]["id"],))
+    polls.vote(conn, t["b"], poll["id"], [o[1]["id"]], key())    # неправильно
+    closed, changed = polls.close(conn, t["owner"], poll["id"], key())
+    assert changed
+    notices = polls.settle_rewards(conn, closed)
+    bonus = conn.execute("SELECT * FROM financial_transactions WHERE user_id = ? AND type = 'bonus'", (t["a"]["id"],)).fetchone()
+    assert bonus and bonus["amount"] == 100
+    assert svc.get_user(conn, t["b"]["id"])["lp_total"] == 30    # вычет 20 LP из бонусных
+    assert {n["kind"] for n in notices} == {"bonus", "lp_deduct"}
+    polls.settle_rewards(conn, closed)                          # идемпотентность
+    assert conn.execute("SELECT COUNT(*) FROM financial_transactions WHERE user_id = ? AND type = 'bonus'",
+                        (t["a"]["id"],)).fetchone()[0] == 1
+    assert svc.get_user(conn, t["b"]["id"])["lp_total"] == 30
+
+
+def test_quiz_prize_no_money(conn, team):
+    t = team
+    poll, b, _, _ = mk(conn, t["owner"], [t["a"]["id"]], options=[{"text": "Да", "correct": True}, {"text": "Нет"}],
+                       quiz=True, reward_type="prize", reward_text="Кофе")
+    deliver(conn, b["id"], t["a"])
+    polls.vote(conn, t["a"], poll["id"], [opts(conn, poll["id"])[0]["id"]], key())
+    closed, _ = polls.close(conn, t["owner"], poll["id"], key())
+    notices = polls.settle_rewards(conn, closed)
+    assert notices and notices[0]["kind"] == "prize" and notices[0]["text"] == "Кофе"
+    assert conn.execute("SELECT COUNT(*) FROM financial_transactions WHERE user_id = ?", (t["a"]["id"],)).fetchone()[0] == 0
+
+
+def test_quiz_money_penalty_owner_only(conn, team):
+    t = team
+    # денежный штраф (вычет) проводит только владелец: тренер-автор без права money — пропуск, закрытие не падает
+    poll, b, _, _ = mk(conn, t["trainer"], [t["a"]["id"]], options=[{"text": "Да", "correct": True}, {"text": "Нет"}],
+                       quiz=True, penalty_type="money", penalty_amount=100)
+    deliver(conn, b["id"], t["a"])
+    polls.vote(conn, t["a"], poll["id"], [opts(conn, poll["id"])[1]["id"]], key())   # неправильно
+    closed, _ = polls.close(conn, t["trainer"], poll["id"], key())
+    notices = polls.settle_rewards(conn, closed)
+    assert notices == []
+    assert conn.execute("SELECT COUNT(*) FROM financial_transactions WHERE user_id = ?", (t["a"]["id"],)).fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- не проголосовавшие + напоминание (11.12)
+
+
+def test_non_voters_only_manager(conn, team):
+    t = team
+    poll, b, _, _ = mk(conn, t["owner"], [t["a"]["id"], t["b"]["id"]])
+    deliver(conn, b["id"], t["a"])
+    deliver(conn, b["id"], t["b"])
+    polls.vote(conn, t["a"], poll["id"], [opts(conn, poll["id"])[0]["id"]], key())
+    assert [n["user_id"] for n in polls.non_voters(conn, poll)] == [t["b"]["id"]]
+    v = polls.view(conn, poll, t["owner"])
+    assert v["results"]["non_voters"][0]["user_id"] == t["b"]["id"]
+    va = polls.view(conn, poll, t["a"])
+    assert "non_voters" not in (va["results"] or {})            # участнику не видно
+
+
+def test_poll_remind(conn, team):
+    t = team
+    poll, b, _, _ = mk(conn, t["owner"], [t["a"]["id"], t["b"]["id"]])
+    deliver(conn, b["id"], t["a"])
+    deliver(conn, b["id"], t["b"])
+    polls.vote(conn, t["a"], poll["id"], [opts(conn, poll["id"])[0]["id"]], key())
+    n = FakeNotifier(conn)
+    sent = run(n.poll_remind(poll, b, None))
+    assert sent == 1                                            # только не проголосовавший b
+    assert conn.execute("SELECT reminders FROM broadcast_deliveries WHERE broadcast_id = ? AND user_id = ?",
+                        (b["id"], t["b"]["id"])).fetchone()["reminders"] == 1
+    assert conn.execute("SELECT reminders FROM broadcast_deliveries WHERE broadcast_id = ? AND user_id = ?",
+                        (b["id"], t["a"]["id"])).fetchone()["reminders"] == 0
+
+
+# ---------------------------------------------------------------- правка/удаление отправленных рассылок (11.12)
+
+
+def test_broadcast_edit_delete_sent(conn, team):
+    from app import broadcasts
+    t = team
+    row, _ = svc.create_broadcast(conn, t["owner"], [], "<b>Привет</b>", True, None, [t["a"]["id"]])
+    deliver(conn, row["id"], t["a"])
+    upd, changed = broadcasts.edit_sent(conn, t["owner"], row["id"], "<b>Пока</b>", key())
+    assert changed and upd["edited_at"] and "Пока" in upd["html"]
+    with pytest.raises(svc.ServiceError) as e:
+        broadcasts.edit_sent(conn, t["trainer"], row["id"], "<b>x</b>", key())
+    assert e.value.code == "forbidden"
+    upd2, changed = broadcasts.delete_sent(conn, t["owner"], row["id"], key())
+    assert changed and upd2["deleted_at"]
+
+
+def test_receipts_window_and_recipients(conn, team):
+    t = team
+    row, _ = svc.create_broadcast(conn, t["owner"], [], "<b>Привет</b>", True, None, [t["a"]["id"], t["b"]["id"]])
+    deliver(conn, row["id"], t["a"])
+    deliver(conn, row["id"], t["b"], delivered=False)
+    client = client_of(conn)
+    h = headers(999, "Саня", "Владелец", "boss")
+    r = client.get(f"/api/admin/broadcasts/{row['id']}", headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["items"]) == 2                              # видно всех получателей
+    assert body["window"]["can_delete"] and body["window"]["can_edit"]
+    assert body["window"]["delete_until"]
+
+
 def test_migration_counter():
     c = connect(":memory:")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 80
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 81
     c.close()
