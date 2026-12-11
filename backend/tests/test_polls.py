@@ -568,13 +568,78 @@ def test_broadcast_edit_delete_sent(conn, team):
     t = team
     row, _ = svc.create_broadcast(conn, t["owner"], [], "<b>Привет</b>", True, None, [t["a"]["id"]])
     deliver(conn, row["id"], t["a"])
-    upd, changed = broadcasts.edit_sent(conn, t["owner"], row["id"], "<b>Пока</b>", key())
+    upd, changed = broadcasts.edit_sent(conn, t["owner"], row["id"], "<b>Пока</b>", None, "photo", key())
     assert changed and upd["edited_at"] and "Пока" in upd["html"]
+    # медиа: добавить/заменить/убрать
+    upd, _ = broadcasts.edit_sent(conn, t["owner"], row["id"], "<b>С фото</b>", "file-1", "photo", key())
+    assert upd["media_file_id"] == "file-1" and upd["media_kind"] == "photo"
+    upd, _ = broadcasts.edit_sent(conn, t["owner"], row["id"], "<b>Видео</b>", "file-2", "video", key())
+    assert upd["media_file_id"] == "file-2" and upd["media_kind"] == "video"
+    upd, _ = broadcasts.edit_sent(conn, t["owner"], row["id"], "<b>Без фото</b>", None, "photo", key())
+    assert upd["media_file_id"] is None
     with pytest.raises(svc.ServiceError) as e:
-        broadcasts.edit_sent(conn, t["trainer"], row["id"], "<b>x</b>", key())
+        broadcasts.edit_sent(conn, t["owner"], row["id"], "x", "f", "audio", key())
+    assert e.value.code == "bad_media"
+    with pytest.raises(svc.ServiceError) as e:
+        broadcasts.edit_sent(conn, t["trainer"], row["id"], "<b>x</b>", None, "photo", key())
     assert e.value.code == "forbidden"
     upd2, changed = broadcasts.delete_sent(conn, t["owner"], row["id"], key())
     assert changed and upd2["deleted_at"]
+
+
+def test_edit_broadcast_media_and_text(conn, team):
+    """notify.edit_broadcast: текст → edit_message_text, медиа → edit_message_media; убрать фото у
+    фото-сообщения правкой нельзя → failed (не роняет)."""
+    from app import broadcasts
+
+    class RecBot:
+        def __init__(self):
+            self.calls = []
+            self.fail_text = False
+
+        async def edit_message_text(self, **kw):
+            if self.fail_text:
+                raise RuntimeError("message is not a text message")
+            self.calls.append(("text", kw))
+
+        async def edit_message_media(self, **kw):
+            self.calls.append(("media", kw))
+
+        async def edit_message_caption(self, **kw):
+            self.calls.append(("caption", kw))
+
+    t = team
+    row, _ = svc.create_broadcast(conn, t["owner"], [], "<b>Привет</b>", True, None, [t["a"]["id"]])
+    deliver(conn, row["id"], t["a"])
+    conn.execute("UPDATE broadcast_deliveries SET message_id = 111 WHERE broadcast_id = ? AND user_id = ?",
+                 (row["id"], t["a"]["id"]))
+    n = Notifier(None, conn)
+    n.bot = RecBot()
+    res = run(n.edit_broadcast(row["id"], "Новый текст", None, "photo", None))
+    assert res == {"edited": 1, "failed": 0} and n.bot.calls[0][0] == "text"
+    n.bot.calls.clear()
+    res = run(n.edit_broadcast(row["id"], "С фото", "file-1", "photo", None))
+    assert res["edited"] == 1 and n.bot.calls[0][0] == "media"
+    # убрать фото у фото-сообщения: edit_message_text падает → failed
+    n.bot.fail_text = True
+    res = run(n.edit_broadcast(row["id"], "Без фото", None, "photo", None))
+    assert res == {"edited": 0, "failed": 1}
+
+
+def test_read_at_only_via_ack_or_reply(conn, team):
+    """Прочтение фиксируется только кнопкой «Ознакомился» или ответом; Telegram не сообщает об открытии чата."""
+    from app import broadcasts
+    t = team
+    row, _ = svc.create_broadcast(conn, t["owner"], [], "<b>Привет</b>", True, None, [t["a"]["id"]], require_ack=True)
+    deliver(conn, row["id"], t["a"])
+    assert svc.broadcast_deliveries(conn, row["id"])[0]["read_at"] is None   # просто доставлено — не прочитано
+    svc.acknowledge(conn, row["id"], t["a"]["telegram_id"])
+    assert svc.broadcast_deliveries(conn, row["id"])[0]["read_at"] is not None
+    # ответ тоже фиксирует прочтение
+    row2, _ = svc.create_broadcast(conn, t["owner"], [], "<b>Вопрос</b>", True, None, [t["b"]["id"]], allow_reply=True)
+    deliver(conn, row2["id"], t["b"])
+    broadcasts.add_reply(conn, row2["id"], t["b"], "ответ", [])
+    assert svc.broadcast_deliveries(conn, row2["id"])[0]["read_at"] is not None
 
 
 def test_receipts_window_and_recipients(conn, team):

@@ -2528,9 +2528,9 @@ export const api = {
         `/api/admin/broadcasts/${broadcastId}/poll/delete`, { idempotency_key: key }),
     pollRemind: (broadcastId: number, userIds: number[] | null, key: string) =>
       post<{ sent: number }>(`/api/admin/broadcasts/${broadcastId}/poll/remind`, { user_ids: userIds, idempotency_key: key }),
-    broadcastEdit: (id: number, html: string, key: string) =>
+    broadcastEdit: (id: number, html: string, mediaFileId: string | null, mediaKind: "photo" | "video", key: string) =>
       post<{ broadcast: Broadcast; changed: boolean; messages: { edited: number; failed: number } | null }>(
-        `/api/admin/broadcasts/${id}/edit`, { html, idempotency_key: key }),
+        `/api/admin/broadcasts/${id}/edit`, { html, media_file_id: mediaFileId, media_kind: mediaKind, idempotency_key: key }),
     broadcastDeleteSent: (id: number, key: string) =>
       post<{ broadcast: Broadcast; changed: boolean; messages: { deleted: number; failed: number; expired: number } | null }>(
         `/api/admin/broadcasts/${id}/delete-sent`, { idempotency_key: key }),

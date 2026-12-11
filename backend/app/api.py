@@ -909,6 +909,8 @@ class PollVisibility(BaseModel):
 
 class BroadcastEdit(BaseModel):
     html: str
+    media_file_id: str | None = None
+    media_kind: str = "photo"
     idempotency_key: str
 
 
@@ -2695,7 +2697,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Опрос редактируется в разделе опроса", 409, "is_poll")
         if notifier.bot is None:
             raise svc.ServiceError("Бот не запущен", 503, "no_bot")
-        updated, changed = broadcasts.edit_sent(conn, admin, broadcast_id, body.html, body.idempotency_key)
+        updated, changed = broadcasts.edit_sent(conn, admin, broadcast_id, body.html, body.media_file_id,
+                                                body.media_kind, body.idempotency_key)
         result = None
         if changed:
             html = notifier.broadcast_body(updated["html"], updated["signature"])

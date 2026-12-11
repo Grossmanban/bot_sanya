@@ -327,7 +327,7 @@ export function BroadcastSection({ me }: { me: User }) {
             <AlertDialogTitle className="font-display">{pollMode ? "Запустить опрос?" : "Отправить рассылку?"}</AlertDialogTitle>
             <AlertDialogDescription>
               {pollMode ? "Опрос получат" : "Сообщение получат"} {recipients.length} {plural(recipients.length, "человек", "человека", "человек")}
-              {pollMode ? ", с кнопкой «📊 Пройти опрос»" : ack ? ", с кнопкой «Я ознакомился»" : ""}. Отменить отправку будет нельзя.
+              {pollMode ? ", с кнопкой «📊 Пройти опрос»" : ack ? ", с кнопкой «Я ознакомился»" : ""}. Если что-то не так, после отправки сообщение можно изменить или удалить в «Отправленных» (удаление — в течение 48 часов).
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -591,9 +591,28 @@ function SentManage({ b, onChanged }: { b: Broadcast; onChanged: () => Promise<u
   const { busy, run } = useAction();
   const [editing, setEditing] = useState(false);
   const [del, setDel] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
   if (!data) return <Skeleton className="h-20 rounded-2xl" />;
   const win = data.window;
   const items = data.items;
+  const remainMs = win?.delete_until ? new Date(win.delete_until).getTime() - now : 0;
+  const remainLabel = (() => {
+    if (remainMs <= 0) return null;
+    const mins = Math.floor(remainMs / 60000);
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return h > 0 ? `${h} ч ${m} мин` : `${m} мин`;
+  })();
+  const canDelete = !!win?.can_delete && remainMs > 0;
+  const tracked = !!b.require_ack || !!b.allow_reply;
+  const statusOf = (r: { delivered: boolean; read_at: string | null }) =>
+    !r.delivered ? "не доставлено, не прочитано"
+      : r.read_at ? "доставлено, прочитано"
+        : tracked ? "доставлено, не прочитано"
+          : "доставлено";
   async function remove() {
     const res = await run("del", (k) => api.admin.broadcastDeleteSent(b.id, k), "Сообщение удалено у получателей");
     if (res) {
@@ -613,26 +632,27 @@ function SentManage({ b, onChanged }: { b: Broadcast; onChanged: () => Promise<u
             <li key={r.user_id} className="flex items-center justify-between gap-2 text-sm">
               <span className="min-w-0 truncate">{r.name}</span>
               <span className={cn("shrink-0 text-xs", !r.delivered ? "text-cancel" : r.read_at ? "text-go" : "text-muted-foreground")}>
-                {!r.delivered ? "не доставлено" : r.read_at ? "прочитано" : "доставлено"}
+                {statusOf(r)}
               </span>
             </li>
           ))}
         </ul>
+        <p className="text-xs text-muted-foreground">«Прочитано» — человек нажал «✅ Я ознакомился» или ответил. Telegram не сообщает боту, открыл ли человек чат, поэтому у сообщения без кнопки подтверждения прочтение неизвестно.</p>
       </div>
       {!b.deleted_at && (
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" className="h-10 flex-1 rounded-2xl font-semibold" disabled={!!busy} onClick={() => setEditing(true)}>
             <Pencil className="size-4" /> Изменить
           </Button>
-          <Button variant="secondary" className="h-10 flex-1 rounded-2xl font-semibold text-cancel" disabled={!!busy || (win ? !win.can_delete : false)} onClick={() => setDel(true)}>
+          <Button variant="secondary" className="h-10 flex-1 rounded-2xl font-semibold text-cancel" disabled={!!busy || !canDelete} onClick={() => setDel(true)}>
             <Trash2 className="size-4" /> Удалить
           </Button>
         </div>
       )}
       {win && !b.deleted_at && (
         <p className="text-xs text-muted-foreground">
-          {win.can_delete
-            ? <>Удалить можно до {win.delete_until?.slice(0, 16).replace("T", " ")} (окно Telegram 48 ч). Изменение доступно всегда.</>
+          {canDelete
+            ? <>Удалить сообщение у получателей можно ещё <b>{remainLabel}</b> (окно Telegram 48 ч). Изменение доступно всегда.</>
             : <>Время удаления вышло (48 ч) — сообщение у получателей уже не удалить. Изменить текст можно всегда.</>}
         </p>
       )}
@@ -660,14 +680,25 @@ function SentManage({ b, onChanged }: { b: Broadcast; onChanged: () => Promise<u
 function BroadcastEditDrawer({ b, onClose, reload }: { b: Broadcast; onClose: () => void; reload: () => Promise<void> }) {
   const { busy, run } = useAction();
   const editor = useRef<RichEditorHandle>(null);
-  useEffect(() => { editor.current?.setHtml(b.html || b.text || ""); }, [b.html, b.text]);
+  const [attach, setAttach] = useState<{ blob: Blob | null; fileId: string | null; kind: "photo" | "video"; url: string | null }>(
+    () => ({ blob: null, fileId: b.media_file_id ?? null, kind: (b.media_kind as "photo" | "video") ?? "photo", url: b.media_url ?? null }));
+  const pick = (blob: Blob | null, kind: "photo" | "video") => {
+    if (!blob) return;
+    setAttach({ blob, fileId: null, kind, url: URL.createObjectURL(blob) });
+  };
+  const dropMedia = () => setAttach({ blob: null, fileId: null, kind: "photo", url: null });
   async function save() {
     const html = editor.current?.getHtml().html ?? "";
     if (!html.trim()) { toast.error("Напишите текст сообщения"); return; }
-    const res = await run("edit", (k) => api.admin.broadcastEdit(b.id, html, k), "Сообщение изменено у получателей");
+    let fileId = attach.fileId;
+    if (attach.blob) {
+      const up = attach.kind === "video" ? await api.admin.uploadVideo(attach.blob) : await api.admin.uploadMedia(attach.blob);
+      fileId = up.file_id;
+    }
+    const res = await run("edit", (k) => api.admin.broadcastEdit(b.id, html, fileId, attach.kind, k), "Сообщение изменено у получателей");
     if (res) {
       const m = res.messages;
-      if (m && m.failed > 0) toast.info(`Изменено ${m.edited}, не удалось ${m.failed}`);
+      if (m && m.failed > 0) toast.info(`Изменено ${m.edited}, не удалось ${m.failed} (убрать фото правкой нельзя — удалите сообщение)`);
       await reload(); onClose();
     }
   }
@@ -678,8 +709,25 @@ function BroadcastEditDrawer({ b, onClose, reload }: { b: Broadcast; onClose: ()
         <DrawerDescription className="sr-only">Бот отредактирует отправленное сообщение у получателей</DrawerDescription>
         <div className="pb-safe space-y-3 overflow-y-auto px-5 pt-2">
           <h2 className="font-display text-xl font-semibold">Изменить сообщение</h2>
-          <p className="text-xs text-muted-foreground">Бот отредактирует уже отправленное сообщение у всех получателей — заново оно не отправится. Изменение доступно без ограничения по времени.</p>
-          <RichEditor ref={editor} placeholder="Текст сообщения" />
+          <p className="text-xs text-muted-foreground">Бот отредактирует уже отправленное сообщение у всех получателей — заново оно не отправится. Текст и вложение можно менять без ограничения по времени.</p>
+          <RichEditor ref={editor} placeholder="Текст сообщения" initialHtml={b.html || b.text || ""} />
+          <div className="space-y-2">
+            <span className="block text-sm font-semibold">Вложение <span className="font-normal text-muted-foreground">· фото или видео</span></span>
+            {attach.url && (
+              <div className="space-y-2">
+                {attach.kind === "video"
+                  ? <video src={attach.url} controls playsInline preload="metadata" className="max-h-48 w-full rounded-2xl bg-black" />
+                  // eslint-disable-next-line @next/next/no-img-element
+                  : <img src={attach.url} alt="" className="max-h-48 w-full rounded-2xl bg-muted object-contain" />}
+                <button type="button" className="press text-xs font-semibold text-cancel" onClick={dropMedia}>Убрать вложение</button>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {attach.kind !== "video" && <PhotoPicker value={attach.blob} onChange={(blob) => pick(blob, "photo")} label={attach.url ? "Заменить фото" : "Добавить фото"} optional />}
+              {attach.kind !== "photo" && <VideoPicker value={attach.blob as File | null} onChange={(f) => pick(f, "video")} />}
+            </div>
+            <p className="text-xs text-muted-foreground">Заменить или добавить фото/видео бот может правкой. Убрать фото из фото-сообщения Telegram правкой не умеет — если нужно совсем без фото, удалите сообщение и отправьте заново.</p>
+          </div>
           <Button className="press h-12 w-full rounded-2xl font-semibold" disabled={!!busy} onClick={save}>
             {busy === "edit" ? <LoaderCircle className="animate-spin" /> : null} Сохранить
           </Button>

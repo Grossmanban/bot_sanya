@@ -122,9 +122,9 @@ function unwrap(el: HTMLElement) {
 }
 
 export const RichEditor = forwardRef<RichEditorHandle, {
-  placeholder?: string; onChange?: (length: number) => void; label?: string; compact?: boolean;
+  placeholder?: string; onChange?: (length: number) => void; label?: string; compact?: boolean; initialHtml?: string;
 }>(
-  function RichEditor({ placeholder, onChange, label = "Текст сообщения", compact }, ref) {
+  function RichEditor({ placeholder, onChange, label = "Текст сообщения", compact, initialHtml }, ref) {
     const root = useRef<HTMLDivElement>(null);
     const saved = useRef<Range | null>(null);
     const [active, setActive] = useState<Partial<Record<Mark, boolean>>>({});
@@ -134,6 +134,18 @@ export const RichEditor = forwardRef<RichEditorHandle, {
     const emit = useCallback(() => {
       if (root.current) onChange?.(toTelegramHtml(root.current).length);
     }, [onChange]);
+
+    // 11.12: предзаполнение при правке отправленного — ставим текст после монтирования DOM (в Drawer
+    // setHtml из родителя мог вызваться до готовности редактора)
+    useEffect(() => {
+      if (initialHtml && root.current) {
+        root.current.innerHTML = initialHtml
+          .replace(/<tg-spoiler>/g, '<span class="tg-spoiler">').replace(/<\/tg-spoiler>/g, "</span>")
+          .replace(/<\/blockquote>\n/g, "</blockquote>").replace(/\n/g, "<br>");
+        emit();
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     useImperativeHandle(ref, () => ({
       getHtml: () => (root.current ? toTelegramHtml(root.current) : { html: "", length: 0 }),

@@ -97,9 +97,13 @@ def _may_change_sent(conn: sqlite3.Connection, actor: dict, broadcast_id: int) -
     return b
 
 
-def edit_sent(conn: sqlite3.Connection, actor: dict, broadcast_id: int, html: str, key: str) -> tuple[dict, bool]:
-    """11.12 (просьба заказчика): правка текста отправленной рассылки — бот отредактирует сообщение у
-    получателей (notify.edit_broadcast), а не отправит заново. Строка остаётся в истории с меткой edited_at."""
+def edit_sent(conn: sqlite3.Connection, actor: dict, broadcast_id: int, html: str,
+              media_file_id: str | None, media_kind: str, key: str) -> tuple[dict, bool]:
+    """11.12 (просьба заказчика): правка текста и вложения отправленной рассылки — бот отредактирует сообщение
+    у получателей (notify.edit_broadcast), а не отправит заново. Медиа можно заменить/добавить/убрать
+    (media_file_id=None — без вложения). Строка остаётся в истории с меткой edited_at."""
+    if media_kind not in ("photo", "video"):
+        raise ServiceError("Вложение — фото или видео", 422, "bad_media")
     _check_key(key)
     with transaction(conn):
         if _seen(conn, key):
@@ -108,8 +112,8 @@ def edit_sent(conn: sqlite3.Connection, actor: dict, broadcast_id: int, html: st
         if conn.execute("SELECT 1 FROM polls WHERE broadcast_id = ?", (broadcast_id,)).fetchone():
             raise ServiceError("Опрос редактируется в разделе опроса", 409, "is_poll")
         clean, text = svc.prepare_message(html)
-        conn.execute("UPDATE broadcasts SET html = ?, text = ?, edited_at = ? WHERE id = ?",
-                     (clean, text, now_iso(), broadcast_id))
+        conn.execute("UPDATE broadcasts SET html = ?, text = ?, media_file_id = ?, media_kind = ?, edited_at = ? WHERE id = ?",
+                     (clean, text, media_file_id, media_kind if media_file_id else "photo", now_iso(), broadcast_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="BROADCAST_EDITED", key=key,
                   new={"broadcast": broadcast_id})
     return get(conn, broadcast_id), True

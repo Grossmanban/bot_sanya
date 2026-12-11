@@ -358,7 +358,7 @@ kind запроса `internship` остался для уже висящих з�
 `POST …/poll/close` `{key}` → `{poll, changed}` (закрыть, разослать итоги и награды);
 `POST …/poll/visibility` `{hidden, key}`, `POST …/poll/delete` `{key}` → `{poll, changed, messages}`,
 `POST …/poll/remind` `{user_ids?, key}` → `{sent}` (напоминание не проголосовавшим).
-`POST /api/admin/broadcasts/{id}/edit` `{html, key}` / `…/delete-sent` `{key}` → `{broadcast, changed, messages}`
+`POST /api/admin/broadcasts/{id}/edit` `{html, media_file_id?, media_kind?, key}` / `…/delete-sent` `{key}` → `{broadcast, changed, messages}`
 (правка/удаление отправленного у всех получателей; окно удаления 48 ч).
 `GET /api/admin/broadcasts/{id}` (квитанции) — блок `poll`, `window {delete_until, can_delete, can_edit}`, полный
 список получателей `items`; в списке `GET /api/admin/broadcasts` — `poll_id`, `poll_status`, `poll_voted`,
@@ -428,6 +428,8 @@ kind запроса `internship` остался для уже висящих з�
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.
 
 ## История изменений
+
+- 2026-12-11 (хотфикс правки) — `POST /admin/broadcasts/{id}/edit` принимает `media_file_id`/`media_kind` (заменить/добавить/убрать вложение при правке отправленного); статусы прочтения в квитанциях честные (`read_at` только по «Ознакомился»/ответу) — [[16 - Рассылки]].
 
 - 2026-12-11 (доработки опросов, миграция 81) — `PATCH /admin/broadcasts/{id}/poll` (правка, version/has_votes/stale), `POST …/poll/visibility|delete|remind`, `POST /admin/broadcasts/{id}/edit|delete-sent` (правка/удаление отправленного, окно 48 ч); PollDraft += кастомный срок (`deadline_value`/`deadline_unit`) и награды викторины (`reward_*`/`penalty_*`); квитанции и `/poll` несут `window` и `non_voters` — [[29 - Опросы]].
 - 2026-12-11 (вторая машина, этап 2 ТЗ финансовой системы) — путь в описании `contacts_reminder` приведён к новым группам

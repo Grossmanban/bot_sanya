@@ -797,17 +797,27 @@ class Notifier:
             (broadcast_id, broadcast_id))
         return sent
 
-    async def _edit_message(self, chat_id: int, message_id: int, body: str, media: str | None, markup) -> bool:
-        """Правка одного отправленного сообщения: медиа — подпись, иначе текст; при несовпадении типа —
-        запасной вариант. Ошибки Telegram (сообщение удалено пользователем и т.п.) не роняют запрос."""
+    async def _edit_message(self, chat_id: int, message_id: int, body: str, media: str | None,
+                            media_kind: str, markup) -> bool:
+        """Правка одного отправленного сообщения. Медиа — edit_message_media (заменяет вложение или добавляет
+        его к текстовому сообщению), запасной — edit_message_caption. Без медиа — edit_message_text; убрать
+        фото из фото-сообщения правкой нельзя (Telegram) — такой случай вернёт False. Ошибки не роняют запрос."""
         try:
             if media and not media.startswith("local:"):
+                caption = body[:1024] if body else None
+                inp = (InputMediaVideo(media=media, caption=caption, parse_mode="HTML") if media_kind == "video"
+                       else InputMediaPhoto(media=media, caption=caption, parse_mode="HTML"))
                 try:
-                    await self._retry(lambda: self.bot.edit_message_caption(
-                        chat_id=chat_id, message_id=message_id, caption=body[:1024], parse_mode="HTML", reply_markup=markup))
+                    await self._retry(lambda: self.bot.edit_message_media(
+                        chat_id=chat_id, message_id=message_id, media=inp, reply_markup=markup))
                     return True
                 except Exception:
-                    pass
+                    try:
+                        await self._retry(lambda: self.bot.edit_message_caption(
+                            chat_id=chat_id, message_id=message_id, caption=body[:1024], parse_mode="HTML", reply_markup=markup))
+                        return True
+                    except Exception:
+                        return False
             await self._retry(lambda: self.bot.edit_message_text(
                 text=body, chat_id=chat_id, message_id=message_id, parse_mode="HTML", reply_markup=markup,
                 disable_web_page_preview=True))
@@ -826,7 +836,7 @@ class Notifier:
         rows = [r for r in svc.broadcast_deliveries(self.conn, broadcast_id) if r["delivered"] and r["message_id"]]
         edited = failed = 0
         for r in rows:
-            ok = await self._edit_message(r["telegram_id"], r["message_id"], body, media, markup)
+            ok = await self._edit_message(r["telegram_id"], r["message_id"], body, media, media_kind, markup)
             edited += ok
             failed += (not ok)
             await asyncio.sleep(0.05)
