@@ -122,19 +122,21 @@ export function LimitBar({ limit, past, history }: { limit: LimitDay; past: bool
   const numbers = limit.limit != null && limit.reserved != null;
   const pct = numbers ? Math.min(100, ((limit.reserved ?? 0) / Math.max(limit.limit ?? 1, 1)) * 100) : 0;
   const state = limit.state;
-  const doneNote = history && figures && (limit.done ?? 0) > 0 ? `${num(done ?? 0)} из ${num(limit.limit!)}` : null;
+  const reached = figures && (limit.done ?? 0) >= (limit.limit ?? 0);
+  // 11.12: у заполненного/выполненного дня личный тумблер показывает факт отдельной строкой НАД полоской —
+  // «Сделано 430 из 400», чтобы цифры не терялись за замком «Лимит заполнен».
+  const doneAbove = history && figures && (state === "full" || state === "done");
   const note = state === "full"
-    ? { text: (limit.my_request ? "Запрос отправлен" : "Лимит заполнен") + (doneNote ? ` · ${doneNote}` : ""), cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
+    ? { text: limit.my_request ? "Запрос отправлен" : "Лимит заполнен", cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
     : state === "low" && available != null
       ? { text: `Осталось ${num(available)}`, cls: "text-wait font-semibold", icon: null }
       : state === "allowed" ? { text: "Разрешено выйти", cls: "text-go", icon: null }
-      : state === "done"
-        ? { text: history && figures ? `Сделано ${num(done ?? 0)} из ${num(limit.limit!)}` : "Выполнено", cls: "text-go", icon: history && figures ? <Check className="size-3" strokeWidth={3} /> : null }
+      : state === "done" ? { text: "Выполнено", cls: "text-go", icon: <Check className="size-3" strokeWidth={3} /> }
       : state === "rejected" ? { text: "Запрос отклонён", cls: "text-cancel", icon: null }
       : state === "requested" ? { text: "Запрос отправлен", cls: "text-foreground", icon: null }
       : null;
-  return (
-    <span className="mt-1.5 flex items-center gap-2">
+  const bar = (
+    <span className="flex items-center gap-2">
       {numbers ? (
         <span className="h-[3px] flex-1 overflow-hidden rounded-full bg-foreground/[0.08]">
           <span
@@ -150,6 +152,16 @@ export function LimitBar({ limit, past, history }: { limit: LimitDay; past: bool
           {note.text}
         </span>
       )}
+    </span>
+  );
+  if (!doneAbove) return <span className="mt-1.5 block">{bar}</span>;
+  return (
+    <span className="mt-1.5 block space-y-1">
+      <span className={cn("flex items-center gap-1 text-xs font-semibold tabular", reached ? "text-go" : "text-muted-foreground")}>
+        {reached && <Check className="size-3" strokeWidth={3} />}
+        Сделано {num(done ?? 0)} из {num(limit.limit!)}
+      </span>
+      {bar}
     </span>
   );
 }

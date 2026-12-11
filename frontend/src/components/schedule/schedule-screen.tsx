@@ -290,7 +290,7 @@ function DayRow({ day, index, selected, limit, history, onOpen }: {
         "row-in grid w-full grid-cols-[3rem_1fr] gap-4 px-4 py-3.5 text-left transition-colors md:px-5",
         (!day.is_past || mine) && "hover:bg-muted/60 active:bg-muted",
         selected && "bg-muted",
-        day.is_past && !needsReport && !short && !flag && !(history && limit) && "opacity-45",
+        day.is_past && !needsReport && !short && !flag && "opacity-45",
       )}
     >
       <span className="flex flex-col items-center gap-0.5 pt-0.5">
