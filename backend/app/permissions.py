@@ -178,7 +178,9 @@ def has_grant(user: dict | None, capability: str) -> bool:
 def can(actor: dict | None, capability: str, target: dict | None = None) -> bool:
     if not actor or not is_staff(actor):
         return False
-    if has_grant(actor, capability):
+    # 11.12: finance — только владелец по построению; грант finance игнорируется всегда,
+    # даже если строка вставлена прямо в user_grants в обход API
+    if capability != "finance" and has_grant(actor, capability):
         return True  # a personal grant acts on the whole team, like an admin's (30.11)
     if role_of(actor) not in CAN[capability]:
         return False

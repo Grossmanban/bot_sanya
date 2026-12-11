@@ -230,8 +230,13 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 ## Админ: финансы владельца (11.12, ТЗ финансовой системы — [[28 - Финансы владельца]])
 
-Префикс `/api/admin/finance`, право `finance` — **только владелец** (грантом не выдаётся). Чтение работает и при
-выключенной системе (пустые суммы и списки), изменяющие — 409 `finance_disabled` + `idempotency_key` (кроме настроек).
+Префикс `/api/admin/finance`, право `finance` — **только владелец** (грантом не выдаётся; грант `finance`
+игнорируется даже при прямой записи в `user_grants`). **Чтение всегда возвращает настоящие данные**, в каждом
+списке поле `enabled`; изменяющие при выключенной системе — 409 `finance_disabled` + `idempotency_key` (кроме настроек).
+**Контракт списков** (правки 11.12): `limit` (по умолчанию 50, максимум 200 — большее обрезается), `offset`
+(по умолчанию 0), ответ `{"items": [...], "total": N, "enabled": true|false}`, `total` — по всем строкам фильтра;
+суммы (`sums`) — по всем строкам фильтра, не по странице; у задач `status=open` — открытые (pending+partial).
+**Ключ идемпотентности, занятый другим действием** (фонда или чужого модуля), — 409 `idempotency_key_reused`.
 
 - `GET /api/admin/finance` — сводка (enabled, modules, split, balances, expected, reserve_target/progress,
   big_expense, month, last_reconciliation, recent_ops, open_tasks).
@@ -241,18 +246,22 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 - `GET/POST …/sources`, `PATCH/DELETE …/sources/{id}` — источники (custom создаёт владелец; встроенному — только
   его поле; архив custom без ссылок, иначе 409 `in_use`).
 - `GET/POST …/split` — распределение (сумма 100, иначе 422 `bad_split`; новая версия — только будущие взносы).
-- `GET …/tasks?status=`, `POST …/tasks`, `GET …/tasks/{id}`, `POST …/tasks/{id}/pay|annul`, `POST …/tasks/merge` —
-  задачи пополнения («Деньги внесены»: 422 `too_much` сверх остатка; объединение 2+ без взносов, иначе 422 `has_payments`).
-- `GET …/accruals?status=&kind=&task_id=&limit=`, `POST …/accruals` (place queue/task), `POST …/accruals/{id}/void|adjust`
-  (adjust не меньше внесённого — 422 `below_paid`).
+- `GET …/tasks?status=&limit=&offset=`, `POST …/tasks`, `GET …/tasks/{id}`, `POST …/tasks/{id}/pay|annul`, `POST …/tasks/merge` —
+  задачи пополнения («Деньги внесены»: 422 `too_much` сверх остатка открытой, `task_closed` у закрытой; объединение
+  2+ без взносов, иначе 422 `has_payments`). Статус задачи пересчитывается единой функцией при любом изменении
+  суммы/взносов; `left` закрытых задач — 0.
+- `GET …/accruals?status=&kind=&task_id=&limit=&offset=`, `POST …/accruals` (place queue/task), `POST …/accruals/{id}/void|adjust`
+  (adjust не меньше внесённого — 422 `below_paid`; задача может закрыться — история и аудит).
 - `GET …/ops?kind=&category=&source_id=&task_id=&expense_id=&from=&to=&limit=&offset=` — журнал (sums по всем строкам);
   `POST …/ops/{id}/correct` — корректировка (422 `comment_required`/`bad_delta`).
-- `GET …/expenses?status=&category=&subcategory_id=&q=&hidden=&from=&to=`, `POST …/expenses`, `GET/PATCH …/expenses/{id}`,
-  `POST …/expenses/{id}/post|annul|restore|refund|hide`, `POST …/expenses/{id}/media` (сырое фото),
-  `DELETE …/expenses/{id}/media/{index}` (только draft/planned).
+- `GET …/expenses?status=&category=&subcategory_id=&q=&hidden=&from=&to=&limit=&offset=`, `POST …/expenses`, `GET/PATCH …/expenses/{id}`,
+  `POST …/expenses/{id}/post|annul|restore|refund|hide`, `POST …/expenses/{id}/media` (сырое фото; проверки до приёма,
+  только draft/planned), `DELETE …/expenses/{id}/media/{index}` (только draft/planned).
 - `GET/POST …/subcategories`, `PATCH/DELETE …/subcategories/{id}` — подкатегории (удаление — в архив).
 - `GET/POST …/reconciliations` — сверка (баланс не меняет); `GET …/audit?action=&entity=&entity_id=&limit=&offset=` — аудит.
-- `POST …/export` — Excel владельцу в Telegram (kind ops/expenses/tasks/audit, from/to) → `{"ok": true}`.
+- `POST …/export` — Excel владельцу в Telegram (kind ops/expenses/tasks/audit, from/to) → `{"ok": true}`;
+  каждая выгрузка пишет строку аудита `export` с видом и периодом.
+- Денежные поля тел — строгие целые (`StrictInt`): `true`, `"5"`, `1.0`, `1e3` → 422 до логики.
 - `GET /api/media/fund-expense/{id}/{index}?exp=&sig=` — фото чека: подписанная ссылка + только владелец.
 
 ## Админ: цели, события, сети
@@ -388,6 +397,10 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-11 (правки после проверки, «Финансы владельца») — контракт списков (limit 50/макс 200, offset, total,
+  enabled, status=open), новый код `idempotency_key_reused` (чужой ключ — 409), чтение при выключенной системе
+  всегда настоящее, строгие целые в телах, экспорт со строкой аудита, фото чека — проверки до приёма —
+  [[28 - Финансы владельца]].
 - 2026-12-11 (серверная сессия, «Финансы владельца») — новый раздел `/api/admin/finance/*` (право `finance` только
   владельца) и `/api/media/fund-expense/{id}/{index}`: сводка, настройки, источники, распределение, начисления,
   задачи пополнения, журнал, корректировки, расходы с возвратами и фото чеков, подкатегории, сверки, аудит,
