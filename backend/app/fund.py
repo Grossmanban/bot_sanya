@@ -8,7 +8,9 @@
 аудит (только дополняется). Право finance — только владелец (permissions.py), грантом не выдаётся.
 Автоматические источники (подписки, рефералы, налог на лень, штрафы) и обработчик выплат — следующие
 этапы: они будут писать в эти же таблицы через event_key вида lazy:<выплата>:<версия>:<сотрудник>.
-Каждое изменение — одна транзакция + строка аудита + event_logs с ключом идемпотентности."""
+Каждое изменение — одна транзакция + строка аудита + event_logs с ключом идемпотентности.
+Чтение всегда возвращает настоящие данные владельцу (enabled в ответах показывает, включена ли система);
+изменяющие запросы при выключенной системе — 409 finance_disabled, кроме настроек фонда."""
 
 import json
 import sqlite3
@@ -17,7 +19,7 @@ import time
 from . import app_settings
 from . import media
 from .db import transaction
-from .services import ServiceError, _check_key, _seen, full_name, log_event, now_iso, parse_date
+from .services import ServiceError, _check_key, full_name, log_event, now_iso, parse_date
 
 CATEGORIES = ("ops", "team", "reserve")
 CATEGORY_TITLES = {"ops": "Операционные", "team": "Команда", "reserve": "Резерв"}
@@ -25,18 +27,20 @@ MODULES = ("finance_mod_calc", "finance_mod_payouts", "finance_mod_subscriptions
            "finance_mod_fines", "finance_mod_collections", "finance_mod_notify", "finance_mod_analytics")
 FINANCE_KEYS = ("finance_enabled", *MODULES, "finance_reserve_target", "finance_big_expense")
 TASK_OPEN = ("pending", "partial", "check")  # check зарезервирован для следующих этапов, сам не ставится
+TASK_LEFT_OPEN = ("pending", "partial")  # остаток больше нуля только у этих задач
 OP_KINDS = ("inflow", "expense", "refund", "correction", "annul")
 KIND_TITLES = {"inflow": "Поступление", "expense": "Расход", "refund": "Возврат", "correction": "Корректировка",
                "annul": "Аннулирование"}
 TASK_TITLES = {"pending": "Ждёт взноса", "partial": "Внесено частично", "full": "Внесено полностью",
                "check": "Требует проверки", "adjusted": "Скорректирована", "annulled": "Аннулирована"}
-ACCRUAL_TITLES = {"queued": "В очереди", "in_task": "В задаче", "filled": "Покрыто", "void": "Аннулировано"}
 EXPENSE_TITLES = {"draft": "Черновик", "planned": "Запланирован", "posted": "Проведён", "annulled": "Аннулирован",
                   "partial_refund": "Частичный возврат", "refunded": "Возвращён"}
-EXPENSE_FREE = ("draft", "planned")  # правятся свободно и журнал не трогают
+EXPENSE_FREE = ("draft", "planned")  # правятся свободно, журнал не трогают, только у них фото чеков
 MAX_TITLE = 120
 MAX_TEXT = 500
 MAX_MEDIA = 10
+LIST_LIMIT = 50
+LIST_MAX = 200
 
 
 # ---------------------------------------------------------------- helpers
@@ -120,10 +124,17 @@ def _names(conn) -> dict:
     return {r["telegram_id"]: full_name(dict(r)) for r in conn.execute("SELECT telegram_id, first_name, last_name FROM users")}
 
 
-def _repeat(conn, key: str) -> dict:
-    """Что вернул первый запрос с этим ключом (idempotency): ids сущностей из event_logs."""
-    row = conn.execute("SELECT new_value FROM event_logs WHERE idempotency_key = ?", (key,)).fetchone()
-    return _loads(row[0], {}) if row else {}
+def _repeat(conn, key: str, event_type: str) -> dict | None:
+    """Общий guard повтора для всех изменяющих маршрутов фонда. Ключа нет — None (действие выполняется).
+    Ключ занят этим же действием — записанный результат. Ключ занят другим действием (фонда или чужого
+    модуля) — 409 idempotency_key_reused, ничего не меняется."""
+    rows = conn.execute("SELECT event_type, new_value FROM event_logs WHERE idempotency_key = ?", (key,)).fetchall()
+    if not rows:
+        return None
+    for r in rows:
+        if r["event_type"] == event_type:
+            return _loads(r["new_value"], {})
+    raise ServiceError("Ключ уже использован другим действием", 409, "idempotency_key_reused")
 
 
 def _int(value, what: str, minimum: int | None = None) -> int:
@@ -153,8 +164,14 @@ def _reason(value) -> str:
     return value
 
 
+def _page(limit, offset) -> tuple[int, int]:
+    return min(max(limit, 1), LIST_MAX), max(offset, 0)
+
+
 def _history(conn, task: dict, text: str) -> None:
-    history = _loads(task["history"], [])
+    # история читается из базы свежей: две записи подряд не затирают друг друга
+    row = conn.execute("SELECT history FROM fund_tasks WHERE id = ?", (task["id"],)).fetchone()
+    history = _loads(row[0], [])
     history.append({"at": now_iso(), "text": text})
     conn.execute("UPDATE fund_tasks SET history = ?, updated_at = ? WHERE id = ?",
                  (json.dumps(history, ensure_ascii=False), now_iso(), task["id"]))
@@ -181,11 +198,28 @@ def _source_of(conn, accrual: dict) -> dict | None:
                                 WHERE r.id = ?""", (accrual["rule_id"],)).fetchone())
 
 
+def _task_left(t: dict) -> int:
+    return t["amount"] - t["paid"] if t["status"] in TASK_LEFT_OPEN else 0
+
+
 def _recalc_task(conn, task_id: int) -> dict:
+    """Единый пересчёт суммы и статуса открытой задачи: paid = 0 → pending, 0 < paid < amount → partial,
+    paid ≥ amount (и paid > 0) → full с closed_at. Вызывается везде, где меняются сумма задачи или взносы."""
     task = _task(conn, task_id)
     amount = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM fund_accruals WHERE task_id = ? AND status != 'void'",
                           (task_id,)).fetchone()[0]
-    conn.execute("UPDATE fund_tasks SET amount = ?, updated_at = ? WHERE id = ?", (amount, now_iso(), task_id))
+    status, closed_at = task["status"], task["closed_at"]
+    if task["status"] in TASK_OPEN:
+        paid = task["paid"]
+        if paid == 0:
+            status, closed_at = "pending", None
+        elif paid < amount:
+            status, closed_at = "partial", None
+        else:
+            status = "full"
+            closed_at = closed_at or now_iso()
+    conn.execute("UPDATE fund_tasks SET amount = ?, status = ?, closed_at = ?, updated_at = ? WHERE id = ?",
+                 (amount, status, closed_at, now_iso(), task_id))
     return _task(conn, task_id)
 
 
@@ -195,7 +229,7 @@ def _recalc_task(conn, task_id: int) -> dict:
 def update_settings(conn, actor, changes: dict, key: str) -> dict:
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_SETTINGS") is not None:
             return settings(conn)
         old = settings(conn)
         clean: dict = {}
@@ -246,7 +280,7 @@ def set_split(conn, actor, ops: int, team: int, reserve: int, note: str | None, 
         raise ServiceError("Сумма распределения должна быть ровно 100 %", 422, "bad_split")
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_SPLIT") is not None:
             return split_view(conn)
         cur = conn.execute("INSERT INTO fund_split_rules (ops_pct, team_pct, reserve_pct, created_at, created_by, note) "
                            "VALUES (?, ?, ?, ?, ?, ?)",
@@ -270,8 +304,9 @@ def add_source(conn, actor, title: str, key: str) -> dict:
     title = _title(title)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            return {"source": _source(conn, _repeat(conn, key)["source"])}
+        rep = _repeat(conn, key, "FUND_SOURCE_CREATED")
+        if rep is not None:
+            return {"source": _source(conn, rep["source"])}
         cur = conn.execute("INSERT INTO fund_sources (kind, title, builtin, created_at) VALUES ('custom', ?, 0, ?)",
                            (title, now_iso()))
         source_id = cur.lastrowid
@@ -287,7 +322,7 @@ def patch_source(conn, actor, source_id: int, changes: dict, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_SOURCE_PATCHED") is not None:
             return {"source": _source(conn, source_id)}
         source = _source(conn, source_id)
         if source["archived"]:
@@ -329,7 +364,7 @@ def archive_source(conn, actor, source_id: int, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_SOURCE_ARCHIVED") is not None:
             return {"source": _source(conn, source_id)}
         source = _source(conn, source_id)
         if source["builtin"]:
@@ -352,16 +387,16 @@ def archive_source(conn, actor, source_id: int, key: str) -> dict:
 def accrual_view(conn, a: dict, names: dict | None = None) -> dict:
     src = _source_of(conn, a)
     user = _row(conn.execute("SELECT * FROM users WHERE id = ?", (a["user_id"],)).fetchone()) if a["user_id"] else None
+    left = a["amount"] - a["paid"] if a["status"] in ("queued", "in_task") else 0
     return {**a, "source": {"id": src["id"], "title": src["title"]} if src else None,
-            "user_name": full_name(user) if user else None, "left": a["amount"] - a["paid"],
+            "user_name": full_name(user) if user else None, "left": left,
             "changes": [_row(r) for r in conn.execute("SELECT * FROM fund_accrual_changes WHERE accrual_id = ? ORDER BY id",
                                                       (a["id"],))]}
 
 
 def accruals_view(conn, status: str | None = None, kind: str | None = None, task_id: int | None = None,
-                  limit: int = 100) -> dict:
-    if not enabled(conn):
-        return {"items": []}
+                  limit: int = LIST_LIMIT, offset: int = 0) -> dict:
+    lim, off = _page(limit, offset)
     where, params = [], []
     if status:
         where.append("status = ?")
@@ -372,8 +407,11 @@ def accruals_view(conn, status: str | None = None, kind: str | None = None, task
     if task_id is not None:
         where.append("task_id = ?")
         params.append(task_id)
-    sql = "SELECT * FROM fund_accruals" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
-    return {"items": [accrual_view(conn, _row(r)) for r in conn.execute(sql, (*params, min(limit, 500)))]}
+    sql = (" WHERE " + " AND ".join(where)) if where else ""
+    total = conn.execute(f"SELECT COUNT(*) FROM fund_accruals{sql}", params).fetchone()[0]
+    items = [accrual_view(conn, _row(r)) for r in conn.execute(
+        f"SELECT * FROM fund_accruals{sql} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, lim, off))]
+    return {"items": items, "total": total, "enabled": enabled(conn)}
 
 
 def add_accrual(conn, actor, source_id: int, amount: int, comment: str | None, place: str, key: str) -> dict:
@@ -383,8 +421,8 @@ def add_accrual(conn, actor, source_id: int, amount: int, comment: str | None, p
         raise ServiceError("Куда положить начисление: queue или task", 422, "bad_place")
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            rep = _repeat(conn, key)
+        rep = _repeat(conn, key, "FUND_ACCRUAL_CREATED")
+        if rep is not None:
             a = _accrual(conn, rep["accrual"])
             return {"accrual": accrual_view(conn, a), "task": task_view(conn, rep["task"]) if rep.get("task") else None}
         source = _source(conn, source_id)
@@ -408,12 +446,12 @@ def add_accrual(conn, actor, source_id: int, amount: int, comment: str | None, p
             "task": task_view(conn, task["id"]) if task else None}
 
 
-def void_accrual(conn, actor, accrual_id: int, reason: str, key: str) -> dict:
+def void_accrual(conn, actor, accrual_id: int, reason: str | None, key: str) -> dict:
     _require_enabled(conn)
     reason = _reason(reason)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_ACCRUAL_VOIDED") is not None:
             return {"accrual": accrual_view(conn, _accrual(conn, accrual_id))}
         a = _accrual(conn, accrual_id)
         if a["status"] != "queued":
@@ -428,14 +466,13 @@ def void_accrual(conn, actor, accrual_id: int, reason: str, key: str) -> dict:
     return {"accrual": accrual_view(conn, _accrual(conn, accrual_id))}
 
 
-def adjust_accrual(conn, actor, accrual_id: int, amount: int, reason: str, key: str) -> dict:
+def adjust_accrual(conn, actor, accrual_id: int, amount: int, reason: str | None, key: str) -> dict:
     _require_enabled(conn)
     amount = _int(amount, "Новая сумма", 1)
     reason = _reason(reason)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            rep = _repeat(conn, key)
+        if _repeat(conn, key, "FUND_ACCRUAL_ADJUSTED") is not None:
             a = _accrual(conn, accrual_id)
             return {"accrual": accrual_view(conn, a), "task": task_view(conn, a["task_id"]) if a["task_id"] else None}
         a = _accrual(conn, accrual_id)
@@ -443,13 +480,19 @@ def adjust_accrual(conn, actor, accrual_id: int, amount: int, reason: str, key: 
             raise ServiceError("Менять сумму можно только у ожидающего начисления", 422, "not_adjustable")
         if amount < a["paid"]:
             raise ServiceError("Новая сумма не может быть меньше уже внесённого", 422, "below_paid")
-        conn.execute("UPDATE fund_accruals SET amount = ? WHERE id = ?", (amount, accrual_id))
+        status = "filled" if a["status"] == "in_task" and a["paid"] >= amount else a["status"]
+        conn.execute("UPDATE fund_accruals SET amount = ?, status = ? WHERE id = ?", (amount, status, accrual_id))
         conn.execute("""INSERT INTO fund_accrual_changes (accrual_id, old_amount, new_amount, reason, created_at,
                            created_by) VALUES (?, ?, ?, ?, ?, ?)""",
                      (accrual_id, a["amount"], amount, reason, now_iso(), actor["telegram_id"]))
         task = None
         if a["task_id"]:
+            old_status = _task(conn, a["task_id"])["status"]
             task = _recalc_task(conn, a["task_id"])
+            if old_status in TASK_OPEN and task["status"] == "full":
+                _history(conn, task, "Сумма изменилась, внесено всё — задача закрыта")
+                _audit(conn, actor, "task_closed_by_adjust", "task", task["id"],
+                       old={"status": old_status}, new={"status": "full"})
             _history(conn, task, f"Начисление № {accrual_id}: сумма {a['amount']} → {amount} ₽ ({reason})")
         _audit(conn, actor, "accrual_adjusted", "accrual", accrual_id, old={"amount": a["amount"]},
                new={"amount": amount}, comment=reason)
@@ -474,45 +517,51 @@ def _make_task(conn, actor, accruals: list[dict], comment: str | None, payout_id
     for a in accruals:
         conn.execute("INSERT INTO fund_task_items (task_id, accrual_id) VALUES (?, ?)", (task_id, a["id"]))
         conn.execute("UPDATE fund_accruals SET status = 'in_task', task_id = ? WHERE id = ?", (task_id, a["id"]))
+    task = _recalc_task(conn, task_id)
     if comment:
-        _history(conn, _task(conn, task_id), _text(comment, "Комментарий"))
+        text = _text(comment, "Комментарий")
+        if text:
+            _history(conn, task, text)
     return _task(conn, task_id)
+
+
+def _task_item(conn, t: dict) -> dict:
+    count = conn.execute("SELECT COUNT(*) FROM fund_accruals WHERE task_id = ?", (t["id"],)).fetchone()[0]
+    return {**t, "left": _task_left(t), "detail": _loads(t["detail"], []),
+            "payout_ids": _loads(t["payout_ids"], []), "history": _loads(t["history"], []),
+            "accruals_count": count}
 
 
 def task_view(conn, task_id: int) -> dict:
     t = _task(conn, task_id)
     accruals = [_row(r) for r in conn.execute("SELECT * FROM fund_accruals WHERE task_id = ? ORDER BY id", (task_id,))]
-    return {**t, "left": t["amount"] - t["paid"], "detail": _loads(t["detail"], []),
-            "payout_ids": _loads(t["payout_ids"], []), "history": _loads(t["history"], []),
-            "accruals_count": len(accruals),
+    return {**_task_item(conn, t),
             "accruals": [accrual_view(conn, a) for a in accruals],
             "payments": [_row(r) for r in conn.execute("SELECT * FROM fund_payments WHERE task_id = ? ORDER BY id",
                                                        (task_id,))]}
 
 
-def tasks_view(conn, status: str | None = None) -> dict:
-    if not enabled(conn):
-        return {"items": []}
-    if status:
-        rows = conn.execute("SELECT * FROM fund_tasks WHERE status = ? ORDER BY id DESC", (status,))
-    else:
-        rows = conn.execute("SELECT * FROM fund_tasks ORDER BY id DESC")
-    items = []
-    for r in rows:
-        t = _row(r)
-        count = conn.execute("SELECT COUNT(*) FROM fund_accruals WHERE task_id = ?", (t["id"],)).fetchone()[0]
-        items.append({**t, "left": t["amount"] - t["paid"], "detail": _loads(t["detail"], []),
-                      "payout_ids": _loads(t["payout_ids"], []), "history": _loads(t["history"], []),
-                      "accruals_count": count})
-    return {"items": items}
+def tasks_view(conn, status: str | None = None, limit: int = LIST_LIMIT, offset: int = 0) -> dict:
+    lim, off = _page(limit, offset)
+    where, params = "", []
+    if status == "open":
+        where = " WHERE status IN ('pending','partial')"
+    elif status:
+        where = " WHERE status = ?"
+        params = [status]
+    total = conn.execute(f"SELECT COUNT(*) FROM fund_tasks{where}", params).fetchone()[0]
+    items = [_task_item(conn, _row(r)) for r in conn.execute(
+        f"SELECT * FROM fund_tasks{where} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, lim, off))]
+    return {"items": items, "total": total, "enabled": enabled(conn)}
 
 
 def create_task(conn, actor, accrual_ids: list[int] | None, comment: str | None, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            return {"task": task_view(conn, _repeat(conn, key)["task"])}
+        rep = _repeat(conn, key, "FUND_TASK_CREATED")
+        if rep is not None:
+            return {"task": task_view(conn, rep["task"])}
         if accrual_ids:
             accruals = [_accrual(conn, i) for i in dict.fromkeys(accrual_ids)]
             if any(a["status"] != "queued" for a in accruals):
@@ -534,8 +583,8 @@ def pay_task(conn, actor, task_id: int, amount: int, comment: str | None, key: s
     amount = _int(amount, "Сумма взноса", 1)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            rep = _repeat(conn, key)
+        rep = _repeat(conn, key, "FUND_TASK_PAID")
+        if rep is not None:
             return {"task": task_view(conn, task_id),
                     "payment": _row(conn.execute("SELECT * FROM fund_payments WHERE id = ?",
                                                  (rep.get("payment"),)).fetchone())}
@@ -554,12 +603,12 @@ def pay_task(conn, actor, task_id: int, amount: int, comment: str | None, key: s
         reserve = amount * split["reserve_pct"] // 100
         ops = amount - team - reserve  # остаток деления — в ops, сумма трёх строк ровно равна взносу
         for category, delta in (("ops", ops), ("team", team), ("reserve", reserve)):
-            if delta:  # delta = 0 журнал не пишет (CHECK delta != 0)
+            if delta:  # нулевые доли журнал не пишет (CHECK delta != 0): 1 ₽ при 50/20/30 — одна строка ops
                 _op(conn, actor, kind="inflow", category=category, delta=delta, task_id=task_id, payment_id=payment_id,
                     split_rule_id=split["id"], comment=_text(comment, "Комментарий"))
         remaining = amount
-        for r in conn.execute("""SELECT * FROM fund_accruals WHERE task_id = ? AND status = 'in_task' ORDER BY id""",
-                              (task_id,)):
+        for r in list(conn.execute("""SELECT * FROM fund_accruals WHERE task_id = ? AND status = 'in_task' ORDER BY id""",
+                                   (task_id,))):
             a = _row(r)
             cover = min(remaining, a["amount"] - a["paid"])
             if cover <= 0:
@@ -570,37 +619,38 @@ def pay_task(conn, actor, task_id: int, amount: int, comment: str | None, key: s
             remaining -= cover
             if remaining == 0:
                 break
-        paid_total = task["paid"] + amount
-        status = "full" if paid_total >= task["amount"] else "partial"
-        conn.execute("UPDATE fund_tasks SET paid = ?, status = ?, updated_at = ?, closed_at = ? WHERE id = ?",
-                     (paid_total, status, now_iso(), now_iso() if status == "full" else None, task_id))
-        _history(conn, _task(conn, task_id), f"Взнос {amount} ₽" + (f" ({_text(comment, 'Комментарий')})" if comment else ""))
-        _audit(conn, actor, "task_paid", "task", task_id, old={"paid": task["paid"], "status": task["status"]},
-               new={"paid": paid_total, "status": status}, comment=_text(comment, "Комментарий"))
+        conn.execute("UPDATE fund_tasks SET paid = ?, updated_at = ? WHERE id = ?",
+                     (task["paid"] + amount, now_iso(), task_id))
+        task = _recalc_task(conn, task_id)
+        _history(conn, task, f"Взнос {amount} ₽" + (f" ({_text(comment, 'Комментарий')})" if comment else ""))
+        _audit(conn, actor, "task_paid", "task", task_id, old={"paid": task["paid"] - amount},
+               new={"paid": task["paid"], "status": task["status"]}, comment=_text(comment, "Комментарий"))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="FUND_TASK_PAID", key=key,
                   new={"task": task_id, "payment": payment_id, "amount": amount})
     return {"task": task_view(conn, task_id), "payment": _row(conn.execute(
         "SELECT * FROM fund_payments WHERE id = ?", (payment_id,)).fetchone())}
 
 
-def annul_task(conn, actor, task_id: int, reason: str, key: str) -> dict:
+def annul_task(conn, actor, task_id: int, reason: str | None, key: str) -> dict:
     _require_enabled(conn)
     reason = _reason(reason)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_TASK_ANNULLED") is not None:
             return {"task": task_view(conn, task_id)}
         task = _task(conn, task_id)
         if task["status"] not in TASK_OPEN:
             raise ServiceError("Задача уже закрыта", 422, "task_closed")
         voided = 0
-        for r in conn.execute("SELECT * FROM fund_accruals WHERE task_id = ? AND status = 'in_task'", (task_id,)):
+        for r in list(conn.execute("SELECT * FROM fund_accruals WHERE task_id = ? AND status = 'in_task'", (task_id,))):
             a = _row(r)
+            # полностью внесённое начисление остаётся filled: деньги внесены, событие состоялось
             conn.execute("UPDATE fund_accruals SET status = 'void', voided_at = ?, void_reason = ? WHERE id = ?",
                          (now_iso(), reason, a["id"]))
             voided += 1
         if not voided and task["paid"] == 0:
             raise ServiceError("В задаче нечего аннулировать", 422, "nothing")
+        _recalc_task(conn, task_id)
         status = "annulled" if task["paid"] == 0 else "adjusted"
         conn.execute("UPDATE fund_tasks SET status = ?, closed_at = ?, updated_at = ? WHERE id = ?",
                      (status, now_iso(), now_iso(), task_id))
@@ -619,8 +669,9 @@ def merge_tasks(conn, actor, task_ids: list[int], key: str) -> dict:
         raise ServiceError("Для объединения нужно минимум две задачи", 422, "bad_tasks")
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            return {"task": task_view(conn, _repeat(conn, key)["task"])}
+        rep = _repeat(conn, key, "FUND_TASKS_MERGED")
+        if rep is not None:
+            return {"task": task_view(conn, rep["task"])}
         tasks = [_task(conn, i) for i in ids]
         for t in tasks:
             if t["status"] not in TASK_OPEN or t["paid"] or conn.execute(
@@ -657,9 +708,8 @@ def _op_view(conn, r: dict, names: dict) -> dict:
 
 def ops_view(conn, kind: str | None = None, category: str | None = None, source_id: int | None = None,
              task_id: int | None = None, expense_id: int | None = None, date_from: str | None = None,
-             date_to: str | None = None, limit: int = 50, offset: int = 0) -> dict:
-    if not enabled(conn):
-        return {"items": [], "total": 0, "sums": {"ops": 0, "team": 0, "reserve": 0, "total": 0}}
+             date_to: str | None = None, limit: int = LIST_LIMIT, offset: int = 0) -> dict:
+    lim, off = _page(limit, offset)
     where, params = [], []
     for col, val in (("kind", kind), ("category", category), ("source_id", source_id), ("task_id", task_id),
                      ("expense_id", expense_id)):
@@ -676,11 +726,11 @@ def ops_view(conn, kind: str | None = None, category: str | None = None, source_
     total = conn.execute(f"SELECT COUNT(*) FROM fund_ops{sql}", params).fetchone()[0]
     names = _names(conn)
     items = [_op_view(conn, _row(r), names) for r in conn.execute(
-        f"SELECT * FROM fund_ops{sql} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, min(limit, 500), max(offset, 0)))]
-    return {"items": items, "total": total, "sums": balances(conn)}
+        f"SELECT * FROM fund_ops{sql} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, lim, off))]
+    return {"items": items, "total": total, "sums": balances(conn), "enabled": enabled(conn)}
 
 
-def correct_op(conn, actor, op_id: int, delta: int, comment: str, key: str) -> dict:
+def correct_op(conn, actor, op_id: int, delta: int, comment: str | None, key: str) -> dict:
     _require_enabled(conn)
     comment = _text(comment, "Комментарий")
     if not comment:
@@ -689,8 +739,9 @@ def correct_op(conn, actor, op_id: int, delta: int, comment: str, key: str) -> d
         raise ServiceError("Корректировка — ненулевое целое число рублей", 422, "bad_delta")
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            return {"op": _op_view(conn, _get(conn, "fund_ops", _repeat(conn, key)["op"], "Операция"), _names(conn))}
+        rep = _repeat(conn, key, "FUND_OP_CORRECTED")
+        if rep is not None:
+            return {"op": _op_view(conn, _get(conn, "fund_ops", rep["op"], "Операция"), _names(conn))}
         op = _get(conn, "fund_ops", op_id, "Операция")
         new_id = _op(conn, actor, kind="correction", category=op["category"], delta=delta, corrects_id=op_id,
                      comment=comment)
@@ -705,8 +756,9 @@ def reconcile(conn, actor, entered_amount: int, comment: str | None, key: str) -
     entered_amount = _int(entered_amount, "Введённая сумма", 0)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            return {"reconciliation": _get(conn, "fund_reconciliations", _repeat(conn, key)["reconciliation"], "Сверка")}
+        rep = _repeat(conn, key, "FUND_RECONCILED")
+        if rep is not None:
+            return {"reconciliation": _get(conn, "fund_reconciliations", rep["reconciliation"], "Сверка")}
         calculated = balances(conn)["total"]
         cur = conn.execute("""INSERT INTO fund_reconciliations (calculated_amount, entered_amount, difference, comment,
                                  created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)""",
@@ -720,11 +772,12 @@ def reconcile(conn, actor, entered_amount: int, comment: str | None, key: str) -
     return {"reconciliation": _get(conn, "fund_reconciliations", rec_id, "Сверка")}
 
 
-def reconciliations_view(conn, limit: int = 50) -> dict:
-    if not enabled(conn):
-        return {"items": []}
-    return {"items": [_row(r) for r in conn.execute("SELECT * FROM fund_reconciliations ORDER BY id DESC LIMIT ?",
-                                                    (min(limit, 500),))]}
+def reconciliations_view(conn, limit: int = LIST_LIMIT, offset: int = 0) -> dict:
+    lim, off = _page(limit, offset)
+    total = conn.execute("SELECT COUNT(*) FROM fund_reconciliations").fetchone()[0]
+    return {"items": [_row(r) for r in conn.execute("SELECT * FROM fund_reconciliations ORDER BY id DESC LIMIT ? OFFSET ?",
+                                                    (lim, off))],
+            "total": total, "enabled": enabled(conn)}
 
 
 # ---------------------------------------------------------------- expenses
@@ -780,9 +833,13 @@ def _expense_fields(conn, data: dict, current: dict | None = None) -> dict:
         if not isinstance(files, list) or any(not isinstance(f, str) for f in files) or len(files) > MAX_MEDIA:
             raise ServiceError("Фото чеков — список file_id, не больше 10", 422, "bad_media")
         out["media"] = json.dumps(files[:MAX_MEDIA])
-    category = out.get("category", current["category"] if current else None)
-    if "subcategory_id" in out and category:
-        _check_subcategory(conn, category, out["subcategory_id"])
+    # пара (категория, подкатегория) проверяется по итоговым значениям — новым или прежним,
+    # когда меняется любое из полей пары (смена бюджета с чужой подкатегорией не проходит)
+    if "category" in out or "subcategory_id" in out:
+        category = out.get("category", current["category"] if current else None)
+        sub = out.get("subcategory_id", current["subcategory_id"] if current else None)
+        if category:
+            _check_subcategory(conn, category, sub)
     return out
 
 
@@ -797,8 +854,9 @@ def create_expense(conn, actor, data: dict, key: str) -> dict:
             raise ServiceError("У расхода нужны название, бюджет, сумма и дата", 422, "fields_required")
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            return {"expense": expense_view(conn, _expense(conn, _repeat(conn, key)["expense"]))}
+        rep = _repeat(conn, key, "FUND_EXPENSE_CREATED")
+        if rep is not None:
+            return {"expense": expense_view(conn, _expense(conn, rep["expense"]))}
         stamp = now_iso()
         cols = ", ".join(fields)
         marks = ", ".join("?" * len(fields))
@@ -820,7 +878,7 @@ def patch_expense(conn, actor, expense_id: int, data: dict, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_PATCHED") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
         free = e["status"] in EXPENSE_FREE
@@ -853,7 +911,7 @@ def post_expense(conn, actor, expense_id: int, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_POSTED") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
         if e["status"] not in EXPENSE_FREE:
@@ -868,12 +926,12 @@ def post_expense(conn, actor, expense_id: int, key: str) -> dict:
     return {"expense": expense_view(conn, _expense(conn, expense_id))}
 
 
-def annul_expense(conn, actor, expense_id: int, reason: str, key: str) -> dict:
+def annul_expense(conn, actor, expense_id: int, reason: str | None, key: str) -> dict:
     _require_enabled(conn)
     reason = _reason(reason)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_ANNULLED") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
         if e["status"] == "annulled":
@@ -895,7 +953,7 @@ def restore_expense(conn, actor, expense_id: int, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_RESTORED") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
         if e["status"] != "annulled":
@@ -921,7 +979,7 @@ def refund_expense(conn, actor, expense_id: int, amount: int, comment: str | Non
     amount = _int(amount, "Сумма возврата", 1)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_REFUNDED") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
         if e["status"] not in ("posted", "partial_refund"):
@@ -949,7 +1007,7 @@ def hide_expense(conn, actor, expense_id: int, hidden: bool, key: str) -> dict:
         raise ServiceError("Скрытие — да/нет", 422, "bad_hidden")
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_HIDDEN") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
         conn.execute("UPDATE fund_expenses SET hidden = ?, updated_at = ? WHERE id = ?",
@@ -961,13 +1019,25 @@ def hide_expense(conn, actor, expense_id: int, hidden: bool, key: str) -> dict:
     return {"expense": expense_view(conn, _expense(conn, expense_id))}
 
 
+def ensure_expense_media(conn, expense_id: int) -> dict:
+    """Проверки ДО приёма фото: система включена, расход существует, фото допустимо (черновик/запланированный).
+    При выключенной системе в Telegram ничего не уходит."""
+    _require_enabled(conn)
+    e = _expense(conn, expense_id)
+    if e["status"] not in EXPENSE_FREE:
+        raise ServiceError("Фото чека — только у черновика и запланированного расхода", 422, "posted_media_locked")
+    return e
+
+
 def add_expense_media(conn, actor, expense_id: int, file_id: str, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_MEDIA_ADDED") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
+        if e["status"] not in EXPENSE_FREE:
+            raise ServiceError("Фото чека — только у черновика и запланированного расхода", 422, "posted_media_locked")
         files = _loads(e["media"], [])
         if len(files) >= MAX_MEDIA:
             raise ServiceError("Не больше 10 фото чеков", 422, "too_many")
@@ -975,8 +1045,8 @@ def add_expense_media(conn, actor, expense_id: int, file_id: str, key: str) -> d
         conn.execute("UPDATE fund_expenses SET media = ?, updated_at = ? WHERE id = ?",
                      (json.dumps(files), now_iso(), expense_id))
         _audit(conn, actor, "expense_media_added", "expense", expense_id, new={"media_count": len(files)})
-        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="FUND_EXPENSE_MEDIA", key=key,
-                  new={"expense": expense_id, "index": len(files) - 1})
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="FUND_EXPENSE_MEDIA_ADDED",
+                  key=key, new={"expense": expense_id, "index": len(files) - 1})
     return {"expense": expense_view(conn, _expense(conn, expense_id))}
 
 
@@ -984,7 +1054,7 @@ def remove_expense_media(conn, actor, expense_id: int, index: int, key: str) -> 
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_EXPENSE_MEDIA_REMOVED") is not None:
             return {"expense": expense_view(conn, _expense(conn, expense_id))}
         e = _expense(conn, expense_id)
         if e["status"] not in EXPENSE_FREE:
@@ -996,16 +1066,15 @@ def remove_expense_media(conn, actor, expense_id: int, index: int, key: str) -> 
         conn.execute("UPDATE fund_expenses SET media = ?, updated_at = ? WHERE id = ?",
                      (json.dumps(files), now_iso(), expense_id))
         _audit(conn, actor, "expense_media_removed", "expense", expense_id, new={"media_count": len(files)})
-        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="FUND_EXPENSE_MEDIA", key=key,
-                  new={"expense": expense_id, "removed": index})
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="FUND_EXPENSE_MEDIA_REMOVED",
+                  key=key, new={"expense": expense_id, "removed": index})
     return {"expense": expense_view(conn, _expense(conn, expense_id))}
 
 
 def expenses_view(conn, status: str | None = None, category: str | None = None, subcategory_id: int | None = None,
                   q: str | None = None, hidden: bool | None = None, date_from: str | None = None,
-                  date_to: str | None = None) -> dict:
-    if not enabled(conn):
-        return {"items": [], "sums": {}}
+                  date_to: str | None = None, limit: int = LIST_LIMIT, offset: int = 0) -> dict:
+    lim, off = _page(limit, offset)
     where, params = [], []
     if status:
         where.append("status = ?")
@@ -1029,12 +1098,14 @@ def expenses_view(conn, status: str | None = None, category: str | None = None, 
         where.append("expense_date <= ?")
         params.append(date_to)
     sql = (" WHERE " + " AND ".join(where)) if where else ""
+    total = conn.execute(f"SELECT COUNT(*) FROM fund_expenses{sql}", params).fetchone()[0]
     names = _names(conn)
     items = [expense_view(conn, _row(r), names) for r in conn.execute(
-        f"SELECT * FROM fund_expenses{sql} ORDER BY expense_date DESC, id DESC", params)]
+        f"SELECT * FROM fund_expenses{sql} ORDER BY expense_date DESC, id DESC LIMIT ? OFFSET ?", (*params, lim, off))]
+    # суммы по статусам — по всем строкам фильтра, а не по странице
     sums = {r["status"]: {"count": r["n"], "amount": r["s"]} for r in conn.execute(
         f"SELECT status, COUNT(*) AS n, SUM(amount) AS s FROM fund_expenses{sql} GROUP BY status", params)}
-    return {"items": items, "sums": sums}
+    return {"items": items, "total": total, "sums": sums, "enabled": enabled(conn)}
 
 
 # ---------------------------------------------------------------- subcategories
@@ -1051,8 +1122,9 @@ def add_subcategory(conn, actor, category: str, title: str, key: str) -> dict:
     title = _title(title)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
-            return {"subcategory": _get(conn, "fund_subcategories", _repeat(conn, key)["subcategory"], "Подкатегория")}
+        rep = _repeat(conn, key, "FUND_SUBCATEGORY_CREATED")
+        if rep is not None:
+            return {"subcategory": _get(conn, "fund_subcategories", rep["subcategory"], "Подкатегория")}
         if conn.execute("SELECT 1 FROM fund_subcategories WHERE category = ? AND title = ?", (category, title)).fetchone():
             raise ServiceError("Такая подкатегория уже есть", 422, "duplicate")
         cur = conn.execute("INSERT INTO fund_subcategories (category, title) VALUES (?, ?)", (category, title))
@@ -1068,7 +1140,7 @@ def patch_subcategory(conn, actor, sub_id: int, title: str, key: str) -> dict:
     title = _title(title)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_SUBCATEGORY_PATCHED") is not None:
             return {"subcategory": _get(conn, "fund_subcategories", sub_id, "Подкатегория")}
         sub = _get(conn, "fund_subcategories", sub_id, "Подкатегория")
         if conn.execute("SELECT 1 FROM fund_subcategories WHERE category = ? AND title = ? AND id != ?",
@@ -1086,7 +1158,7 @@ def archive_subcategory(conn, actor, sub_id: int, key: str) -> dict:
     _require_enabled(conn)
     _check_key(key)
     with transaction(conn):
-        if _seen(conn, key):
+        if _repeat(conn, key, "FUND_SUBCATEGORY_ARCHIVED") is not None:
             return {"subcategory": _get(conn, "fund_subcategories", sub_id, "Подкатегория")}
         sub = _get(conn, "fund_subcategories", sub_id, "Подкатегория")
         conn.execute("UPDATE fund_subcategories SET archived = 1 WHERE id = ?", (sub_id,))
@@ -1097,13 +1169,12 @@ def archive_subcategory(conn, actor, sub_id: int, key: str) -> dict:
     return {"subcategory": _get(conn, "fund_subcategories", sub_id, "Подкатегория")}
 
 
-# ---------------------------------------------------------------- audit, summary
+# ---------------------------------------------------------------- audit, export, summary
 
 
 def audit_view(conn, action: str | None = None, entity: str | None = None, entity_id: int | None = None,
-               limit: int = 50, offset: int = 0) -> dict:
-    if not enabled(conn):
-        return {"items": [], "total": 0}
+               limit: int = LIST_LIMIT, offset: int = 0) -> dict:
+    lim, off = _page(limit, offset)
     where, params = [], []
     for col, val in (("action", action), ("entity", entity), ("entity_id", entity_id)):
         if val is not None:
@@ -1113,23 +1184,38 @@ def audit_view(conn, action: str | None = None, entity: str | None = None, entit
     total = conn.execute(f"SELECT COUNT(*) FROM fund_audit{sql}", params).fetchone()[0]
     names = _names(conn)
     items = []
-    for r in conn.execute(f"SELECT * FROM fund_audit{sql} ORDER BY id DESC LIMIT ? OFFSET ?",
-                          (*params, min(limit, 500), max(offset, 0))):
+    for r in conn.execute(f"SELECT * FROM fund_audit{sql} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, lim, off)):
         a = _row(r)
         items.append({**a, "old_value": _loads(a["old_value"], None), "new_value": _loads(a["new_value"], None),
                       "created_by_name": names.get(a["created_by"], str(a["created_by"]))})
-    return {"items": items, "total": total}
+    return {"items": items, "total": total, "enabled": enabled(conn)}
+
+
+def export_fund(conn, actor, kind: str, date_from, date_to, key: str) -> tuple[bytes | None, bool]:
+    """Выгрузка журнала/расходов/задач/аудита: собирает Excel и в той же транзакции пишет строку аудита
+    (ТЗ раздел 17: экспорт — событие аудита). Возвращает (байты, repeated); отправку в Telegram делает маршрут."""
+    from . import export
+
+    _require_enabled(conn)
+    if kind not in export.FUND_KINDS:
+        raise ServiceError("Вид выгрузки: ops, expenses, tasks или audit", 422, "bad_kind")
+    if date_from and date_to and date_to < date_from:
+        raise ServiceError("Период: дата конца не раньше начала", 422, "bad_range")
+    _check_key(key)
+    with transaction(conn):
+        if _repeat(conn, key, "FUND_EXPORTED") is not None:
+            return None, True
+        data = export.fund_xlsx(conn, kind, date_from, date_to)
+        _audit(conn, actor, "export", "export", None,
+               new={"kind": kind, "from": date_from.isoformat() if date_from else None,
+                    "to": date_to.isoformat() if date_to else None})
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="FUND_EXPORTED", key=key,
+                  new={"kind": kind})
+    return data, False
 
 
 def summary(conn) -> dict:
     s = settings(conn)
-    base = {"enabled": s["finance_enabled"], "modules": {m: s[m] for m in MODULES}, "split": _split(conn),
-            "reserve_target": s["finance_reserve_target"], "big_expense": s["finance_big_expense"]}
-    if not s["finance_enabled"]:
-        return {**base, "balances": {"ops": 0, "team": 0, "reserve": 0, "total": 0},
-                "expected": {"queued": 0, "tasks": 0, "count": 0}, "reserve_progress": 0,
-                "month": {"in": 0, "out": 0, "in_year": 0}, "last_reconciliation": None,
-                "recent_ops": [], "open_tasks": []}
     bal = balances(conn)
     queued = conn.execute("SELECT COALESCE(SUM(amount - paid), 0) FROM fund_accruals WHERE status = 'queued'").fetchone()[0]
     marks = ",".join("?" * len(TASK_OPEN))
@@ -1146,9 +1232,11 @@ def summary(conn) -> dict:
                            (year,)).fetchone()[0]
     names = _names(conn)
     recent = [_op_view(conn, _row(r), names) for r in conn.execute("SELECT * FROM fund_ops ORDER BY id DESC LIMIT 10")]
-    open_tasks = tasks_view(conn)["items"]
-    open_tasks = [t for t in open_tasks if t["status"] in TASK_OPEN]
-    return {**base, "balances": bal, "expected": {"queued": int(queued), "tasks": int(tasks_sum), "count": tasks_count},
+    open_tasks = [_task_item(conn, _row(r)) for r in conn.execute(
+        f"SELECT * FROM fund_tasks WHERE status IN ({marks}) ORDER BY id LIMIT 5", TASK_OPEN)]
+    return {"enabled": s["finance_enabled"], "modules": {m: s[m] for m in MODULES}, "split": _split(conn),
+            "reserve_target": s["finance_reserve_target"], "big_expense": s["finance_big_expense"],
+            "balances": bal, "expected": {"queued": int(queued), "tasks": int(tasks_sum), "count": tasks_count},
             "reserve_progress": bal["reserve"] * 100 // s["finance_reserve_target"] if s["finance_reserve_target"] else 0,
             "month": {"in": int(month_in), "out": int(month_out), "in_year": int(year_in)},
             "last_reconciliation": _row(conn.execute("SELECT * FROM fund_reconciliations ORDER BY id DESC LIMIT 1").fetchone()),

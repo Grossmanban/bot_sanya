@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from . import app_settings, export, media, pricing
 from . import permissions as perms
@@ -1006,9 +1006,9 @@ class ExportBody(BaseModel):
 
 class FundSplit(BaseModel):
     idempotency_key: str
-    ops: int
-    team: int
-    reserve: int
+    ops: StrictInt
+    team: StrictInt
+    reserve: StrictInt
     note: str | None = None
 
 
@@ -1020,14 +1020,14 @@ class FundSourceAdd(BaseModel):
 class FundSourcePatch(BaseModel):
     idempotency_key: str
     title: str | None = None
-    percent: int | None = None
-    fixed_amount: int | None = None
+    percent: StrictInt | None = None
+    fixed_amount: StrictInt | None = None
 
 
 class FundAccrualAdd(BaseModel):
     idempotency_key: str
     source_id: int
-    amount: int
+    amount: StrictInt
     comment: str | None = None
     place: str = "queue"
 
@@ -1040,13 +1040,13 @@ class FundTaskCreate(BaseModel):
 
 class FundPay(BaseModel):
     idempotency_key: str
-    amount: int
+    amount: StrictInt
     comment: str | None = None
 
 
 class FundReason(BaseModel):
     idempotency_key: str
-    reason: str
+    reason: str | None = None  # обязательность проверяет fund.py — код reason_required в обоих случаях
 
 
 class FundMerge(BaseModel):
@@ -1056,14 +1056,14 @@ class FundMerge(BaseModel):
 
 class FundAdjust(BaseModel):
     idempotency_key: str
-    amount: int
-    reason: str
+    amount: StrictInt
+    reason: str | None = None
 
 
 class FundCorrect(BaseModel):
     idempotency_key: str
-    delta: int
-    comment: str
+    delta: StrictInt
+    comment: str | None = None  # обязательность проверяет fund.py — код comment_required в обоих случаях
 
 
 class FundExpenseAdd(BaseModel):
@@ -1073,7 +1073,7 @@ class FundExpenseAdd(BaseModel):
     subcategory_id: int | None = None
     description: str | None = None
     comment: str | None = None
-    amount: int
+    amount: StrictInt
     expense_date: str
     status: str = "draft"
     media: list[str] = []
@@ -1086,7 +1086,7 @@ class FundExpensePatch(BaseModel):
     subcategory_id: int | None = None
     description: str | None = None
     comment: str | None = None
-    amount: int | None = None
+    amount: StrictInt | None = None
     expense_date: str | None = None
     media: list[str] | None = None
     hidden: bool | None = None
@@ -1095,7 +1095,7 @@ class FundExpensePatch(BaseModel):
 
 class FundRefund(BaseModel):
     idempotency_key: str
-    amount: int
+    amount: StrictInt
     comment: str | None = None
 
 
@@ -1117,7 +1117,7 @@ class FundSubcategoryPatch(BaseModel):
 
 class FundReconcile(BaseModel):
     idempotency_key: str
-    entered_amount: int
+    entered_amount: StrictInt
     comment: str | None = None
 
 
@@ -4331,8 +4331,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return fund.set_split(conn, owner, body.ops, body.team, body.reserve, body.note, body.idempotency_key)
 
     @api.get("/admin/finance/tasks")
-    async def fund_tasks(status: str | None = None, _: dict = Depends(finance_owner)):
-        return fund.tasks_view(conn, status)
+    async def fund_tasks(status: str | None = None, limit: int = 50, offset: int = 0,
+                         _: dict = Depends(finance_owner)):
+        return fund.tasks_view(conn, status, limit, offset)
 
     @api.post("/admin/finance/tasks")
     async def fund_task_create(body: FundTaskCreate, owner: dict = Depends(finance_owner)):
@@ -4356,8 +4357,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/finance/accruals")
     async def fund_accruals(status: str | None = None, kind: str | None = None, task_id: int | None = None,
-                            limit: int = 100, _: dict = Depends(finance_owner)):
-        return fund.accruals_view(conn, status, kind, task_id, limit)
+                            limit: int = 50, offset: int = 0, _: dict = Depends(finance_owner)):
+        return fund.accruals_view(conn, status, kind, task_id, limit, offset)
 
     @api.post("/admin/finance/accruals")
     async def fund_accrual_add(body: FundAccrualAdd, owner: dict = Depends(finance_owner)):
@@ -4389,8 +4390,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                             q: str | None = None, hidden: bool | None = None,
                             date_from: str | None = Query(default=None, alias="from"),
                             date_to: str | None = Query(default=None, alias="to"),
-                            _: dict = Depends(finance_owner)):
-        return fund.expenses_view(conn, status, category, subcategory_id, q, hidden, date_from, date_to)
+                            limit: int = 50, offset: int = 0, _: dict = Depends(finance_owner)):
+        return fund.expenses_view(conn, status, category, subcategory_id, q, hidden, date_from, date_to, limit, offset)
 
     @api.post("/admin/finance/expenses")
     async def fund_expense_add(body: FundExpenseAdd, owner: dict = Depends(finance_owner)):
@@ -4428,6 +4429,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/finance/expenses/{expense_id}/media")
     async def fund_expense_media(expense_id: int, request: Request, idempotency_key: str = Query(...),
                                  owner: dict = Depends(finance_owner)):
+        fund.ensure_expense_media(conn, expense_id)  # система включена, расход существует, фото допустимо
         data, ext = await read_photo(request, required=True)
         file_id = await notifier.store_photo(owner["telegram_id"], data, ext, "🧾 Чек расхода фонда")
         return fund.add_expense_media(conn, owner, expense_id, file_id, idempotency_key)
@@ -4455,8 +4457,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return fund.archive_subcategory(conn, owner, sub_id, idempotency_key)
 
     @api.get("/admin/finance/reconciliations")
-    async def fund_reconciliations(limit: int = 50, _: dict = Depends(finance_owner)):
-        return fund.reconciliations_view(conn, limit)
+    async def fund_reconciliations(limit: int = 50, offset: int = 0, _: dict = Depends(finance_owner)):
+        return fund.reconciliations_view(conn, limit, offset)
 
     @api.post("/admin/finance/reconciliations")
     async def fund_reconcile(body: FundReconcile, owner: dict = Depends(finance_owner)):
@@ -4469,25 +4471,16 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.post("/admin/finance/export")
     async def fund_export(body: FundExport, owner: dict = Depends(finance_owner)):
-        fund._require_enabled(conn)
-        svc._check_key(body.idempotency_key)
-        if svc._seen(conn, body.idempotency_key):
-            return {"ok": True}
-        if body.kind not in export.FUND_KINDS:
-            raise svc.ServiceError("Вид выгрузки: ops, expenses, tasks или audit", 422, "bad_kind")
         date_from = svc.parse_date(body.date_from) if body.date_from else None
         date_to = svc.parse_date(body.date_to) if body.date_to else None
-        if date_from and date_to and date_to < date_from:
-            raise svc.ServiceError("Период: дата конца не раньше начала", 422, "bad_range")
-        data = export.fund_xlsx(conn, body.kind, date_from, date_to)
+        data, repeated = fund.export_fund(conn, owner, body.kind, date_from, date_to, body.idempotency_key)
+        if repeated:
+            return {"ok": True}
         ok = await notifier.send_document(owner["telegram_id"], data, export.fund_filename(body.kind, date_from, date_to),
                                           "Выгрузка «Финансы владельца»")
         if not ok:
             raise svc.ServiceError("Не удалось отправить файл. Напишите боту /start и попробуйте снова", 502,
                                    "send_failed")
-        with transaction(conn):
-            svc.log_event(conn, user_id=owner["id"], actor_id=owner["telegram_id"], event_type="FUND_EXPORTED",
-                          key=body.idempotency_key, new={"kind": body.kind})
         return {"ok": True}
 
     @api.get("/media/fund-expense/{expense_id}/{index}")

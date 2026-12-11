@@ -199,7 +199,39 @@ def test_migration_state(conn):
 # ---------------------------------------------------------------- выключенная система
 
 
-def test_disabled_system_writes_nothing(client, conn):
+def test_disabled_system_writes_nothing_reads_real_data(client, conn):
+    """Правило 4 в новой редакции (правки 11.12, 1.6): чтение всегда возвращает настоящие данные владельцу
+    (enabled: false в каждом списке), изменяющие запросы при выключенной системе — 409 и ничего не пишут."""
+    enable(client)
+    add_accrual(client, 1000)
+    t = make_task(client)
+    pay(client, t["id"], 1000)
+    expense(client, status="posted", amount=200)
+    client.post("/api/admin/finance/reconciliations", json={"entered_amount": 800, "idempotency_key": key()},
+                headers=OWNER)
+    client.post("/api/admin/finance/subcategories", json={"category": "ops", "title": "Реклама",
+                                                          "idempotency_key": key()}, headers=OWNER)
+    r = client.patch("/api/admin/finance/settings", json={"finance_enabled": False, "idempotency_key": key()},
+                     headers=OWNER)
+    assert r.status_code == 200
+    counts = {tb: conn.execute(f"SELECT COUNT(*) FROM {tb}").fetchone()[0] for tb in
+              ("fund_accruals", "fund_tasks", "fund_payments", "fund_expenses", "fund_reconciliations",
+               "fund_subcategories", "fund_ops", "fund_audit", "fund_split_rules", "fund_sources")}
+    # чтение — настоящее, с enabled: false
+    s = client.get("/api/admin/finance", headers=OWNER).json()
+    assert s["enabled"] is False
+    assert s["balances"]["total"] == 800 and len(s["recent_ops"]) == 4
+    assert s["last_reconciliation"] is not None
+    for path in ("/api/admin/finance/tasks", "/api/admin/finance/accruals", "/api/admin/finance/ops",
+                 "/api/admin/finance/expenses", "/api/admin/finance/audit", "/api/admin/finance/reconciliations"):
+        body = client.get(path, headers=OWNER).json()
+        assert body["enabled"] is False and body["items"], path
+        assert body["total"] >= 1, path
+    assert client.get("/api/admin/finance/split", headers=OWNER).json()["current"]["ops_pct"] == 50
+    assert len(client.get("/api/admin/finance/sources", headers=OWNER).json()["items"]) == 5
+    assert client.get("/api/admin/finance/subcategories", headers=OWNER).json()["items"]
+    assert client.get("/api/admin/finance/settings", headers=OWNER).json()["finance_enabled"] is False
+    # изменяющие — 409, ничего не пишут
     bodies = [
         ("POST", "/api/admin/finance/accruals", {"source_id": 5, "amount": 100}),
         ("POST", "/api/admin/finance/tasks", {}),
@@ -210,21 +242,13 @@ def test_disabled_system_writes_nothing(client, conn):
         ("POST", "/api/admin/finance/reconciliations", {"entered_amount": 0}),
         ("POST", "/api/admin/finance/subcategories", {"category": "ops", "title": "Х"}),
         ("POST", "/api/admin/finance/export", {"kind": "ops"}),
+        ("POST", f"/api/admin/finance/tasks/{t['id']}/pay", {"amount": 1}),
     ]
     for method, path, body in bodies:
         r = client.request(method, path, json={**body, "idempotency_key": key()}, headers=OWNER)
         assert r.status_code == 409 and r.json()["code"] == "finance_disabled", f"{path}: {r.status_code} {r.text}"
-    for table in ("fund_accruals", "fund_tasks", "fund_payments", "fund_expenses", "fund_reconciliations",
-                  "fund_subcategories", "fund_ops", "fund_audit"):
-        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
-    assert conn.execute("SELECT COUNT(*) FROM fund_split_rules").fetchone()[0] == 1  # только начальная версия
-    s = client.get("/api/admin/finance", headers=OWNER).json()
-    assert s["enabled"] is False
-    assert s["balances"] == {"ops": 0, "team": 0, "reserve": 0, "total": 0}
-    assert s["recent_ops"] == [] and s["open_tasks"] == [] and s["last_reconciliation"] is None
-    for path in ("/api/admin/finance/tasks", "/api/admin/finance/accruals", "/api/admin/finance/ops",
-                 "/api/admin/finance/expenses", "/api/admin/finance/audit", "/api/admin/finance/reconciliations"):
-        assert client.get(path, headers=OWNER).json()["items"] == []
+    for tb, n in counts.items():
+        assert conn.execute(f"SELECT COUNT(*) FROM {tb}").fetchone()[0] == n, tb
     # настройки фонда работают и при выключенной системе
     r = client.patch("/api/admin/finance/settings", json={"finance_reserve_target": 50000, "idempotency_key": key()},
                      headers=OWNER)
@@ -605,12 +629,13 @@ def test_expense_media(client, conn, notifier):
     # не-владелец не получает фото даже по подписанной ссылке
     make_role_user(conn, 2001, role="admin")
     assert client.get(urls[0], headers=headers(2001)).status_code == 403
-    # убрать фото можно только у черновика/запланированного
+    # добавить и убрать фото можно только у черновика/запланированного (правки 1.10)
     r = client.delete(f"/api/admin/finance/expenses/{e['id']}/media/0?idempotency_key={key()}", headers=OWNER)
     assert r.status_code == 200 and r.json()["expense"]["media"] == []
     client.post(f"/api/admin/finance/expenses/{e['id']}/post", json={"idempotency_key": key()}, headers=OWNER)
-    client.post(f"/api/admin/finance/expenses/{e['id']}/media?idempotency_key={key()}", content=jpeg,
-                headers={**OWNER, "Content-Type": "image/jpeg"})
+    r = client.post(f"/api/admin/finance/expenses/{e['id']}/media?idempotency_key={key()}", content=jpeg,
+                    headers={**OWNER, "Content-Type": "image/jpeg"})
+    assert r.status_code == 422 and r.json()["code"] == "posted_media_locked"
     r = client.delete(f"/api/admin/finance/expenses/{e['id']}/media/0?idempotency_key={key()}", headers=OWNER)
     assert r.status_code == 422 and r.json()["code"] == "posted_media_locked"
 
@@ -842,3 +867,341 @@ def test_void_queued_accrual(client, conn):
     r = client.post(f"/api/admin/finance/accruals/{aid}/void", json={"reason": "В задаче", "idempotency_key": key()},
                     headers=OWNER)
     assert r.status_code == 422 and r.json()["code"] == "not_queued"
+
+
+# ---------------------------------------------------------------- правки после проверки (11.12)
+
+
+def rich_setup(client, conn):
+    """Включённая система с данными для тестов правок: очередь, задача с частичным взносом, расход, источники."""
+    enable(client)
+    items = client.get("/api/admin/finance/sources", headers=OWNER).json()["items"]
+    by_kind = {s["kind"]: s["id"] for s in items}
+    a = add_accrual(client, 1000)["accrual"]
+    t = make_task(client)
+    pay(client, t["id"], 400)  # partial, остаток 600
+    e = expense(client, status="draft", amount=100)
+    sub = client.post("/api/admin/finance/subcategories", json={"category": "ops", "title": "Реклама",
+                                                                "idempotency_key": key()}, headers=OWNER).json()["subcategory"]
+    custom = client.post("/api/admin/finance/sources", json={"title": "Свой источник", "idempotency_key": key()},
+                         headers=OWNER).json()["source"]
+    op_id = conn.execute("SELECT id FROM fund_ops ORDER BY id LIMIT 1").fetchone()[0]
+    a2 = add_accrual(client, 60)["accrual"]
+    t2 = make_task(client, accrual_ids=[a2["id"]])
+    a3 = add_accrual(client, 70)["accrual"]
+    t3 = make_task(client, accrual_ids=[a3["id"]])
+    return {"by_kind": by_kind, "accrual": a, "task": t, "expense": e, "sub": sub, "custom": custom, "op": op_id,
+            "t2": t2["id"], "t3": t3["id"]}
+
+
+def test_adjust_closes_task_when_paid_covers(client, conn):
+    """1.1: задача 1000 → взнос 400 (partial) → начисление 1000→400: задача full, closed_at, left 0,
+    взнос больше не принимается (task_closed), начисление filled; история и аудит закрытия."""
+    enable(client)
+    a = add_accrual(client, 1000)["accrual"]
+    t = make_task(client)
+    pay(client, t["id"], 400)
+    assert client.get(f"/api/admin/finance/tasks/{t['id']}", headers=OWNER).json()["status"] == "partial"
+    r = client.post(f"/api/admin/finance/accruals/{a['id']}/adjust",
+                    json={"amount": 400, "reason": "Договорились на 400", "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200, r.text
+    task = r.json()["task"]
+    assert task["status"] == "full" and task["closed_at"] and task["left"] == 0
+    assert r.json()["accrual"]["status"] == "filled" and r.json()["accrual"]["left"] == 0
+    assert any("Сумма изменилась, внесено всё — задача закрыта" in h["text"] for h in task["history"])
+    assert conn.execute("SELECT 1 FROM fund_audit WHERE action = 'task_closed_by_adjust' AND entity_id = ?",
+                        (t["id"],)).fetchone()
+    r = pay(client, t["id"], 1)
+    assert r.status_code == 422 and r.json()["code"] == "task_closed"
+
+
+def test_annul_keeps_fully_paid_accruals(client, conn):
+    """1.1: аннулирование задачи — полностью внесённое начисление остаётся filled, частично внесённое — void
+    с сохранённым paid; задача adjusted."""
+    enable(client)
+    add_accrual(client, 1000)
+    add_accrual(client, 2000)
+    t = make_task(client)
+    pay(client, t["id"], 1500)  # первое покрыто целиком (1000), второе частично (500)
+    r = client.post(f"/api/admin/finance/tasks/{t['id']}/annul", json={"reason": "Отмена", "idempotency_key": key()},
+                    headers=OWNER)
+    assert r.status_code == 200, r.text
+    task = r.json()["task"]
+    assert task["status"] == "adjusted" and task["left"] == 0
+    first, second = task["accruals"]
+    assert first["status"] == "filled" and first["paid"] == 1000
+    assert second["status"] == "void" and second["paid"] == 500
+    # задача без невнесённой части — уже full, аннулирование отвечает task_closed
+    add_accrual(client, 300)
+    t2 = make_task(client)
+    pay(client, t2["id"], 300)
+    r = client.post(f"/api/admin/finance/tasks/{t2['id']}/annul", json={"reason": "Отмена", "idempotency_key": key()},
+                    headers=OWNER)
+    assert r.status_code == 422 and r.json()["code"] == "task_closed"
+
+
+def mutating_requests(client, conn, s):
+    """Все изменяющие маршруты фонда с валидными телами (ключ подставляется вызывающим)."""
+    t, e, a = s["task"]["id"], s["expense"]["id"], s["accrual"]["id"]
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 64
+    return [
+        ("PATCH", "/api/admin/finance/settings", {"finance_reserve_target": 1}, {}),
+        ("POST", "/api/admin/finance/sources", {"title": "Ещё"}, {}),
+        ("PATCH", f"/api/admin/finance/sources/{s['by_kind']['manual']}", {"title": "Новое имя"}, {}),
+        ("DELETE", f"/api/admin/finance/sources/{s['custom']['id']}", None, {}),
+        ("POST", "/api/admin/finance/split", {"ops": 50, "team": 20, "reserve": 30}, {}),
+        ("POST", "/api/admin/finance/accruals", {"source_id": s["by_kind"]["manual"], "amount": 10}, {}),
+        ("POST", "/api/admin/finance/tasks", {}, {}),
+        ("POST", f"/api/admin/finance/tasks/{t}/pay", {"amount": 1}, {}),
+        ("POST", f"/api/admin/finance/tasks/{t}/annul", {"reason": "Причина"}, {}),
+        ("POST", "/api/admin/finance/tasks/merge", {"task_ids": [s["t2"], s["t3"]]}, {}),
+        ("POST", f"/api/admin/finance/accruals/{a}/void", {"reason": "Причина"}, {}),
+        ("POST", f"/api/admin/finance/accruals/{a}/adjust", {"amount": 900, "reason": "Причина"}, {}),
+        ("POST", f"/api/admin/finance/ops/{s['op']}/correct", {"delta": 5, "comment": "Комментарий"}, {}),
+        ("POST", "/api/admin/finance/expenses", {"title": "Х", "category": "ops", "amount": 10,
+                                                 "expense_date": "2026-12-11"}, {}),
+        ("PATCH", f"/api/admin/finance/expenses/{e}", {"title": "Новое"}, {}),
+        ("POST", f"/api/admin/finance/expenses/{e}/post", {}, {}),
+        ("POST", f"/api/admin/finance/expenses/{e}/annul", {"reason": "Причина"}, {}),
+        ("POST", f"/api/admin/finance/expenses/{e}/restore", {}, {}),
+        ("POST", f"/api/admin/finance/expenses/{e}/refund", {"amount": 1}, {}),
+        ("POST", f"/api/admin/finance/expenses/{e}/hide", {"hidden": True}, {}),
+        ("POST", f"/api/admin/finance/expenses/{e}/media", None,
+         {"content": jpeg, "headers": {"Content-Type": "image/jpeg"}}),
+        ("DELETE", f"/api/admin/finance/expenses/{e}/media/0", None, {}),
+        ("POST", "/api/admin/finance/subcategories", {"category": "team", "title": "Подкат"}, {}),
+        ("PATCH", f"/api/admin/finance/subcategories/{s['sub']['id']}", {"title": "Новое имя"}, {}),
+        ("DELETE", f"/api/admin/finance/subcategories/{s['sub']['id']}", None, {}),
+        ("POST", "/api/admin/finance/reconciliations", {"entered_amount": 0}, {}),
+        ("POST", "/api/admin/finance/export", {"kind": "ops"}, {}),
+    ]
+
+
+def test_key_reused_by_other_action_is_409(client, conn):
+    """1.2: ключ, занятый другим действием фонда или чужого модуля, — 409 idempotency_key_reused,
+    таблицы не меняются; ни один маршрут не отвечает 500."""
+    s = rich_setup(client, conn)
+    k_accrual = key()
+    add_accrual(client, 50, k=k_accrual)  # ключ занят FUND_ACCRUAL_CREATED
+    k_pay = key()
+    pay(client, s["task"]["id"], 100, k=k_pay)  # ключ занят FUND_TASK_PAID
+    k_foreign = key()
+    owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "sanya")
+    svc.log_event(conn, user_id=owner["id"], actor_id=999, event_type="PAYOUT_COMMITTED", key=k_foreign,
+                  new={"batch": 1})  # ключ чужого модуля (выплата)
+    tables = ("fund_accruals", "fund_tasks", "fund_payments", "fund_ops", "fund_expenses", "fund_audit",
+              "fund_subcategories", "fund_sources", "fund_reconciliations", "fund_split_rules", "fund_source_rules")
+    before = {tb: conn.execute(f"SELECT COUNT(*) FROM {tb}").fetchone()[0] for tb in tables}
+    media_before = conn.execute("SELECT media FROM fund_expenses WHERE id = ?", (s["expense"]["id"],)).fetchone()[0]
+    for foreign in (k_accrual, k_foreign):
+        for method, path, body, extra in mutating_requests(client, conn, s):
+            k = k_pay if (foreign == k_accrual and (method, path) == ("POST", "/api/admin/finance/accruals")) \
+                else foreign
+            kwargs = dict(extra)
+            h = {**OWNER, **kwargs.pop("headers", {})}
+            if body is not None:
+                kwargs["json"] = {**body, "idempotency_key": k}
+            else:
+                params = dict(kwargs.get("params", {}))
+                params["idempotency_key"] = k
+                kwargs["params"] = params
+            r = client.request(method, path, headers=h, **kwargs)
+            assert r.status_code == 409 and r.json()["code"] == "idempotency_key_reused", \
+                f"{method} {path}: {r.status_code} {r.text[:120]}"
+    after = {tb: conn.execute(f"SELECT COUNT(*) FROM {tb}").fetchone()[0] for tb in tables}
+    assert after == before
+    assert conn.execute("SELECT media FROM fund_expenses WHERE id = ?", (s["expense"]["id"],)).fetchone()[0] == media_before
+    # повтор своего ключа — по-прежнему тот же результат без новых строк
+    n = conn.execute("SELECT COUNT(*) FROM fund_accruals").fetchone()[0]
+    r = client.post("/api/admin/finance/accruals", json={"source_id": s["by_kind"]["manual"], "amount": 50,
+                                                         "idempotency_key": k_accrual}, headers=OWNER)
+    assert r.status_code == 200
+    assert conn.execute("SELECT COUNT(*) FROM fund_accruals").fetchone()[0] == n
+
+
+def test_export_writes_audit(client, conn, notifier):
+    """1.3: каждая из четырёх выгрузок — +1 строка аудита export с видом и периодом."""
+    enable(client)
+    add_accrual(client, 100)
+    t = make_task(client)
+    pay(client, t["id"], 100)
+    for kind in ("ops", "expenses", "tasks", "audit"):
+        n = conn.execute("SELECT COUNT(*) FROM fund_audit WHERE action = 'export'").fetchone()[0]
+        r = client.post("/api/admin/finance/export",
+                        json={"kind": kind, "from": "2026-12-01", "to": "2026-12-31", "idempotency_key": key()},
+                        headers=OWNER)
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        row = conn.execute("SELECT * FROM fund_audit WHERE action = 'export' ORDER BY id DESC LIMIT 1").fetchone()
+        assert conn.execute("SELECT COUNT(*) FROM fund_audit WHERE action = 'export'").fetchone()[0] == n + 1
+        assert row["entity"] == "export"
+        assert json.loads(row["new_value"]) == {"kind": kind, "from": "2026-12-01", "to": "2026-12-31"}
+    assert len(notifier.docs) == 4
+
+
+def test_strict_int_money_fields(client, conn):
+    """1.4: true, "5", 1.0 и JSON 1e3 на каждом денежном поле каждого изменяющего маршрута — 422 до fund.py."""
+    s = rich_setup(client, conn)
+    t, e, a = s["task"]["id"], s["expense"]["id"], s["accrual"]["id"]
+    cases = [
+        ("POST", "/api/admin/finance/split", {"ops": 50, "team": 20, "reserve": 30}, ("ops", "team", "reserve")),
+        ("PATCH", f"/api/admin/finance/sources/{s['by_kind']['subscription']}", {}, ("percent",)),
+        ("PATCH", f"/api/admin/finance/sources/{s['by_kind']['referral']}", {}, ("fixed_amount",)),
+        ("POST", "/api/admin/finance/accruals", {"source_id": s["by_kind"]["manual"]}, ("amount",)),
+        ("POST", f"/api/admin/finance/tasks/{t}/pay", {}, ("amount",)),
+        ("POST", f"/api/admin/finance/accruals/{a}/adjust", {"reason": "Причина"}, ("amount",)),
+        ("POST", f"/api/admin/finance/ops/{s['op']}/correct", {"comment": "Комментарий"}, ("delta",)),
+        ("POST", "/api/admin/finance/expenses", {"title": "Х", "category": "ops", "expense_date": "2026-12-11"},
+         ("amount",)),
+        ("PATCH", f"/api/admin/finance/expenses/{e}", {}, ("amount",)),
+        ("POST", f"/api/admin/finance/expenses/{e}/refund", {}, ("amount",)),
+        ("POST", "/api/admin/finance/reconciliations", {}, ("entered_amount",)),
+    ]
+    tables = ("fund_accruals", "fund_tasks", "fund_payments", "fund_ops", "fund_expenses", "fund_audit",
+              "fund_split_rules", "fund_source_rules", "fund_reconciliations")
+    before = {tb: conn.execute(f"SELECT COUNT(*) FROM {tb}").fetchone()[0] for tb in tables}
+    for method, path, base, fields in cases:
+        for field in fields:
+            for bad in (True, "5", 1.0, 1000.0):  # 1000.0 сериализуется как 1e3-подобное дробное
+                r = client.request(method, path, json={**base, field: bad, "idempotency_key": key()}, headers=OWNER)
+                assert r.status_code == 422, f"{method} {path} {field}={bad!r}: {r.status_code}"
+    after = {tb: conn.execute(f"SELECT COUNT(*) FROM {tb}").fetchone()[0] for tb in tables}
+    assert after == before
+    # JSON 1e3 буквально — тоже дробное и тоже 422
+    r = client.post(f"/api/admin/finance/tasks/{t}/pay", content='{"amount": 1e3, "idempotency_key": "' + key() + '"}',
+                    headers={**OWNER, "Content-Type": "application/json"})
+    assert r.status_code == 422
+
+
+def test_finance_grant_in_db_is_ignored(client, conn):
+    """1.5: строка finance в user_grants, вставленная напрямую в базу, не открывает финансы не-владельцу."""
+    admin = make_role_user(conn, 2001, role="admin")
+    conn.execute("INSERT INTO user_grants (user_id, capability, granted_at, granted_by) VALUES (?, 'finance', ?, 999)",
+                 (admin["id"], svc.now_iso()))
+    h = headers(2001)
+    for route in [r for r in client.app.routes if isinstance(r, APIRoute)
+                  and (r.path == "/api/admin/finance" or r.path.startswith("/api/admin/finance/"))]:
+        path = re.sub(r"\{([^}]+)\}", lambda m: "0" if m.group(1) == "index" else "1", route.path)
+        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+            kwargs = {"json": {"idempotency_key": key()}} if method in ("POST", "PATCH") else {}
+            if method == "DELETE":
+                kwargs = {"params": {"idempotency_key": key()}}
+            r = client.request(method, path, headers=h, **kwargs)
+            assert r.status_code == 403, f"{method} {path}: {r.status_code}"
+    assert client.get("/api/admin/finance", headers=OWNER).status_code == 200
+
+
+def test_lists_pagination_and_open_filter(client, conn):
+    """1.7: limit по умолчанию 50, максимум 200, offset, total по фильтру; status=open — только открытые;
+    в сводке open_tasks — первые 5 открытых, старые сначала."""
+    enable(client)
+    stamp = svc.now_iso()
+    conn.executemany("INSERT INTO fund_tasks (status, amount, paid, created_at, updated_at, history) "
+                     "VALUES ('pending', 100, 0, ?, ?, '[]')", [(stamp, stamp)] * 250)
+    conn.execute("INSERT INTO fund_tasks (status, amount, paid, created_at, updated_at, closed_at, history) "
+                 "VALUES ('full', 100, 100, ?, ?, ?, '[]')", (stamp, stamp, stamp))
+    r = client.get("/api/admin/finance/tasks", headers=OWNER).json()
+    assert len(r["items"]) == 50 and r["total"] == 251 and r["enabled"] is True
+    r = client.get("/api/admin/finance/tasks?limit=200", headers=OWNER).json()
+    assert len(r["items"]) == 200 and r["total"] == 251
+    r = client.get("/api/admin/finance/tasks?limit=200&offset=200", headers=OWNER).json()
+    assert len(r["items"]) == 51
+    r = client.get("/api/admin/finance/tasks?limit=1000", headers=OWNER).json()
+    assert len(r["items"]) == 200  # лимит обрезается до 200
+    r = client.get("/api/admin/finance/tasks?status=open", headers=OWNER).json()
+    assert r["total"] == 250 and all(t["status"] in ("pending", "partial") for t in r["items"])
+    s = client.get("/api/admin/finance", headers=OWNER).json()
+    assert s["expected"]["count"] == 250 and len(s["open_tasks"]) == 5
+    ids = [t["id"] for t in s["open_tasks"]]
+    assert ids == sorted(ids)  # старые сначала
+    # у остальных списков тоже total/enabled/limit/offset
+    add_accrual(client, 10)
+    for path in ("/api/admin/finance/accruals", "/api/admin/finance/ops", "/api/admin/finance/expenses",
+                 "/api/admin/finance/reconciliations", "/api/admin/finance/audit"):
+        body = client.get(path + ("&" if "?" in path else "?") + "limit=1&offset=0", headers=OWNER).json()
+        assert "total" in body and "enabled" in body and len(body["items"]) <= 1, path
+
+
+def test_closed_tasks_and_accruals_left_zero(client, conn):
+    """1.8: остаток закрытых задач и начислений — 0; сводка не учитает закрытые задачи в ожидаемом."""
+    enable(client)
+    add_accrual(client, 1000)
+    t = make_task(client)
+    pay(client, t["id"], 400)
+    client.post(f"/api/admin/finance/tasks/{t['id']}/annul", json={"reason": "Отмена", "idempotency_key": key()},
+                headers=OWNER)
+    task = client.get(f"/api/admin/finance/tasks/{t['id']}", headers=OWNER).json()
+    assert task["status"] == "adjusted" and task["left"] == 0
+    assert task["accruals"][0]["status"] == "void" and task["accruals"][0]["left"] == 0
+    s = client.get("/api/admin/finance", headers=OWNER).json()
+    assert s["expected"]["tasks"] == 0 and s["expected"]["count"] == 0
+    add_accrual(client, 700)
+    t2 = make_task(client)
+    pay(client, t2["id"], 700)
+    full = client.get(f"/api/admin/finance/tasks/{t2['id']}", headers=OWNER).json()
+    assert full["left"] == 0 and full["accruals"][0]["left"] == 0  # filled
+    assert client.get("/api/admin/finance", headers=OWNER).json()["expected"]["tasks"] == 0
+
+
+def test_category_change_checks_existing_subcategory(client, conn):
+    """1.9: смена категории с оставшейся чужой подкатегорией — 422 bad_subcategory, расход не изменился."""
+    enable(client)
+    sub = client.post("/api/admin/finance/subcategories", json={"category": "ops", "title": "Реклама",
+                                                                "idempotency_key": key()}, headers=OWNER).json()["subcategory"]
+    e = expense(client, subcategory_id=sub["id"])
+    r = client.patch(f"/api/admin/finance/expenses/{e['id']}", json={"category": "team", "idempotency_key": key()},
+                     headers=OWNER)
+    assert r.status_code == 422 and r.json()["code"] == "bad_subcategory"
+    assert client.get(f"/api/admin/finance/expenses/{e['id']}", headers=OWNER).json()["category"] == "ops"
+    # POST с чужой парой — тоже 422
+    r = client.post("/api/admin/finance/expenses", json={"title": "Х", "category": "team", "amount": 10,
+                                                         "expense_date": "2026-12-11", "subcategory_id": sub["id"],
+                                                         "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 422 and r.json()["code"] == "bad_subcategory"
+    # смена категории вместе с подходящей подкатегорией — проходит
+    sub2 = client.post("/api/admin/finance/subcategories", json={"category": "team", "title": "Премии",
+                                                                 "idempotency_key": key()}, headers=OWNER).json()["subcategory"]
+    r = client.patch(f"/api/admin/finance/expenses/{e['id']}",
+                     json={"category": "team", "subcategory_id": sub2["id"], "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200 and r.json()["expense"]["category"] == "team"
+
+
+def test_media_upload_checks_before_telegram(client, conn, notifier):
+    """1.10: при выключенной системе загрузка фото — 409 до приёма файла, в Telegram ничего не уходит,
+    media прежнее; у проведённого расхода — 422 до загрузки."""
+    enable(client)
+    e = expense(client, status="draft")
+    client.post(f"/api/admin/finance/expenses/{e['id']}/media?idempotency_key={key()}",
+                content=b"\xff\xd8\xff\xe0" + b"0" * 64, headers={**OWNER, "Content-Type": "image/jpeg"})
+    media_before = conn.execute("SELECT media FROM fund_expenses WHERE id = ?", (e["id"],)).fetchone()[0]
+    client.patch("/api/admin/finance/settings", json={"finance_enabled": False, "idempotency_key": key()},
+                 headers=OWNER)
+    r = client.post(f"/api/admin/finance/expenses/{e['id']}/media?idempotency_key={key()}",
+                    content=b"\xff\xd8\xff\xe0" + b"0" * 64, headers={**OWNER, "Content-Type": "image/jpeg"})
+    assert r.status_code == 409 and r.json()["code"] == "finance_disabled"
+    assert conn.execute("SELECT media FROM fund_expenses WHERE id = ?", (e["id"],)).fetchone()[0] == media_before
+    client.patch("/api/admin/finance/settings", json={"finance_enabled": True, "idempotency_key": key()},
+                 headers=OWNER)
+    client.post(f"/api/admin/finance/expenses/{e['id']}/post", json={"idempotency_key": key()}, headers=OWNER)
+    r = client.post(f"/api/admin/finance/expenses/{e['id']}/media?idempotency_key={key()}",
+                    content=b"\xff\xd8\xff\xe0" + b"0" * 64, headers={**OWNER, "Content-Type": "image/jpeg"})
+    assert r.status_code == 422 and r.json()["code"] == "posted_media_locked"
+    assert conn.execute("SELECT media FROM fund_expenses WHERE id = ?", (e["id"],)).fetchone()[0] == media_before
+
+
+def test_missing_comment_and_reason_have_codes(client, conn):
+    """1.11: без поля комментария/причины и с пустой строкой — одинаковый 422 с кодом fund.py."""
+    s = rich_setup(client, conn)
+    r = client.post(f"/api/admin/finance/ops/{s['op']}/correct", json={"delta": 5, "idempotency_key": key()},
+                    headers=OWNER)
+    assert r.status_code == 422 and r.json()["code"] == "comment_required"
+    r = client.post(f"/api/admin/finance/ops/{s['op']}/correct",
+                    json={"delta": 5, "comment": "", "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 422 and r.json()["code"] == "comment_required"
+    for path, body in ((f"/api/admin/finance/tasks/{s['task']['id']}/annul", {}),
+                       (f"/api/admin/finance/accruals/{s['accrual']['id']}/void", {}),
+                       (f"/api/admin/finance/accruals/{s['accrual']['id']}/adjust", {"amount": 900}),
+                       (f"/api/admin/finance/expenses/{s['expense']['id']}/annul", {})):
+        r = client.post(path, json={**body, "idempotency_key": key()}, headers=OWNER)
+        assert r.status_code == 422 and r.json()["code"] == "reason_required", f"{path}: {r.text[:100]}"
+        r = client.post(path, json={**body, "reason": "", "idempotency_key": key()}, headers=OWNER)
+        assert r.status_code == 422 and r.json()["code"] == "reason_required"
