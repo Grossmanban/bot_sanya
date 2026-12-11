@@ -346,12 +346,14 @@ def top5(conn: sqlite3.Connection, user_id: int) -> list[dict]:
 
 
 def user_achievements(conn: sqlite3.Connection, user_id: int) -> list[dict]:
-    """10.12: подтверждённые достижения человека для шторки из рейтинга — крупно, с картинками и датой."""
+    """10.12: подтверждённые достижения человека для шторки из рейтинга — крупно, с картинками и датой.
+    11.12 (просьба заказчика): сортировка по редкости по убыванию — легендарные сверху, ниже эпические,
+    редкие, необычные, обычные; внутри одной редкости — сначала недавно полученные."""
     rows = conn.execute(
         """SELECT a.id, a.title, a.description, a.rarity, a.icon, a.icon_image, c.decided_at
            FROM ladder_achievement_claims c JOIN ladder_achievements a ON a.id = c.achievement_id
-           WHERE c.user_id = ? AND c.status = 'confirmed' AND a.deleted_at IS NULL
-           ORDER BY c.decided_at DESC, c.id DESC""", (user_id,)).fetchall()
+           WHERE c.user_id = ? AND c.status = 'confirmed' AND a.deleted_at IS NULL""", (user_id,)).fetchall()
+    rows = sorted(rows, key=lambda r: (RARITY_RANK[r["rarity"]], r["decided_at"] or "", r["id"]), reverse=True)
     return [_art({"id": r["id"], "title": r["title"], "description": r["description"], "rarity": r["rarity"],
                   "icon": r["icon"], "icon_image": r["icon_image"], "earned_at": r["decided_at"] or ""}) for r in rows]
 

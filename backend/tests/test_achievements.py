@@ -246,6 +246,36 @@ def test_rejected_claim_not_reproposed_and_history_cleanup(conn, make_user):
     assert achievements.detect(conn) == []
 
 
+def test_user_achievements_sorted_by_rarity(conn, make_user):
+    """11.12 (просьба заказчика): шторка достижений из рейтинга — по редкости по убыванию (легендарные сверху),
+    внутри одной редкости — сначала недавно полученные."""
+    owner = setup(conn)
+    u = make_user()
+    order = ["legendary", "epic", "rare", "uncommon", "common"]
+    # легендарное создаётся первым (меньший id) — сортировка по id/дате дала бы обратный порядок
+    for r in order:
+        mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity=r, title=f"Д {r}")
+    created = [c for c in achievements.detect(conn) if c["user"]["id"] == u["id"]]
+    assert len(created) == 5
+    for c in created:
+        achievements.decide_claim(conn, owner, c["claim"], True, None, key())
+    items = achievements.user_achievements(conn, u["id"])
+    assert [a["rarity"] for a in items] == order               # по редкости, не по дате/id
+    # внутри редкости — по дате получения по убыванию (даты задаём явно)
+    mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity="rare", title="Редкое старое")
+    mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity="rare", title="Редкое новое")
+    created2 = [c for c in achievements.detect(conn) if c["user"]["id"] == u["id"]]
+    cid = {c["achievement"]["title"]: c["claim"] for c in created2}
+    achievements.decide_claim(conn, owner, cid["Редкое старое"], True, None, key())
+    achievements.decide_claim(conn, owner, cid["Редкое новое"], True, None, key())
+    conn.execute("UPDATE ladder_achievement_claims SET decided_at = '2026-12-01T10:00:00' WHERE id = ?", (cid["Редкое старое"],))
+    conn.execute("UPDATE ladder_achievement_claims SET decided_at = '2026-12-05T10:00:00' WHERE id = ?", (cid["Редкое новое"],))
+    base_rare = next(c["claim"] for c in created if c["achievement"]["rarity"] == "rare")
+    conn.execute("UPDATE ladder_achievement_claims SET decided_at = '2026-12-03T10:00:00' WHERE id = ?", (base_rare,))
+    rares = [a["title"] for a in achievements.user_achievements(conn, u["id"]) if a["rarity"] == "rare"]
+    assert rares == ["Редкое новое", "Д rare", "Редкое старое"]
+
+
 def test_notifications_russian_rarity_and_revoke(conn, make_user):
     """10.12 хотфикс: редкость в уведомлениях по-русски; при отзыве человеку уходит сообщение
     с реально списанной суммой (не больше бонусных LP)."""
