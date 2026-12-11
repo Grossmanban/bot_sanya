@@ -126,6 +126,8 @@ def public(tx: dict, names: dict[int, str] | None = None) -> dict:
         "product": tx.get("product"),
         "alice_task_id": tx.get("alice_task_id"),
         "payout_id": tx.get("payout_id"),
+        # 11.12 (фонд, этап 2): «из них штраф заказчика» — эта часть штрафа в фонд компании не идёт
+        "customer_amount": tx.get("customer_amount"),
     }
 
 
@@ -490,10 +492,19 @@ def made_by_key(conn: sqlite3.Connection, key: str) -> list[dict]:
 
 def create(conn: sqlite3.Connection, actor: dict, user_id: int, type: str, amount: int | None, reason: str, key: str,
            event_date: date | None = None, media: str | None = None, units: int | None = None,
-           product: str | None = None, alice_task_id: int | None = None) -> TxResult:
+           product: str | None = None, alice_task_id: int | None = None,
+           customer_amount: int | None = None) -> TxResult:
     """Manual fine in units (trainer: needs an approval), bonus (any staff for their people), deduction (owner).
     ТЗ 28.10 §24: a fine may be for the product «Алиса», optionally for one task — owners and admins only (В49);
-    it is one debt with the other fines and is taken by whichever payout comes first (В48)."""
+    it is one debt with the other fines and is taken by whichever payout comes first (В48).
+    11.12 (фонд, этап 2): customer_amount — «из них штраф заказчика», только у штрафа, целое от 0 до его суммы."""
+    if customer_amount is not None:
+        if type != "fine":
+            raise ServiceError("«Штраф заказчика» указывается только у штрафа", 422, "bad_customer_amount")
+        if isinstance(customer_amount, bool) or not isinstance(customer_amount, int) or customer_amount < 0:
+            raise ServiceError("«Штраф заказчика» — целое число рублей от 0", 422, "bad_customer_amount")
+        if customer_amount > units_of(units) * unit_rate(conn, user_id):
+            raise ServiceError("«Штраф заказчика» не больше суммы штрафа", 422, "bad_customer_amount")
     if product is not None and product not in ("alice", "plus"):  # «Яндекс Плюс» — the same fine as for «Алиса»
         raise ServiceError("Неизвестный продукт", 422, "bad_product")
     if alice_task_id is not None and product is None:
@@ -551,6 +562,9 @@ def create(conn: sqlite3.Connection, actor: dict, user_id: int, type: str, amoun
             conn.execute("UPDATE financial_transactions SET product = ?, alice_task_id = ? WHERE id = ?",
                          (product, alice_task_id, tx["id"]))
             tx = {**tx, "product": product, "alice_task_id": alice_task_id}
+        if customer_amount is not None:
+            conn.execute("UPDATE financial_transactions SET customer_amount = ? WHERE id = ?", (customer_amount, tx["id"]))
+            tx = {**tx, "customer_amount": customer_amount}
         event = f"{type.upper()}_{'REQUESTED' if status == 'pending_admin_approval' else 'CREATED'}"
         log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type=event, key=key,
                   new={"tx": tx["id"], "amount": tx["amount"], "units": tx["pieces"], "status": status}, description=reason)

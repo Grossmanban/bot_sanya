@@ -670,6 +670,7 @@ class TxBody(BaseModel):
     media_file_id: str | None = None
     product: str | None = None  # ТЗ 28.10 §24: «alice»
     alice_task_id: int | None = None
+    customer_amount: StrictInt | None = None  # 11.12 (фонд): «из них штраф заказчика», только у штрафа
     idempotency_key: str
 
 
@@ -3306,7 +3307,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Некорректный файл", 422, "bad_media")
         result = finance.create(conn, admin, body.user_id, body.type, body.amount, body.reason, body.idempotency_key,
                                 svc.parse_date(body.event_date) if body.event_date else None, body.media_file_id or None,
-                                units=body.units, product=body.product, alice_task_id=body.alice_task_id)
+                                units=body.units, product=body.product, alice_task_id=body.alice_task_id,
+                                customer_amount=body.customer_amount)
         if result.changed:
             notifier.spawn(notifier.tx_created(result.tx, admin))
         return {"tx": finance.public(result.tx), "changed": result.changed}
@@ -3353,6 +3355,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         rows = finance.pay_all(conn, owner, body.user_id, body.idempotency_key)
         if rows:
             notifier.spawn(notifier.fines_paid(body.user_id, rows, owner))
+            await fund_sync({"user": body.user_id})
         return {"paid": len(rows), "total": sum(r["amount"] for r in rows)}
 
     # ------------------------------------------------------------ payouts and SBP requisites (ТЗ модули 9–10, owners)
@@ -3694,15 +3697,19 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             notifier.spawn(notifier.stage_confirmed(a, body.stage, tx, before["units"] if before else None))
             if body.stage == 1:
                 notifier.spawn(notifier.team_accepted(a, admin))
+            await fund_sync({"application": app_id})
         return {"application": application_out(a)}
 
     @api.post("/admin/onboarding/{app_id}/internship-units")
     async def admin_internship_units(app_id: int, body: InternshipUnits, admin: dict = Depends(staff("registrations"))):
         """18.11: the owner corrects the internship's paid counter by hand; reaching the target closes it."""
+        was_seen = svc._seen(conn, body.idempotency_key)
         a, closed = recruiting.set_internship_units(conn, admin, app_id, body.units, body.idempotency_key)
         if closed:
             notifier.spawn(notifier.stage_confirmed(a, 1, None))
             notifier.spawn(notifier.team_accepted(a, admin))
+        if not was_seen:
+            await fund_sync({"application": app_id})
         return {"application": application_out(a), "closed": closed}
 
     @api.post("/admin/training-requests/{request_id}/decide")
@@ -4118,6 +4125,14 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                 "pool": payouts.lazy_pool(conn, user_id, threshold, today_local()),
                 "days": payouts.lazy_history(conn, user_id, threshold)}
 
+    async def fund_sync(scope: dict | None) -> None:
+        """Сверка фонда после действия (промпт №2, 6.5): отдельный вызов после основной транзакции;
+        ошибка обработчика не влияет на ответ маршрута и на само действие — только log.exception."""
+        try:
+            await fund.sync_events(conn, notifier, scope)
+        except Exception:
+            log.exception("fund sync failed")
+
     @api.post("/admin/payouts")
     async def admin_payout_commit(body: PayoutCommit, owner: dict = Depends(staff("money"))):
         batch = payouts.commit(conn, owner, body.title, svc.parse_date(body.date_from), svc.parse_date(body.date_to),
@@ -4125,6 +4140,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                [c.model_dump() for c in body.choices], body.proof, body.deduction_proof,
                                body.idempotency_key)
         if not batch.get("repeated"):  # a repeated tap gets the same payout and sends nothing again
+            await fund_sync({"batch": batch["id"]})
             notifier.spawn(notifier.payout_committed(batch, owner))
             if body.notify:  # 08.12: «Сообщение от администратора» — обычная рассылка с квитанциями
                 notice = payouts.commit_notice(conn, owner, batch, body.notify_all)
@@ -4144,6 +4160,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         before = payouts.batch(conn, batch_id)
         if before is None:
             raise svc.ServiceError("Выплата не найдена", 404, "not_found")
+        was_seen = svc._seen(conn, body.idempotency_key)
         if before.get("product") in alice.KINDS:
             alice.edit_payout(conn, owner, batch_id, body.confirmed, body.idempotency_key, body.note)
             batch = payouts.batch(conn, batch_id)
@@ -4152,6 +4169,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                   body.idempotency_key, body.note)
             batch = payouts.batch(conn, batch_id)
             batch["internship_closed"] = result.get("internship_closed") or []
+        if not was_seen:
+            await fund_sync({"batch": batch_id})
         notifier.spawn(notifier.payout_changed(before, batch, owner))
         for a in batch.get("internship_closed") or []:  # 18.11: the goal paid up by the edited amounts
             notifier.spawn(notifier.stage_confirmed(a, 1, None))
@@ -4160,7 +4179,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.post("/admin/payouts/{batch_id}/annul")
     async def admin_payout_annul(batch_id: int, body: PayoutAnnul, owner: dict = Depends(staff("money"))):
+        was_seen = svc._seen(conn, body.idempotency_key)
         batch, made = payouts.annul(conn, owner, batch_id, body.reason, body.money_sent, body.idempotency_key)
+        if not was_seen:
+            await fund_sync({"batch": batch_id})
         if batch["status"] == "annulled" and batch["annulled_at"] and not svc._seen(conn, body.idempotency_key + "#n"):
             with transaction(conn):
                 svc.log_event(conn, user_id=owner["id"], actor_id=owner["telegram_id"], event_type="PAYOUT_ANNUL_NOTIFIED",
@@ -4294,7 +4316,13 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def fund_settings_set(body: dict, owner: dict = Depends(finance_owner)):
         key = body.get("idempotency_key")
         changes = {k: v for k, v in body.items() if k != "idempotency_key"}
-        return fund.update_settings(conn, owner, changes, key)
+        old = fund.settings(conn)
+        new = fund.update_settings(conn, owner, changes, key)
+        # включение системы или модулей начисления — догон сверки по всем данным (промпт №2, 6.5)
+        if any(not old[k] and new[k] for k in ("finance_enabled", "finance_mod_calc", "finance_mod_payouts",
+                                               "finance_mod_fines", "finance_mod_referrals")):
+            await fund_sync(None)
+        return new
 
     @api.get("/admin/finance/sources")
     async def fund_sources(_: dict = Depends(finance_owner)):
@@ -4346,6 +4374,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/finance/tasks/{task_id}/annul")
     async def fund_task_annul(task_id: int, body: FundReason, owner: dict = Depends(finance_owner)):
         return fund.annul_task(conn, owner, task_id, body.reason, body.idempotency_key)
+
+    @api.post("/admin/finance/tasks/{task_id}/check")
+    async def fund_task_check(task_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        """«Проверено: внесённое остаётся в фонде» — закрытие задачи «требует проверки» (этап 2)."""
+        return fund.check_task(conn, owner, task_id, body.idempotency_key)
 
     @api.get("/admin/finance/accruals")
     async def fund_accruals(status: str | None = None, kind: str | None = None, task_id: int | None = None,

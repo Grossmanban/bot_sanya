@@ -168,6 +168,12 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     # 19.11: a broadcast's read deadline passed — the unread ones get the fine the author set (once per broadcast)
     for done in await safe("ack_fine", broadcasts.enforce_deadlines, conn, notifier, now) or []:
         ran.append(f"ack_fine:{done['broadcast']}x{done['fined']}")
+    # 11.12 (финансы владельца, этап 2): догон сверки фонда с выплатами, штрафами и рефералами — не чаще раза в 5 минут
+    if cfg["finance_enabled"] and cfg["finance_mod_calc"] and _every(conn, "fund_catch_up", now, minutes=5):
+        from . import fund
+
+        if await safe("fund_catch_up", fund.sync_events, conn, notifier, None):
+            ran.append("fund_catch_up")
     # 19.11: grouped staff notifications — each chat's queued notices go as one digest at most once per the
     # configured interval; during the quiet hours they only accumulate and come right after they end
     if not digest.quiet_now(conn, now) and _every(conn, "digest_flush", now, minutes=int(cfg["staff_digest_every_min"])):

@@ -2495,3 +2495,17 @@ def _finance_fund(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_finance_fund)
+
+
+def _fund_auto_sources(conn: sqlite3.Connection) -> None:
+    """82 (номер в документации; в этой ветке элемент встаёт 78-м — чужие 78–81 рабочей ветки: личный тумблер
+    «Показывать объём прошлых дней», опросы в рассылке, достижения, доработки опросов — при слиянии проверяющий
+    переставит этот элемент после 81-й): автоматические источники фонда. financial_transactions.customer_amount —
+    «из них штраф заказчика» (рубли, только у штрафов, заполняет владелец при создании; существующие штрафы — NULL).
+    fund_accruals.excess — внесено больше, чем теперь ожидается после изменения выплаты (задача «требует проверки»)."""
+    conn.execute("ALTER TABLE financial_transactions ADD COLUMN customer_amount INTEGER "
+                 "CHECK (customer_amount IS NULL OR customer_amount >= 0)")
+    conn.execute("ALTER TABLE fund_accruals ADD COLUMN excess INTEGER NOT NULL DEFAULT 0 CHECK (excess >= 0)")
+
+
+MIGRATIONS.append(_fund_auto_sources)

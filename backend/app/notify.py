@@ -583,6 +583,18 @@ class Notifier:
             log.exception("document to %s failed", chat_id)
             return False
 
+    async def fund_notice(self, text: str, links: list[tuple[str, str]] | None = None) -> int:
+        """«Финансы владельца» (этап 2): одно сообщение сверки владельцам — новые задачи, проверка, очередь.
+        links — пары (надпись кнопки, ссылка app_link); у каждой кнопки своё место в приложении."""
+        markup = None
+        if links:
+            markup = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url))] for label, url in links])
+        sent = 0
+        for chat_id in svc.owner_telegram_ids():
+            sent += await self.send(chat_id, text, markup)
+        return sent
+
     @staticmethod
     def broadcast_body(html: str, signature: str | None) -> str:
         return f"{signature}\n\n{html}" if signature else html

@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-11 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-12 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -235,23 +235,31 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 списке поле `enabled`; изменяющие при выключенной системе — 409 `finance_disabled` + `idempotency_key` (кроме настроек).
 **Контракт списков** (правки 11.12): `limit` (по умолчанию 50, максимум 200 — большее обрезается), `offset`
 (по умолчанию 0), ответ `{"items": [...], "total": N, "enabled": true|false}`, `total` — по всем строкам фильтра;
-суммы (`sums`) — по всем строкам фильтра, не по странице; у задач `status=open` — открытые (pending+partial).
+суммы (`sums`) — по всем строкам фильтра, не по странице; у задач `status=open` — открытые (pending+partial+check).
 **Ключ идемпотентности, занятый другим действием** (фонда или чужого модуля), — 409 `idempotency_key_reused`.
 
 - `GET /api/admin/finance` — сводка (enabled, modules, split, balances, expected, reserve_target/progress,
   big_expense, month, last_reconciliation, recent_ops, open_tasks).
-- `GET/PATCH …/settings` — 11 ключей `finance_*` (PATCH работает и при выключенной системе; модуль не включить
-  при выключенной системе — 422 `finance_module_requires_system`). Общий `PATCH /api/admin/settings` ключи
-  `finance_*` не принимает (422 `finance_settings_elsewhere`), не-владельцу в GET они не показываются.
+- `GET/PATCH …/settings` — 13 ключей `finance_*` (PATCH работает и при выключенной системе; модуль не включить
+  при выключенной системе — 422 `finance_module_requires_system`). Режимы `finance_lazy_mode`
+  (`withheld|full`) и `finance_referral_mode` (`each|after_both`) — с проверкой значения (422 `bad_value`).
+  Включение системы или модулей начисления запускает догон сверки (`fund.sync_events`, scope None).
+  Общий `PATCH /api/admin/settings` ключи `finance_*` не принимает (422 `finance_settings_elsewhere`),
+  не-владельцу в GET они не показываются.
 - `GET/POST …/sources`, `PATCH/DELETE …/sources/{id}` — источники (custom создаёт владелец; встроенному — только
   его поле; архив custom без ссылок, иначе 409 `in_use`).
 - `GET/POST …/split` — распределение (сумма 100, иначе 422 `bad_split`; новая версия — только будущие взносы).
-- `GET …/tasks?status=&limit=&offset=`, `POST …/tasks`, `GET …/tasks/{id}`, `POST …/tasks/{id}/pay|annul`, `POST …/tasks/merge` —
+- `GET …/tasks?status=&limit=&offset=`, `POST …/tasks`, `GET …/tasks/{id}`, `POST …/tasks/{id}/pay|annul|check`, `POST …/tasks/merge` —
   задачи пополнения («Деньги внесены»: 422 `too_much` сверх остатка открытой, `task_closed` у закрытой; объединение
   2+ без взносов, иначе 422 `has_payments`). Статус задачи пересчитывается единой функцией при любом изменении
-  суммы/взносов; `left` закрытых задач — 0.
+  суммы/взносов (detail всегда свежий; пустая открытая задача без взносов закрывается сама); `left` закрытых задач — 0.
+  **`POST …/tasks/{id}/check`** (этап 2, тело `{idempotency_key}`) — «Проверено: внесённое остаётся в фонде»:
+  у живых начислений с `excess > 0` excess обнуляется, статус `filled`, аудит `task_checked`; задача `full`/`partial`.
+  Не-`check` задача — 422 `not_check`. Задача (список и карточка) несёт `excess` — сумму по живым начислениям.
 - `GET …/accruals?status=&kind=&task_id=&limit=&offset=`, `POST …/accruals` (place queue/task), `POST …/accruals/{id}/void|adjust`
-  (adjust не меньше внесённого — 422 `below_paid`; задача может закрыться — история и аудит).
+  (adjust не меньше внесённого — 422 `below_paid`; задача может закрыться — история и аудит). Начисление несёт
+  `excess` (внесено больше ожидаемого после изменения выплаты, этап 2); автоматические начисления создаёт сверка
+  `fund.sync_events` — ключи `lazy:<выплата>:<сотрудник>`, `fine:<штраф>:<выплата|manual>`, `referral:<заявка>:<этап>`.
 - `GET …/ops?kind=&category=&source_id=&task_id=&expense_id=&from=&to=&limit=&offset=` — журнал (sums по всем строкам);
   `POST …/ops/{id}/correct` — корректировка (422 `comment_required`/`bad_delta`).
 - `GET …/expenses?status=&category=&subcategory_id=&q=&hidden=&from=&to=&limit=&offset=`, `POST …/expenses`, `GET/PATCH …/expenses/{id}`,
@@ -263,6 +271,15 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
   каждая выгрузка пишет строку аудита `export` с видом и периодом.
 - Денежные поля тел — строгие целые (`StrictInt`): `true`, `"5"`, `1.0`, `1e3` → 422 до логики.
 - `GET /api/media/fund-expense/{id}/{index}?exp=&sig=` — фото чека: подписанная ссылка + только владелец.
+
+**Поведение маршрутов выплат после действия (этап 2):** `POST /api/admin/payouts`, `…/{id}/edit`, `…/{id}/annul`
+после основной транзакции запускают сверку фонда `fund.sync_events(conn, notifier, {"batch": id})`;
+`POST /api/admin/finances/pay-all` — `{"user": id}`; `POST /api/admin/onboarding/{app_id}/stage` и
+`…/internship-units` — `{"application": id}`. Вызов отдельный, в `try/except` (ошибка сверки не меняет ответ
+маршрута); повторный запрос с тем же ключом сверку не запускает. Расчёт выплаты не меняется.
+`POST /api/admin/finances` принимает необязательный `customer_amount` («из них штраф заказчика», только
+`type = fine`, целое 0…сумма штрафа, иначе 422 `bad_customer_amount`); `finance.public` отдаёт поле.
+Подробно — [[28 - Финансы владельца]].
 
 ## Админ: цели, события, сети
 
@@ -397,6 +414,7 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-12 (этап 2 фонда) — `POST …/tasks/{id}/check` (закрытие «требует проверки», 422 `not_check`), поля `excess` у начисления и задачи, `status=open` включает check, 13 ключей настроек с режимами `finance_lazy_mode`/`finance_referral_mode` (422 `bad_value`), `customer_amount` в `POST /api/admin/finances` (422 `bad_customer_amount`), зацепки сверки после выплат/погашения/этапов и догон при включении настроек — [[28 - Финансы владельца]].
 - 2026-12-11 (правки после проверки, «Финансы владельца») — контракт списков (limit 50/макс 200, offset, total,
   enabled, status=open), новый код `idempotency_key_reused` (чужой ключ — 409), чтение при выключенной системе
   всегда настоящее, строгие целые в телах, экспорт со строкой аудита, фото чека — проверки до приёма —
