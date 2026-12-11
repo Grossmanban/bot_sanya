@@ -4,6 +4,8 @@
 #
 #   bash restore.sh latest                              # the newest archive kept on the server
 #   bash restore.sh /root/backup-20261209-040002.tar.gz # an archive downloaded from Telegram
+#   bash restore.sh /opt/bot_sanya/data/backups/pre-deploy/pre-deploy-….db # the copy install.sh made before an update (the database only)
+#   bash restore.sh --code 58c318f                      # the program of that commit only (rollback of an update; the commit is in the name of the pre-deploy copy)
 #   bash /root/restore/restore.sh                       # the archive is already unpacked next to the script
 #     --code-only   return the program only (after a bad update): the database is not touched
 #     --db-only     return the data only: the program is not touched
@@ -24,13 +26,17 @@ die() { printf '\n\033[1;31mОшибка: %s\033[0m\n' "$*" >&2; exit 1; }
 MODE=both
 YES=0
 SRC=""
+COMMIT_TO=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --code-only) MODE=code ;;
+    --code) MODE=code; shift
+             [ $# -gt 0 ] && [ -n "$1" ] || die "--code: укажите коммит прежней версии — он в имени копии базы перед обновлением"
+             COMMIT_TO="$1" ;;
     --db-only) MODE=db ;;
     --yes|-y) YES=1 ;;
-    -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    -*) die "неизвестный ключ: $1 (доступны --code-only, --db-only, --yes)" ;;
+    -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "неизвестный ключ: $1 (доступны --code <коммит>, --code-only, --db-only, --yes)" ;;
     *) if [ -n "$SRC" ]; then die "непонятный аргумент: $1"; fi; SRC="$1" ;;
   esac
   shift
@@ -43,21 +49,53 @@ command -v python3 >/dev/null 2>&1 || die "не найден python3"
 
 # No argument, started from the unpacked archive (bash /root/restore/restore.sh): restore from that very folder
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ "$SRC" = "latest" ]; then
+# 11.12: --code returns the program of a commit and needs no archive; it is not combined with one — the base is
+# returned by a second run, after the program (a still new program would migrate the returned base again)
+[ -z "$COMMIT_TO" ] || [ -z "$SRC" ] || die "--code не сочетается с архивом или копией: верните программу, затем базу — двумя запусками"
+if [ -n "$COMMIT_TO" ]; then
+  command -v git >/dev/null 2>&1 || die "не найден git"
+elif [ "$SRC" = "latest" ]; then
   SRC="$(find "$DIR/data/backups" -maxdepth 1 -name 'backup-*.tar.gz' 2>/dev/null | sort | tail -n 1 || true)"
   [ -n "$SRC" ] || die "в $DIR/data/backups нет архивов — возьмите архив из Telegram и укажите путь к нему"
 elif [ -z "$SRC" ]; then
   [ -f "$HERE/MANIFEST.json" ] || die "рядом со скриптом нет MANIFEST.json: укажите путь к архиву или latest"
   SRC="$HERE"
 fi
-[ -f "$SRC" ] || [ "$SRC" = "$HERE" ] || die "архив не найден: $SRC"
+[ -n "$COMMIT_TO" ] || [ -f "$SRC" ] || [ "$SRC" = "$HERE" ] || die "архив не найден: $SRC"
+
+# 11.12: the copy install.sh made before an update (deploy/install.sh — pre_deploy_backup) is a bare database file:
+# no archive and no checksums, so it is checked as it is and returns the database only — there is no program in it
+RAW_DB=0
+case "$SRC" in *.db) RAW_DB=1 ;; esac
 
 WORK="$(mktemp -d /tmp/bot-restore.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
-if [ "$SRC" = "$HERE" ]; then cp -r "$HERE/." "$WORK/"; else tar xzf "$SRC" -C "$WORK"; fi
+if [ "$RAW_DB" = 1 ]; then cp "$SRC" "$WORK/bot.db"
+elif [ -z "$COMMIT_TO" ]; then
+  if [ "$SRC" = "$HERE" ]; then cp -r "$HERE/." "$WORK/"; else tar xzf "$SRC" -C "$WORK"; fi
+fi
 
+if [ "$RAW_DB" = 1 ]; then
+  MODE=db
+  check="$(sqlite3 "$WORK/bot.db" 'PRAGMA quick_check;' 2>&1 | head -n 1 || true)"
+  [ "$check" = "ok" ] || die "копия базы повреждена (проверка: ${check:-нет ответа}). Возьмите другую копию"
+  if [ -z "$(sqlite3 "$WORK/bot.db" 'SELECT 1 FROM sqlite_master LIMIT 1;' 2>/dev/null)" ]; then
+    die "в файле нет таблиц — это не база бота. Возьмите другую копию"
+  fi
+  CREATED="$(date -r "$SRC" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')"
+  # the pre-deploy copy is named with the version that left the database this way (deploy/install.sh — pre_deploy_backup)
+  COMMIT="$(basename "$SRC" | sed -n 's/^pre-deploy-[0-9]\{8\}-[0-9]\{6\}-\([0-9a-f]\{7,40\}\)-s[0-9]\{1,\}\.db$/\1/p')"
+  CODE_OK=0
+elif [ -n "$COMMIT_TO" ]; then
+  MODE=code
+  # the commit must be in the server's own history: install.sh fetches every time, so the previous version is there
+  COMMIT="$(git -C "$DIR" rev-parse --verify --quiet "$COMMIT_TO^{commit}" 2>/dev/null || true)"
+  [ -n "$COMMIT" ] || die "коммит $COMMIT_TO нет в локальной истории сервера. Верните программу из архива: bash deploy/restore.sh latest --code-only"
+  COMMIT="$(git -C "$DIR" rev-parse --short=7 "$COMMIT")"
+  CREATED="-"
+  CODE_OK=1
 # The manifest and the checksums: a damaged archive is refused before anything is touched
-if ! python3 - "$WORK" > "$WORK/.verify" <<'PY'
+elif ! python3 - "$WORK" > "$WORK/.verify" <<'PY'
 import hashlib, json, pathlib, shlex, sys
 w = pathlib.Path(sys.argv[1])
 m = json.loads((w / "MANIFEST.json").read_text(encoding="utf-8"))
@@ -70,16 +108,22 @@ PY
 then
   die "не удалось проверить архив: манифеста нет или он повреждён ($SRC)"
 fi
-. "$WORK/.verify"
-[ "$DB_OK" = 1 ] || die "файл базы в архиве повреждён (контрольная сумма не сошлась). Возьмите другой архив"
+if [ "$RAW_DB" = 0 ] && [ -z "$COMMIT_TO" ]; then
+  . "$WORK/.verify"
+  [ "$DB_OK" = 1 ] || die "файл базы в архиве повреждён (контрольная сумма не сошлась). Возьмите другой архив"
+fi
 [ "$MODE" = db ] || [ "$CODE_OK" = 1 ] || die "кода бота в архиве нет или он повреждён. Возьмите другой архив"
 
 say "Восстановление бота"
-echo "  Архив:  $SRC"
+echo "  Источник: $SRC"
 echo "  Создан: $CREATED"
 echo "  Версия: ${COMMIT:-не указана}"
+if [ "$RAW_DB" = 1 ]; then
+  echo "  Это копия одной базы перед обновлением: возвращается база, программа не трогается."
+  [ -z "$COMMIT" ] || echo "    Если вернуть и программу прежней версии: bash deploy/restore.sh --code $COMMIT — до базы, не после."
+fi
 case "$MODE" in
-  code) echo "  Программа вернётся к версии из архива. База не трогается." ;;
+  code) echo "  Программа вернётся к версии ${COMMIT:-из архива}. База не трогается." ;;
   db) echo "  База вернётся к состоянию на момент архива. Программа не трогается." ;;
   both) echo "  Программа и база вернутся к состоянию на момент архива." ;;
 esac

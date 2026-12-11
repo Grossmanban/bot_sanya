@@ -79,6 +79,39 @@ skip_build_check() {  # $1 — метка bot.commit образа, $2 — HEAD �
   { [ -n "$1" ] && [ "$1" = "$2" ]; } || die "SKIP_BUILD=1: образ bot_sanya-app собран из другого коммита («${1:-нет метки}» ≠ «$2») — пересоберите образ на ПК: bash deploy/pc-build.sh"
 }
 
+# 11.12 (ТЗ «финансовая система владельца», §2): копия базы перед каждым обновлением. Новая версия меняет базу при
+# старте (миграции — список MIGRATIONS в backend/app/db.py), а ежедневная копия делается только в 04:00: сбой
+# миграции стоил бы суток данных. Копия — штатным sqlite3 (.backup: целостный снимок работающей базы, журнал WAL
+# входит в копию), лежит в data/backups/pre-deploy/, хранятся пять последних. Вернуть базу из копии:
+#   bash deploy/restore.sh data/backups/pre-deploy/<файл>.db      (страница 21 документации)
+# Не получилось — выкладка всё равно идёт (как раньше, когда копии не было вовсе), но пишет об этом громко.
+pre_deploy_backup() {
+  local db="$DIR/data/bot.db" dir="$DIR/data/backups/pre-deploy" target version schema check old
+  [ -f "$db" ] || { echo "базы ещё нет — копировать нечего"; return 0; }
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "Внимание: нет sqlite3 — копия базы перед обновлением не создана"; return 0
+  fi
+  mkdir -p "$dir"
+  # the version that wrote the database is the one still running: the checkout is already the new one
+  version="$(docker inspect -f '{{index .Config.Labels "bot.commit"}}' bot_sanya-app-1 2>/dev/null || true)"
+  target="$dir/pre-deploy-$(date +%Y%m%d-%H%M%S)${version:+-${version:0:7}}.db"
+  if ! sqlite3 "$db" ".timeout 10000" ".backup '$target'" 2>/dev/null; then
+    rm -f "$target"
+    echo "Внимание: копия базы перед обновлением не создана (sqlite3 не смог прочитать базу)"; return 0
+  fi
+  check="$(sqlite3 "$target" 'PRAGMA quick_check;' 2>/dev/null | head -n 1 || true)"
+  if [ "$check" != "ok" ]; then
+    rm -f "$target"
+    echo "Внимание: копия базы перед обновлением не создана (проверка копии: ${check:-нет ответа})"; return 0
+  fi
+  chmod 600 "$target"
+  schema="$(sqlite3 "$target" 'PRAGMA user_version;' 2>/dev/null || true)"
+  case "$schema" in ''|*[!0-9]*) ;; *) mv "$target" "${target%.db}-s$schema.db"; target="${target%.db}-s$schema.db" ;; esac
+  # the five newest are enough
+  for old in $(ls -1 "$dir"/pre-deploy-*.db 2>/dev/null | sort | head -n -5); do rm -f -- "$old"; done
+  echo "Копия базы перед обновлением: $target"
+}
+
 [ "$(id -u)" -eq 0 ] || die "запустите от root (sudo -i)"
 command -v apt-get >/dev/null || die "нужна Ubuntu/Debian"
 
@@ -184,6 +217,10 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
 fi
 
 mkdir -p data
+# 11.12: the database as the running version left it — before the new one starts and migrates it
+say "Копия базы перед обновлением"
+pre_deploy_backup
+
 if [ "${SKIP_BUILD:-0}" = "1" ]; then
   say "Запускаю загруженный образ (сборка на ПК, SKIP_BUILD=1)"
   skip_build_check "$(docker image inspect bot_sanya-app:latest --format '{{index .Config.Labels "bot.commit"}}' 2>/dev/null || true)" "$(git rev-parse HEAD)"

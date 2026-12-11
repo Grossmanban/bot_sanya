@@ -26,7 +26,7 @@ expect() {  # expect «что» вывод ожидание_в_выводе (п�
 bash -n "$WORK/install.sh" || fail "install.sh: синтаксическая ошибка"
 say() { printf '==> %s\n' "$*"; }
 die() { echo "DIE: $*"; return 1; }
-for fn in report_stopped die_if_disk_full skip_build_check clean_disk; do
+for fn in report_stopped die_if_disk_full skip_build_check clean_disk pre_deploy_backup; do
   eval "$(sed -n "/^$fn()/,/^}/p" "$WORK/install.sh")"
   [ "$(type -t "$fn")" = function ] || fail "в install.sh нет функции $fn"
 done
@@ -90,4 +90,58 @@ case "$rmi_log" in
   *) fail "старый страховочный образ не снят: $rmi_log";;
 esac
 echo "  ок — из страховочных образов снят только старый, свежий остался"
+
+echo "5. Копия базы перед обновлением (pre_deploy_backup)"
+rm -rf "$WORK/inst"; mkdir -p "$WORK/inst/data"
+DIR="$WORK/inst"
+docker() { [ "$1" = inspect ] || return 1; echo "58c318f440acdc3868810f01be5b86cb2ba8d3e1"; }
+SQL="$WORK/sqlite3.log"; : > "$SQL"
+sqlite3() {  # sqlite3 <база> <аргумент>…: remembers the calls; «.backup 'файл'» makes the copy, the checks answer FAKE_*
+  local a t
+  shift
+  for a in "$@"; do
+    printf '%s\n' "$a" >> "$SQL"
+    case "$a" in
+      ".backup "*) [ -z "${FAKE_BACKUP_FAIL:-}" ] || return 1
+        t="${a#".backup "}"; t="${t#\'}"; t="${t%\'}"; : > "$t";;
+      "PRAGMA quick_check;") printf '%s\n' "${FAKE_CHECK:-ok}";;
+      "PRAGMA user_version;") printf '%s\n' "${FAKE_SCHEMA:-76}";;
+    esac
+  done
+}
+copies() { ls -1 "$DIR/data/backups/pre-deploy" 2>/dev/null | wc -l | tr -d ' '; }
+backup() {  # backup «что» [ПЕРЕМЕННАЯ=значение…] ожидание — переменные действуют только на этот вызов
+  local out name="$1" want="${!#}" v
+  shift
+  local set=("$@")
+  [ "${#set[@]}" -gt 0 ] && unset 'set[${#set[@]}-1]'
+  for v in "${set[@]}"; do export "$v"; done
+  out="$(pre_deploy_backup 2>&1 || true)"
+  for v in "${set[@]}"; do unset "${v%%=*}"; done
+  expect "$name" "$out" "$want"
+}
+expect "базы ещё нет — копировать нечего" "$(pre_deploy_backup)" "копировать нечего"
+[ ! -e "$DIR/data/backups" ] || fail "без базы появилась папка копий"
+: > "$DIR/data/bot.db"
+backup "копия создана" "Копия базы перед обновлением: $DIR/data/backups/pre-deploy/pre-deploy-"
+case "$(ls -1 "$DIR"/data/backups/pre-deploy/)" in
+  pre-deploy-*-58c318f-s76.db) echo "  ок — в имени копии версия, что писала базу, и номер схемы";;
+  *) fail "имя копии не такое: $(ls -1 "$DIR"/data/backups/pre-deploy/)";;
+esac
+grep -qxF ".timeout 10000" "$SQL" || fail "sqlite3 вызван без ожидания занятой базы"
+before="$(copies)"
+backup "sqlite3 не смог прочитать базу — предупреждение, копии нет" FAKE_BACKUP_FAIL=1 \
+  "Внимание: копия базы перед обновлением не создана (sqlite3"
+[ "$(copies)" = "$before" ] || fail "после отказа sqlite3 остался файл копии"
+backup "копия не прошла проверку — предупреждение, файл убран" FAKE_CHECK="*** in database main ***" "проверка копии"
+[ "$(copies)" = "$before" ] || fail "непроверенная копия осталась лежать"
+rm -f "$DIR"/data/backups/pre-deploy/*.db
+for d in 01 02 03 04 05; do : > "$DIR/data/backups/pre-deploy/pre-deploy-202601$d-000000-old.db"; done
+backup "копия поверх пяти старых" "Копия базы перед обновлением"
+[ "$(copies)" = 5 ] || fail "копий должно быть пять, их $(copies)"
+[ ! -e "$DIR/data/backups/pre-deploy/pre-deploy-20260101-000000-old.db" ] || fail "самая старая копия не снята"
+[ -e "$DIR/data/backups/pre-deploy/pre-deploy-20260105-000000-old.db" ] || fail "снята не самая старая копия"
+# bash does not look up a function named `command`, so «no sqlite3» is played out honestly: no stub, no binaries in PATH
+expect "нет sqlite3 — предупреждение, выкладка не останавливается" \
+  "$( (unset -f sqlite3; PATH=/nonexistent pre_deploy_backup) 2>&1 || true)" "Внимание: нет sqlite3"
 echo "проверки install.sh без Docker: всё прошло"

@@ -144,5 +144,63 @@ if restore "$WORK/root/restore/restore.sh" latest; then fail "latest без ар
 out_has "нет архивов"
 check "программа осталась" "version = 1" "$(cat "$BOT_DIR/app.py")"
 
+echo "9. Копия базы перед обновлением (готовый файл .db) — возвращается только база, программа не трогается"
+PRE="$BOT_DIR/data/backups/pre-deploy/pre-deploy-20261211-031500-58c318f-s76.db"
+mkdir -p "$BOT_DIR/data/backups/pre-deploy"
+sqlite3 "$PRE" "create table t(x); insert into t values('BEFORE');"
+restore "$BOT_DIR/deploy/restore.sh" "$PRE" --yes || { cat "$WORK/out.txt"; fail "копия перед обновлением не восстановлена"; }
+out_has "программа не трогается"
+check "база" "BEFORE" "$(db_value)"
+check "программа" "version = 1" "$(cat "$BOT_DIR/app.py")"
+check "программу не собирали заново" "no" "$([ -e "$BOT_DIR/extra/new.txt" ] && echo yes || echo no)"
+docker_called "docker compose stop app"
+
+echo "10. Повреждённый и пустой файлы .db отклоняются до любого изменения"
+printf 'this is not a database' > "$WORK/bad.db"
+if restore "$BOT_DIR/deploy/restore.sh" "$WORK/bad.db" --yes; then fail "битый файл .db принят"; fi
+out_has "копия базы повреждена"
+sqlite3 "$WORK/empty.db" 'select 1;' >/dev/null
+if restore "$BOT_DIR/deploy/restore.sh" "$WORK/empty.db" --yes; then fail "файл без таблиц принят"; fi
+out_has "нет таблиц"
+check "база осталась" "BEFORE" "$(db_value)"
+check "программа осталась" "version = 1" "$(cat "$BOT_DIR/app.py")"
+
+echo "11. --code <коммит>: откат программы к прежней версии без архива — база не трогается"
+# the server now runs the «bad» version; the previous one is in its history, as after a normal update
+docker_new_calls() { tail -n +"$((BEFORE_DOCKER + 1))" "$DOCKER_LOG"; }
+git -C "$BOT_DIR" add -A >/dev/null && git -C "$BOT_DIR" commit -qm previous
+PREV="$(git -C "$BOT_DIR" rev-parse HEAD)"
+printf 'version = 3\n' > "$BOT_DIR/app.py" && rm "$BOT_DIR/keep.txt"
+git -C "$BOT_DIR" add -A >/dev/null && git -C "$BOT_DIR" commit -qm bad
+BAD="$(git -C "$BOT_DIR" rev-parse HEAD)"
+BEFORE_DOCKER="$(wc -l < "$DOCKER_LOG")"
+restore "$BOT_DIR/deploy/restore.sh" --code "${PREV:0:7}" --yes || { cat "$WORK/out.txt"; fail "откат --code не выполнен"; }
+out_has "Программа вернётся к версии ${PREV:0:7}"
+out_has "Готово"
+check "программа" "version = 1" "$(cat "$BOT_DIR/app.py")"
+check "файл, убранный плохой версией, вернулся" "kept" "$(cat "$BOT_DIR/keep.txt")"
+check "деревья одинаковы" "same" "$(git -C "$BOT_DIR" diff --quiet "$PREV" && echo same || echo differs)"
+check "база не тронута" "BEFORE" "$(db_value)"
+check ".env не тронут" "SECRET-TOKEN" "$(cat "$BOT_DIR/.env")"
+check "docker: только запуск, без остановки" "docker compose up -d --build" "$(docker_new_calls)"
+check "прежний коммит записан" "$BAD" "$(cat "$(ls -1dt "$BOT_DIR"/data/restore-points/*/ | head -n 1)commit.txt")"
+
+echo "12. --code с чужим коммитом, без коммита и вместе с копией — отказ до любого изменения"
+BEFORE_DOCKER="$(wc -l < "$DOCKER_LOG")"
+if restore "$BOT_DIR/deploy/restore.sh" --code deadbeef --yes; then fail "чужой коммит принят"; fi
+out_has "нет в локальной истории"
+if restore "$BOT_DIR/deploy/restore.sh" --code; then fail "--code без коммита прошёл"; fi
+out_has "укажите коммит"
+if restore "$BOT_DIR/deploy/restore.sh" --code "$PREV" "$PRE"; then fail "--code вместе с копией прошёл"; fi
+out_has "двумя запусками"
+check "программа осталась" "version = 1" "$(cat "$BOT_DIR/app.py")"
+check "docker не вызывался" "" "$(docker_new_calls)"
+
+echo "13. Копия перед обновлением называет версию и подсказывает порядок отката"
+restore "$BOT_DIR/deploy/restore.sh" "$PRE" --yes || { cat "$WORK/out.txt"; fail "копия перед обновлением не восстановлена"; }
+out_has "Версия: 58c318f"
+out_has "--code 58c318f — до базы, не после"
+check "база" "BEFORE" "$(db_value)"
+
 echo
 echo "Все сценарии восстановления пройдены."
