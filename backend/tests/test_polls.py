@@ -420,5 +420,5 @@ def test_http_non_recipient_404(conn, make_user):
 
 def test_migration_counter():
     c = connect(":memory:")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 79
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 80
     c.close()

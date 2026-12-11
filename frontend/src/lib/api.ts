@@ -1446,6 +1446,8 @@ export interface LpRecommendations {
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
 export interface Achievement {
   id: number; title?: string; description?: string; rarity: Rarity; icon?: string; secret: boolean;
+  /** 11.12: уникальное — скрыто полностью до получения (без заглушки), в отличие от секретного */
+  unique?: boolean;
   /** 10.12: своя картинка владельца (file_id) и подписанный URL для показа */
   icon_image?: string | null; icon_url?: string | null;
   condition_type?: string; condition_label?: string; condition_params?: Record<string, unknown>;

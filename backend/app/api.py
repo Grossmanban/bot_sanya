@@ -155,6 +155,7 @@ class AchievementBody(BaseModel):
     icon: str | None = None
     icon_image: str | None = None
     secret: bool | None = None
+    unique: bool | None = None
     condition_type: str | None = None
     condition_params: dict | None = None
     reward: dict | None = None

@@ -90,12 +90,13 @@ def create_achievement(conn: sqlite3.Connection, actor: dict, data: dict, key: s
             raise ServiceError("Нужны название, тип условия и редкость", 422, "bad_achievement")
         cur = conn.execute(
             """INSERT INTO ladder_achievements (title, description, rarity, icon, secret, condition_type,
-                                                condition_params, reward, icon_image, enabled, version, created_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)""",
+                                                condition_params, reward, icon_image, enabled, version, created_by, created_at, "unique")
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)""",
             (title, (data.get("description") or "")[:500], rarity, (data.get("icon") or "star")[:40],
              1 if data.get("secret") else 0, ctype, json.dumps(data.get("condition_params") or {}, ensure_ascii=False),
              json.dumps(data.get("reward") or {}, ensure_ascii=False),
-             str(data["icon_image"])[:200] if data.get("icon_image") else None, actor["telegram_id"], now_iso()))
+             str(data["icon_image"])[:200] if data.get("icon_image") else None, actor["telegram_id"], now_iso(),
+             1 if data.get("unique") else 0))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACHIEVEMENT_CREATED", key=key,
                   new={"achievement": cur.lastrowid, "title": title})
     return _ach(conn, cur.lastrowid), True
@@ -129,20 +130,53 @@ def update_achievement(conn: sqlite3.Connection, actor: dict, ach_id: int, data:
                  "condition_params": _obj(ach["condition_params"]), "reward": _obj(ach["reward"])},
                  ensure_ascii=False), actor["telegram_id"], now_iso()))
         icon_image = data.get("icon_image", ach["icon_image"])
+        new_reward = data.get("reward", _obj(ach["reward"]))
+        old_lp = int(_obj(ach["reward"]).get("lp") or 0)
+        new_lp = int(new_reward.get("lp") or 0)
         conn.execute(
             """UPDATE ladder_achievements SET title = ?, description = ?, rarity = ?, icon = ?, secret = ?,
-                   condition_type = ?, condition_params = ?, reward = ?, icon_image = ?, enabled = ?, version = ?, updated_at = ?
+                   condition_type = ?, condition_params = ?, reward = ?, icon_image = ?, enabled = ?, version = ?, updated_at = ?, "unique" = ?
                WHERE id = ?""",
             (" ".join((data.get("title") or ach["title"]).split())[:80],
              (data.get("description", ach["description"]) or "")[:500], rarity,
              (data.get("icon") or ach["icon"])[:40], 1 if data.get("secret", ach["secret"]) else 0,
              ctype, json.dumps(params, ensure_ascii=False),
-             json.dumps(data.get("reward", _obj(ach["reward"])), ensure_ascii=False),
+             json.dumps(new_reward, ensure_ascii=False),
              (str(icon_image)[:200] or None) if icon_image else None,
-             1 if data.get("enabled", ach["enabled"]) else 0, version, now_iso(), ach_id))
+             1 if data.get("enabled", ach["enabled"]) else 0, version, now_iso(),
+             1 if data.get("unique", ach["unique"]) else 0, ach_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACHIEVEMENT_CHANGED", key=key,
                   new={"achievement": ach_id, "version": version})
+        if old_lp != new_lp:
+            _reconcile_reward(conn, actor, ach_id, ach["title"], new_lp, key)
     return _ach(conn, ach_id), True
+
+
+def _reconcile_reward(conn, actor, ach_id: int, title: str, new_lp: int, key: str):
+    """11.12 (просьба заказчика): награда у уже выданных равна текущей в каталоге — сверка в обе стороны.
+    Уменьшили/убрали → вычесть разницу (только бонусные, защищённые не трогаются); увеличили → доначислить.
+    Внутри транзакции апдейта; без уведомлений (ручной режим молчит)."""
+    for claim in conn.execute(
+            "SELECT id, user_id, reward_lp FROM ladder_achievement_claims WHERE achievement_id = ? AND status = 'confirmed'",
+            (ach_id,)).fetchall():
+        target = svc.get_user(conn, claim["user_id"])
+        if target is None:
+            continue
+        granted = claim["reward_lp"]
+        diff = new_lp - granted
+        if diff > 0:
+            tx = lp._apply_op(conn, actor, target, "award", None, "Достижение", diff,
+                              f"Награда достижения «{title}» увеличена", None, f"{key}:reward:{claim['id']}")
+            conn.execute("UPDATE ladder_achievement_claims SET reward_lp = ?, reward_lp_tx_id = ? WHERE id = ?",
+                         (new_lp, tx["id"], claim["id"]))
+        elif diff < 0:
+            bonus = ladder.bonus_of(target)
+            if bonus > 0:
+                deduct = min(-diff, bonus)
+                lp._apply_op(conn, actor, target, "deduct", None, "Изменение награды", deduct,
+                             f"Награда достижения «{title}» уменьшена", None, f"{key}:reward:{claim['id']}")
+                conn.execute("UPDATE ladder_achievement_claims SET reward_lp = ? WHERE id = ?",
+                             (granted - deduct, claim["id"]))
 
 
 def delete_achievement(conn: sqlite3.Connection, actor: dict, ach_id: int, key: str) -> bool:
@@ -323,8 +357,8 @@ def decide_claim(conn: sqlite3.Connection, actor: dict, claim_id: int, approve: 
             if reward.get("lp"):
                 reward_tx = lp._apply_op(conn, actor, target, "award", None, "Достижение", int(reward["lp"]),
                                          ach["title"], None, f"{key}:reward")
-                conn.execute("UPDATE ladder_achievement_claims SET reward_lp_tx_id = ? WHERE id = ?",
-                             (reward_tx["id"], claim_id))
+                conn.execute("UPDATE ladder_achievement_claims SET reward_lp_tx_id = ?, reward_lp = ? WHERE id = ?",
+                             (reward_tx["id"], int(reward["lp"]), claim_id))
         else:
             conn.execute("UPDATE ladder_achievement_claims SET status = 'rejected', decided_by = ?, decided_at = ?, "
                          "decision_reason = ? WHERE id = ? AND status = 'pending'",
@@ -378,14 +412,14 @@ def revoke_claim(conn: sqlite3.Connection, actor: dict, claim_id: int, key: str)
             raise ServiceError("Недостаточно прав", 403, "forbidden")
         ach = _ach(conn, claim["achievement_id"])
         conn.execute("UPDATE ladder_achievement_claims SET status = 'revoked', decided_by = ?, decided_at = ?, "
-                     "decision_reason = ? WHERE id = ? AND status = 'confirmed'",
+                     "decision_reason = ?, reward_lp = 0 WHERE id = ? AND status = 'confirmed'",
                      (actor["telegram_id"], now_iso(), "Отозвано руководителем", claim_id))
-        reward = _obj(ach["reward"])
+        granted = claim["reward_lp"]
         deducted = 0
         bonus = ladder.bonus_of(target)
-        if reward.get("lp") and bonus > 0:
-            deducted = min(int(reward["lp"]), bonus)  # _apply_op списывает не больше бонусных
-            lp._apply_op(conn, actor, target, "deduct", None, "Отзыв достижения", int(reward["lp"]),
+        if granted > 0 and bonus > 0:
+            deducted = min(granted, bonus)  # _apply_op списывает не больше бонусных
+            lp._apply_op(conn, actor, target, "deduct", None, "Отзыв достижения", granted,
                          f"Отзыв достижения «{ach['title']}»", None, f"{key}:revoke")
         log_event(conn, user_id=target["id"], actor_id=actor["telegram_id"], event_type="ACHIEVEMENT_REVOKED", key=key,
                   new={"claim": claim_id, "achievement": ach["id"]})
@@ -401,15 +435,21 @@ def my_achievements(conn: sqlite3.Connection, user: dict) -> dict:
         if not ach["enabled"]:
             continue
         got = ach["id"] in confirmed
+        if ach["unique"] and not got:
+            continue  # 11.12: уникальное не показывается вовсе до получения (даже заглушки нет)
         if ach["secret"] and not got:
-            catalog.append({"id": ach["id"], "secret": True, "rarity": ach["rarity"], "confirmed": False})
+            catalog.append({"id": ach["id"], "secret": True, "unique": bool(ach["unique"]),
+                            "rarity": ach["rarity"], "confirmed": False})
             continue
         catalog.append({"id": ach["id"], "title": ach["title"], "description": ach["description"],
                         "rarity": ach["rarity"], "icon": ach["icon"], "icon_image": ach["icon_image"],
-                        "icon_url": ach["icon_url"], "secret": bool(ach["secret"]),
+                        "icon_url": ach["icon_url"], "secret": bool(ach["secret"]), "unique": bool(ach["unique"]),
                         "condition_type": ach["condition_type"], "condition_label": CONDITIONS[ach["condition_type"]],
                         "reward": _obj(ach["reward"]), "progress": progress(conn, user, ach), "confirmed": got,
                         "confirmed_at": confirmed[ach["id"]]["decided_at"] if got else None})
+    # 11.12: видимые сначала (по возрастанию редкости), секретные-заглушки — в самом низу
+    catalog.sort(key=lambda a: (1 if (a.get("secret") and not a["confirmed"]) else 0,
+                                RARITY_RANK[a["rarity"]], a["id"]))
     ever = [ladder.rank(user["ladder_status"])] + [ladder.rank(r["new_status"]) for r in conn.execute(
         "SELECT new_status FROM ladder_status_history WHERE user_id = ?", (user["id"],))]
     record = conn.execute("SELECT COALESCE(MAX(COALESCE(src_published, done)), 0) FROM ladder_weeks WHERE user_id = ?", (user["id"],)).fetchone()[0]

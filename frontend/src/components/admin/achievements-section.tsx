@@ -190,7 +190,7 @@ function Catalog() {
             <div className="flex items-center gap-2">
               <AchievementArt icon={a.icon} url={a.icon_url} className="size-8 shrink-0" />
               <span className="min-w-0 flex-1">
-                <span className="block font-medium">{a.title}{a.secret ? " · секретное" : ""}</span>
+                <span className="block font-medium">{a.title}{a.secret ? " · секретное" : ""}{a.unique ? " · уникальное" : ""}</span>
                 <span className="block text-xs text-muted-foreground">{conditions[a.condition_type ?? ""] ?? a.condition_type} · {RARITY_META[a.rarity].label}</span>
               </span>
             </div>
@@ -227,6 +227,7 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
   const [iconUrl, setIconUrl] = useState<string | null>(ach?.icon_url ?? null);
   const [uploading, setUploading] = useState(false);
   const [secret, setSecret] = useState(!!ach?.secret);
+  const [unique, setUnique] = useState(!!ach?.unique);
   const [ctype, setCtype] = useState(ach?.condition_type ?? "lp_earned");
   const [params, setParams] = useState<Record<string, string>>(() => {
     const p = (ach?.condition_params ?? {}) as Record<string, unknown>;
@@ -237,7 +238,7 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
   const save = async () => {
     const cp: Record<string, unknown> = {};
     for (const f of fields) cp[f.key] = f.kind === "status" ? (params[f.key] || "BROKE") : Number(params[f.key] || 0);
-    const body = { title: title.trim(), description: description.trim(), rarity, icon, secret, condition_type: ctype,
+    const body = { title: title.trim(), description: description.trim(), rarity, icon, secret, unique, condition_type: ctype,
       condition_params: cp, reward: rewardLp ? { lp: Number(rewardLp) } : {}, icon_image: iconImage ?? "" };
     try {
       if (ach) await run("edit", (k) => api.admin.achievementUpdate(ach.id, body, k), "Сохранено");
@@ -299,6 +300,14 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
             ))}
           </div>
           <label className="flex items-center gap-2 text-sm"><Switch checked={secret} onCheckedChange={setSecret} /> Секретное (скрыто до получения)</label>
+          <label className="flex items-center gap-2 text-sm"><Switch checked={unique} onCheckedChange={setUnique} /> Уникальное (не показывать до получения)</label>
+          {(secret || unique) && (
+            <p className="text-xs text-muted-foreground">
+              {unique ? "Уникальное не показывается во вкладке «Достижения» вовсе, пока не получено — даже заглушки нет. "
+                      : "Секретное показывается заглушкой «Секретное достижение», пока не получено. "}
+              После получения открывается как обычное.
+            </p>
+          )}
           <select value={ctype} onChange={(e) => setCtype(e.target.value)} className="h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none">
             {Object.entries(conditions).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from app import achievements, app_settings, ladder
+from app import achievements, app_settings, ladder, lp
 from app import services as svc
 
 from .test_api import key
@@ -274,6 +274,90 @@ def test_user_achievements_sorted_by_rarity(conn, make_user):
     conn.execute("UPDATE ladder_achievement_claims SET decided_at = '2026-12-03T10:00:00' WHERE id = ?", (base_rare,))
     rares = [a["title"] for a in achievements.user_achievements(conn, u["id"]) if a["rarity"] == "rare"]
     assert rares == ["Редкое новое", "Д rare", "Редкое старое"]
+
+
+def test_reward_reconcile_both_directions(conn, make_user):
+    """11.12 (просьба заказчика): награда у уже выданных сверяется с каталогом в обе стороны."""
+    owner = setup(conn)
+    u = make_user()
+    trainer = trainer_of(conn, make_user, u)
+    ach = mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, reward={"lp": 50})
+    created = [c for c in achievements.detect(conn) if c["user"]["id"] == u["id"]]
+    cid = created[0]["claim"]
+    achievements.decide_claim(conn, owner, cid, True, None, key())
+    assert svc.get_user(conn, u["id"])["lp_total"] == 50
+    assert conn.execute("SELECT reward_lp FROM ladder_achievement_claims WHERE id = ?", (cid,)).fetchone()["reward_lp"] == 50
+    achievements.update_achievement(conn, owner, ach["id"], {"reward": {}}, key())          # убрали → −50
+    assert svc.get_user(conn, u["id"])["lp_total"] == 0
+    assert conn.execute("SELECT reward_lp FROM ladder_achievement_claims WHERE id = ?", (cid,)).fetchone()["reward_lp"] == 0
+    achievements.update_achievement(conn, owner, ach["id"], {"reward": {"lp": 100}}, key())  # увеличили → +100
+    assert svc.get_user(conn, u["id"])["lp_total"] == 100
+    achievements.update_achievement(conn, owner, ach["id"], {"reward": {"lp": 30}}, key())   # уменьшили → −70
+    assert svc.get_user(conn, u["id"])["lp_total"] == 30
+    assert conn.execute("SELECT reward_lp FROM ladder_achievement_claims WHERE id = ?", (cid,)).fetchone()["reward_lp"] == 30
+    k = key()                                                                                # идемпотентность
+    achievements.update_achievement(conn, owner, ach["id"], {"reward": {}}, k)
+    assert svc.get_user(conn, u["id"])["lp_total"] == 0
+    achievements.update_achievement(conn, owner, ach["id"], {"reward": {}}, k)
+    assert svc.get_user(conn, u["id"])["lp_total"] == 0
+    with pytest.raises(svc.ServiceError) as e:                                               # каталог — только владелец
+        achievements.update_achievement(conn, trainer, ach["id"], {"reward": {"lp": 999}}, key())
+    assert e.value.code == "owner_only"
+
+
+def test_reward_reconcile_protected_floor(conn, make_user):
+    """Вычет режет только бонусные LP; защищённые не трогаются, остаток остаётся в reward_lp."""
+    owner = setup(conn)
+    u = make_user()
+    conn.execute("UPDATE users SET ladder_status = 'GRINDER', lp_total = 200 WHERE id = ?", (u["id"],))
+    u = svc.get_user(conn, u["id"])
+    ach = mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, reward={"lp": 50})
+    created = [c for c in achievements.detect(conn) if c["user"]["id"] == u["id"]]
+    cid = created[0]["claim"]
+    achievements.decide_claim(conn, owner, cid, True, None, key())
+    assert svc.get_user(conn, u["id"])["lp_total"] == 250                       # 200 защищённых + 50 бонусных
+    lp._apply_op(conn, owner, svc.get_user(conn, u["id"]), "deduct", None, "Прочее", 40, "трата", None, key())
+    assert svc.get_user(conn, u["id"])["lp_total"] == 210                       # бонусных осталось 10
+    achievements.update_achievement(conn, owner, ach["id"], {"reward": {}}, key())
+    assert svc.get_user(conn, u["id"])["lp_total"] == 200                       # списан только бонус 10
+    assert conn.execute("SELECT reward_lp FROM ladder_achievement_claims WHERE id = ?", (cid,)).fetchone()["reward_lp"] == 40
+
+
+def test_unique_hidden_and_catalog_order(conn, make_user):
+    """Уникальное не показывается до получения; каталог — видимые по возрастанию редкости, секретные внизу."""
+    owner = setup(conn)
+    u = make_user()
+    mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity="legendary", title="Вид легендарное")
+    mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity="common", title="Вид обычное")
+    mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity="rare", title="Вид редкое")
+    mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity="epic", secret=True, title="Секретное")
+    uni = mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, rarity="legendary", title="Уникальное")
+    achievements.update_achievement(conn, owner, uni["id"], {"unique": True}, key())
+    cat = achievements.my_achievements(conn, u)["catalog"]
+    assert "Уникальное" not in [a.get("title") for a in cat]                    # скрыто полностью до получения
+    vis = [a for a in cat if not (a.get("secret") and not a["confirmed"])]
+    assert [a["rarity"] for a in vis] == ["common", "rare", "legendary"]         # по возрастанию редкости
+    assert cat[-1]["secret"] and not cat[-1]["confirmed"]                       # секретная заглушка внизу
+    created = [c for c in achievements.detect(conn) if c["user"]["id"] == u["id"]]
+    uc = next(c for c in created if c["achievement"]["id"] == uni["id"])
+    achievements.decide_claim(conn, owner, uc["claim"], True, None, key())
+    cat2 = achievements.my_achievements(conn, u)["catalog"]
+    assert any(a.get("title") == "Уникальное" and a["confirmed"] for a in cat2)  # получено → появилось
+
+
+def test_revoke_after_reconcile_uses_granted(conn, make_user):
+    """Отзыв списывает начисленный net reward_lp, а не награду каталога."""
+    owner = setup(conn)
+    u = make_user()
+    ach = mkach(conn, owner, ctype="lp_balance", params={"amount": 0}, reward={"lp": 50})
+    created = [c for c in achievements.detect(conn) if c["user"]["id"] == u["id"]]
+    cid = created[0]["claim"]
+    achievements.decide_claim(conn, owner, cid, True, None, key())
+    achievements.update_achievement(conn, owner, ach["id"], {"reward": {"lp": 30}}, key())
+    assert svc.get_user(conn, u["id"])["lp_total"] == 30
+    _, changed, info = achievements.revoke_claim(conn, owner, cid, key())
+    assert changed and info["deducted_lp"] == 30
+    assert svc.get_user(conn, u["id"])["lp_total"] == 0
 
 
 def test_notifications_russian_rarity_and_revoke(conn, make_user):

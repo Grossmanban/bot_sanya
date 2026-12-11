@@ -27,6 +27,7 @@ export function AchievementArt({ icon, url, className }: { icon?: string; url?: 
 
 function Card({ a }: { a: Achievement }) {
   const m = RARITY_META[a.rarity];
+  if (a.unique && !a.confirmed) return null;  // 11.12: уникальное скрыто до получения (сервер уже не шлёт)
   if (a.secret && !a.confirmed) {
     return (
       <div className="flex flex-col items-center gap-2 rounded-2xl bg-card p-4 text-center shadow-lift opacity-80">

@@ -2559,3 +2559,18 @@ def _polls(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_polls)
+
+
+def _ach_unique_reward(conn):
+    """80 (11.12, просьба заказчика): флаг «уникальное» у достижения (скрыто полностью до получения, без заглушки)
+    и учёт начисленной награды LP в заявке (reward_lp) для сверки при правке награды в обе стороны.
+    unique — ключевое слово SQL, имя столбца в кавычках. Бэкфилл reward_lp из активной награды выданных заявок."""
+    conn.execute('ALTER TABLE ladder_achievements ADD COLUMN "unique" INTEGER NOT NULL DEFAULT 0')
+    conn.execute("ALTER TABLE ladder_achievement_claims ADD COLUMN reward_lp INTEGER NOT NULL DEFAULT 0")
+    conn.execute("""UPDATE ladder_achievement_claims SET reward_lp = COALESCE(
+        (SELECT t.delta FROM lp_transactions t
+         WHERE t.id = ladder_achievement_claims.reward_lp_tx_id AND t.status = 'active' AND t.delta > 0), 0)
+        WHERE status = 'confirmed'""")
+
+
+MIGRATIONS.append(_ach_unique_reward)

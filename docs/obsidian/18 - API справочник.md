@@ -402,8 +402,11 @@ kind запроса `internship` остался для уже висящих з�
 (**owner**) · `GET /api/admin/ladder/{uid}/status-history` · `POST /api/admin/ladder/{uid}/hide-history/{hid}` `{on, key}` ·
 `POST /api/admin/ladder/{uid}/delete-history/{hid}` `{key}` (**owner**, 11.12: удаление записи истории статусов —
 чистка тестовых присвоений; текущий статус человека не меняется, событие `LADDER_HISTORY_DELETED`).
-Достижения (этап 4): `GET /api/ladder/me/achievements` (каталог с прогрессом, секретные скрыты, рекорды) ·
-`GET/POST/PATCH/DELETE /api/admin/achievements(/{id})` (**owner**, каталог; смена условия → версия) ·
+Достижения (этап 4): `GET /api/ladder/me/achievements` (каталог с прогрессом, секретные — заглушка, **уникальные
+неполученные скрыты вовсе**; порядок: видимые по возрастанию редкости, секретные-заглушки внизу — 11.12; рекорды) ·
+`GET/POST/PATCH/DELETE /api/admin/achievements(/{id})` (**owner**, каталог; тело `AchievementBody` в т.ч. `secret`,
+`unique` (11.12), `reward`; смена условия → версия; **смена `reward.lp` сверяет награду у уже выданных в обе стороны** —
+доначисление/вычет разницы, вычет только бонусных — 11.12) ·
 `GET /api/admin/achievement-claims?status=` · `POST /api/admin/achievement-claims` `{achievement_id, user_id, reason, key}`
 (ручная заявка, только manual-достижения) · `POST /api/admin/achievement-claims/{id}/decide` `{approve, reason?, key}`
 (409 `condition_not_met`; награда LP — ручная операция) · `POST /api/admin/achievement-claims/{id}/revoke` `{key}`
@@ -416,6 +419,8 @@ kind запроса `internship` остался для уже висящих з�
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.
 
 ## История изменений
+
+- 2026-12-11 (миграция 80) — достижения: `AchievementBody.unique` (уникальное скрыто полностью до получения); смена `reward.lp` в `PATCH /admin/achievements/{id}` сверяет награду у уже выданных в обе стороны (доначисление/вычет разницы, вычет только бонусных); `GET /ladder/me/achievements` — уникальные неполученные скрыты, каталог по возрастанию редкости (секретные-заглушки внизу) — [[24 - LADDER (статусы, LP, достижения)]].
 
 - 2026-12-11 (хотфикс) — `POST /api/admin/ladder/{uid}/delete-history/{hid}` `{key}` (только владелец): удаление записи истории статусов (чистка тестовых присвоений, чтобы условие «достигнут статус» перестало выполняться); текущий статус человека не меняется — [[24 - LADDER (статусы, LP, достижения)]].
 
