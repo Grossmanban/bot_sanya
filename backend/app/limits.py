@@ -16,6 +16,10 @@ Statuses: pending / approved / rejected / cancelled (by the employee) / expired.
 Week metrics stay separate: «Сделано» = the week's accepted fact (approved reports, non-training),
 «Запросили» = the week's reserved volume (live bookings + pending requests). The visibility toggle
 (team_limits_show_remaining) hides the numbers from plain employees only — the limits still apply.
+
+11.12: a personal per-employee toggle (users.limits_history, «Команда», right work_status, self allowed)
+shows THIS person the accepted fact against the day limit on past days («Сделано 430 из 400») and adds the
+figures to a «выполнено/заполнено» day. Display only — reserve, blocking and exceptions are unchanged.
 """
 
 from datetime import date, datetime, time
@@ -127,12 +131,18 @@ def _state(limit: int, reserved: int, fact: int, req: dict | None) -> str:
 
 def week_limits(conn, user: dict, days: list[date]) -> dict:
     """The limits block of the week view. Numbers are hidden from plain employees when the visibility
-    toggle is off (states stay); staff always see everything. «Сделано» and «Запросили» are separate."""
+    toggle is off (states stay); staff always see everything. «Сделано» and «Запросили» are separate.
+
+    11.12: the personal «Показывать объём прошлых дней» toggle (users.limits_history) lets THIS person see the
+    day's limit and accepted fact even when the global visibility is off — the schedule draws past days as
+    «Сделано X из Y». The reserve/available numbers stay governed by the global toggle; booking is untouched."""
     s = app_settings.get_all(conn)
     if not s["team_limits_enabled"]:
         return {"enabled": False}
     staff = perms.is_staff(user)
     show = bool(s["team_limits_show_remaining"]) or staff
+    history = bool(user.get("limits_history"))
+    figures = show or history  # limit + done are visible to a history person regardless of the global toggle
     first, last = days[0].isoformat(), days[-1].isoformat()
     done = conn.execute(
         f"SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE shift_date BETWEEN ? AND ? AND training = 0 "
@@ -161,15 +171,15 @@ def week_limits(conn, user: dict, days: list[date]) -> dict:
         req = mine.get(iso)
         out.append({
             "date": iso, "weekday": d.weekday(),
-            "limit": limit if show else None,
+            "limit": limit if figures else None,
             "reserved": reserved if show else None,
             "available": max(0, limit - reserved) if show else None,
-            "done": fact if show else None,
+            "done": fact if figures else None,
             "over": max(0, reserved - limit) if staff else None,
             "state": _state(limit, reserved, fact, req),
             "my_request": public_request(req),
         })
-    return {"enabled": True, "show_numbers": show, "is_staff": staff,
+    return {"enabled": True, "show_numbers": show, "is_staff": staff, "show_history": history,
             "week": {"done": done if show else None, "requested": requested if show else None,
                      "limit": week_limit if show else None},
             "days": out}

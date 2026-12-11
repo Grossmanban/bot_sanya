@@ -58,6 +58,8 @@ export interface User {
   rating_exempt?: boolean;
   /** 10.12: «не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики */
   analytics_exempt?: boolean;
+  /** 11.12: «показывать объём прошлых дней» — в «Графике» виден факт прошлых дней против лимита («430 из 400») */
+  limits_history?: boolean;
   /** owners only («Команда», 18.11): the accumulated «налог на лень» pool, pieces */
   lazy_pool?: number;
   /** owners only: a trainer's or an instructor's own rate per piece of their people (null — the ladder / common) */
@@ -1380,6 +1382,8 @@ export interface LimitsInfo {
   enabled: boolean;
   show_numbers?: boolean;
   is_staff?: boolean;
+  /** 11.12: the personal «показывать объём прошлых дней» toggle of the viewing user */
+  show_history?: boolean;
   week?: { done: number | null; requested: number | null; limit: number | null };
   days?: LimitDay[];
 }
@@ -2438,6 +2442,8 @@ export const api = {
       post<{ user: User }>(`/api/admin/team/${userId}/rating-exempt`, { on, idempotency_key: key }),
     setAnalyticsExempt: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/analytics-exempt`, { on, idempotency_key: key }),
+    setLimitsHistory: (userId: number, on: boolean, key: string) =>
+      post<{ user: User }>(`/api/admin/team/${userId}/limits-history`, { on, idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
       post<GroupsBoard>("/api/admin/groups/mode", { user_id, mode, idempotency_key: key }),
     notNewbie: (user_id: number, value: boolean, key: string) =>

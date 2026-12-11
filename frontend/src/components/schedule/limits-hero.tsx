@@ -95,19 +95,41 @@ export function LimitChip({ state }: { state: LimitDay["state"] }) {
 
 /** 09.12: the thin remainder bar of the week list — the reserved volume against the day limit, right under the
  * day line. Numbers appear only when they matter: «Осталось …» when the day is nearly full, a lock with the
- * request's state when it is full. Past days carry no limit block at all. */
-export function LimitBar({ limit, past }: { limit: LimitDay; past: boolean }) {
+ * request's state when it is full. Past days carry no limit block unless the personal «объём прошлых дней»
+ * toggle (11.12) is on for the viewer — then they show the accepted fact against the ceiling («Сделано 430 из 400»). */
+export function LimitBar({ limit, past, history }: { limit: LimitDay; past: boolean; history?: boolean }) {
   const available = useCountUp(limit.available);
-  if (past) return null;
+  const done = useCountUp(limit.done);
+  if (past && !history) return null;
+  const figures = limit.limit != null && limit.done != null;
+  if (past) {
+    if (!figures) return null;
+    const pct = Math.min(100, ((limit.done ?? 0) / Math.max(limit.limit ?? 1, 1)) * 100);
+    const reached = (limit.done ?? 0) >= (limit.limit ?? 0);
+    return (
+      <span className="mt-1.5 flex items-center gap-2">
+        <span className="h-[3px] flex-1 overflow-hidden rounded-full bg-foreground/[0.08]">
+          <span className="block h-full rounded-full transition-[width] duration-700 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)]"
+                style={{ width: `${Math.max(pct, 4)}%`, background: reached ? LIMITS.mint : LIMITS.accent }} />
+        </span>
+        <span className={cn("flex shrink-0 items-center gap-1 text-xs tabular", reached ? "font-semibold text-go" : "text-muted-foreground")}>
+          {reached && <Check className="size-3" strokeWidth={3} />}
+          Сделано {num(done ?? 0)} из {num(limit.limit!)}
+        </span>
+      </span>
+    );
+  }
   const numbers = limit.limit != null && limit.reserved != null;
   const pct = numbers ? Math.min(100, ((limit.reserved ?? 0) / Math.max(limit.limit ?? 1, 1)) * 100) : 0;
   const state = limit.state;
+  const doneNote = history && figures && (limit.done ?? 0) > 0 ? `${num(done ?? 0)} из ${num(limit.limit!)}` : null;
   const note = state === "full"
-    ? { text: limit.my_request ? "Запрос отправлен" : "Лимит заполнен", cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
+    ? { text: (limit.my_request ? "Запрос отправлен" : "Лимит заполнен") + (doneNote ? ` · ${doneNote}` : ""), cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
     : state === "low" && available != null
       ? { text: `Осталось ${num(available)}`, cls: "text-wait font-semibold", icon: null }
       : state === "allowed" ? { text: "Разрешено выйти", cls: "text-go", icon: null }
-      : state === "done" ? { text: "Выполнено", cls: "text-go", icon: null }
+      : state === "done"
+        ? { text: history && figures ? `Сделано ${num(done ?? 0)} из ${num(limit.limit!)}` : "Выполнено", cls: "text-go", icon: history && figures ? <Check className="size-3" strokeWidth={3} /> : null }
       : state === "rejected" ? { text: "Запрос отклонён", cls: "text-cancel", icon: null }
       : state === "requested" ? { text: "Запрос отправлен", cls: "text-foreground", icon: null }
       : null;

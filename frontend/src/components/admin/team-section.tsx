@@ -364,6 +364,18 @@ export function MemberSheet({
     }
   }
 
+  /** 11.12: «Показывать объём прошлых дней» — в «Графике» виден факт прошлых дней против лимита; запись не меняется. */
+  async function setLimitsHistory(on: boolean) {
+    if (!user) return;
+    try {
+      const res = await run("limits-history", (k) => api.admin.setLimitsHistory(user.id, on, k),
+        on ? "Объём прошлых дней виден" : "Объём прошлых дней скрыт");
+      if (res) onUpdated(res.user);
+    } catch {
+      /* toast shown */
+    }
+  }
+
   /** 18.11: the superiors switch «Работаю» here; the card stays open and updates the person's row. */
   async function setWork(working: boolean) {
     if (!user) return;
@@ -529,6 +541,20 @@ export function MemberSheet({
                   </span>
                   {busy === "analytics-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
                   <Switch checked={!!user.analytics_exempt} disabled={!!busy} onCheckedChange={(v) => setAnalyticsExempt(v)} />
+                </label>
+              )}
+
+              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
+                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold">Показывать объём прошлых дней</span>
+                    <span className="block text-xs text-muted-foreground">
+                      В «Графике» у человека видно, сколько сделано за каждый прошедший день («430 из 400»),
+                      а не только «лимит заполнен». Можно включить себе. Запись и лимиты не меняются.
+                    </span>
+                  </span>
+                  {busy === "limits-history" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                  <Switch checked={!!user.limits_history} disabled={!!busy} onCheckedChange={(v) => setLimitsHistory(v)} />
                 </label>
               )}
 

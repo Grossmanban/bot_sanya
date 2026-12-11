@@ -499,6 +499,31 @@ def set_analytics_exempt(conn, actor: dict, user_id: int, on: bool, key: str) ->
     return get_user(conn, user_id)
 
 
+def set_limits_history(conn, actor: dict, user_id: int, on: bool, key: str) -> dict:
+    """11.12: «Показывать объём прошлых дней» — в «Графике» у этого человека прошедшие дни показывают принятый
+    факт против лимита («Сделано 430 из 400»), а день «выполнено/заполнено» получает цифры. Только отображение:
+    резерв, блокировка записи и исключения не меняются. Переключает тот, кто стоит над сотрудником (право
+    work_status); себе — можно (владелец включает себе сам)."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        target = get_user(conn, user_id)
+        if target is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        if _seen(conn, key):
+            return target
+        if target["status"] != "approved":
+            raise ServiceError("Сначала примите заявку", 409, "not_approved")
+        scope = None if target["id"] == actor["id"] else target
+        if not perms.can(actor, "work_status", scope):
+            raise ServiceError("Включает только тот, кто стоит над сотрудником", 403, "forbidden")
+        if bool(target["limits_history"]) != on:
+            conn.execute("UPDATE users SET limits_history = ? WHERE id = ?", (int(on), user_id))
+            log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="LIMITS_HISTORY_SET",
+                      key=key, old={"limits_history": bool(target["limits_history"])}, new={"limits_history": on})
+    return get_user(conn, user_id)
+
+
 def status_days(user: dict, today: date | None = None) -> int | None:
     """How many days the person has had their current work status (since work_status_at)."""
     since = user.get("work_status_at") or user.get("decided_at") or user.get("created_at")

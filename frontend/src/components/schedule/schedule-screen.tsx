@@ -169,7 +169,8 @@ export function ScheduleScreen({
                 ))
               : week?.days.map((day, i) => (
                   <DayRow key={`${week.start}-${day.date}`} day={day} index={i} selected={wide && openDate === day.date}
-                          limit={limitByDate.get(day.date) ?? null} onOpen={() => open(day)} />
+                          limit={limitByDate.get(day.date) ?? null} history={!!week?.limits?.show_history}
+                          onOpen={() => open(day)} />
                 ))}
           </div>
         </section>
@@ -263,8 +264,8 @@ const FLAG_TONE = {
   cancel: { text: "text-cancel", dot: "bg-cancel" },
 };
 
-function DayRow({ day, index, selected, limit, onOpen }: {
-  day: Day; index: number; selected: boolean; limit?: LimitDay | null; onOpen: () => void;
+function DayRow({ day, index, selected, limit, history, onOpen }: {
+  day: Day; index: number; selected: boolean; limit?: LimitDay | null; history?: boolean; onOpen: () => void;
 }) {
   const state = dayState(day.my_shift);
   const meta = STATUS_META[state];
@@ -289,7 +290,7 @@ function DayRow({ day, index, selected, limit, onOpen }: {
         "row-in grid w-full grid-cols-[3rem_1fr] gap-4 px-4 py-3.5 text-left transition-colors md:px-5",
         (!day.is_past || mine) && "hover:bg-muted/60 active:bg-muted",
         selected && "bg-muted",
-        day.is_past && !needsReport && !short && !flag && "opacity-45",
+        day.is_past && !needsReport && !short && !flag && !(history && limit) && "opacity-45",
       )}
     >
       <span className="flex flex-col items-center gap-0.5 pt-0.5">
@@ -324,7 +325,7 @@ function DayRow({ day, index, selected, limit, onOpen }: {
           others={day.colleagues}
           index={index}
         />
-        {limit && <LimitBar limit={limit} past={day.is_past} />}
+        {limit && <LimitBar limit={limit} past={day.is_past} history={history} />}
         <span className="mt-2 flex justify-between gap-3 text-xs text-muted-foreground">
           <span className="truncate">
             {needsReport ? (

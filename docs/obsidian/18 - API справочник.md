@@ -37,7 +37,8 @@
 (`serialize_shift`) точки с надбавкой несут блок `location_bonus {point, tiers, days, weekday_ok, paid_now, next, reached}`.
 01.12: при включённых командных лимитах `create`/`edit` (смена объёма)/`restore` могут вернуть 409 `limit_full`
 (день заполнен, нет одобренного исключения); `GET /api/schedule/week` несёт блок `limits`
-(`enabled, show_numbers, is_staff, week{done, requested, limit}, days[{date, limit, reserved, available, done, over, state, my_request}]`).
+(`enabled, show_numbers, is_staff, show_history, week{done, requested, limit}, days[{date, limit, reserved, available, done, over, state, my_request}]`;
+`show_history` — личный тумблер «объём прошлых дней» смотрящего (11.12): открывает ему `limit`/`done` прошедших дней даже при `show_numbers=false`, `reserved`/`available` остаются скрыты).
 Запросы исключения: `POST /api/limit-requests` `{date, volume, comment?, idempotency_key}` (409 `already_pending`,
 409 `limits_off`), `POST /api/limit-requests/{id}/cancel` (своя, только pending), `GET /api/limit-requests/mine`.
 10.12: `GET /api/schedule/week` несёт `last_shift` — последняя смена человека с временем и объёмом (`{date, start_time,
@@ -134,6 +135,7 @@ personal}` — норма недели, сколько выходов запис
 `POST /api/admin/team/{uid}/schedule-exempt` `{on, idempotency_key}` (01.12, право `work_status`, сфера `manages`): «Не требовать график» — `users.schedule_exempt` (миграция 55), событие `SCHEDULE_EXEMPT_SET`; не себе (409 `self`), цель approved (409 `not_approved`); при включении прощаются висящие нарушения `unmarked`; ответ `{user, cleared}`; человек исчезает из «Дня»/счётчиков/напоминаний, автопроверки и ручной штраф за день его не касаются (409 `exempt`) ·
 `POST /api/admin/team/{uid}/assign-exempt` `{on, idempotency_key}` (09.12, право `work_status`, сфера `manages`, себе — можно): «Не показывать в распределении» — `users.assign_exempt` (миграция 63), событие `ASSIGN_EXEMPT_SET`; цель approved (409 `not_approved`); ответ `{user}`; человек исчезает из «Смены → Распределение» у всех, включая себя (`assign.may_assign` — false, назначение 403 `forbidden`); смены и «День» не затрагиваются ·
 `POST /api/admin/team/{uid}/rating-exempt` `{on, idempotency_key}` (09.12, право `work_status`, сфера `manages`, себе — можно): «Не учитывать в рейтинге» — `users.rating_exempt` (миграция 64), событие `RATING_EXEMPT_SET`; цель approved (409 `not_approved`); ответ `{user}`; человек вне рейтинга LADDER (`ladder._ranked`) и снапшотов мест, статус и LP целы; скрытые из команды исключены из рейтинга и `ladder.overview` автоматически ·
+`POST /api/admin/team/{uid}/limits-history` `{on, idempotency_key}` (11.12, право `work_status`, сфера `manages`, себе — можно): «Показывать объём прошлых дней» — `users.limits_history` (миграция 78), событие `LIMITS_HISTORY_SET`; цель approved (409 `not_approved`); ответ `{user}`; в «Графике» у человека прошедшие дни показывают факт против лимита («Сделано 430 из 400»), `week_limits.show_history` открывает ему `limit`/`done` даже при выключенной общей видимости; только отображение — резерв, блокировка записи и исключения не меняются ·
 `POST /api/admin/team/{uid}/delete` `{idempotency_key}` (01.12, право `delete_accounts` — owner, выдаваемое, опасное): полное удаление аккаунта со всеми данными (смены, отчёты, деньги, анкеты, ссылки, гранты, журнал человека), чужие ссылки на него обнуляются; нельзя владельца (409 `owner`) и себя (409 `self`); перед удалением — исключение из групп Telegram; в журнале `ACCOUNT_DELETED` под актором; ответ `{deleted, changed}`; после удаления живая ссылка регистрирует человека с нуля ·
 `POST /api/admin/team/{uid}/grants` — личные разрешения (30.11): тело `{grants: {capability: bool}, idempotency_key}` —
 частичная карта, выдаётся любая capability кроме `roles`/`grants` (422 `bad_capability`), цель — approved, не владелец
@@ -388,6 +390,7 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-11 — `POST /api/admin/team/{uid}/limits-history` — тумблер «Показывать объём прошлых дней» (`users.limits_history`, миграция 78, право `work_status`, себе — можно); `public_user.limits_history`; `GET /api/schedule/week` → `limits.show_history` и `limit`/`done` прошедших дней при включённом тумбле (даже при `show_numbers=false`).
 - 2026-12-11 (вторая нейронка, «Финансы владельца») — новый раздел `/api/admin/finance/*` (право `finance` только
   владельца) и `/api/media/fund-expense/{id}/{index}`: сводка, настройки, источники, распределение, начисления,
   задачи пополнения, журнал, корректировки, расходы с возвратами и фото чеков, подкатегории, сверки, аудит,
@@ -407,7 +410,6 @@ kind запроса `internship` остался для уже висящих з�
   в теле события; `POST /api/admin/events/{id}/raffle/invite|spin|bonus`; блок `raffle` и новые поля `leaderboard`/`my`
   (`elapsed_min`, `pace`, `participants`, `summary`, `server_now`, `audience`); пока колесо крутится, победитель не выдаётся
   ([[14 - Цели и события]]).
-
 - 2026-12-10 (вторая машина, норма выходов) — `GET /api/schedule/week`: поле `norm` — индикатор «Норма выходов»
   (`required, done, left, days_left, state, personal` или `null`), считается по правилу понедельничной проверки.
 - 2026-12-10 (вторая машина, упрощения) — `GET /api/schedule/week`: поле `last_shift` (шаблон новой записи «как в прошлый

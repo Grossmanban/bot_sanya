@@ -1162,6 +1162,7 @@ def public_user(user: dict) -> dict:
         "assign_exempt": bool(user.get("assign_exempt")),
         "rating_exempt": bool(user.get("rating_exempt")),
         "analytics_exempt": bool(user.get("analytics_exempt")),
+        "limits_history": bool(user.get("limits_history")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
         "is_owner": svc.is_owner(user),
@@ -2342,6 +2343,13 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_set_analytics_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
         """10.12: «Не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики."""
         user = svc.set_analytics_exempt(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user)}
+
+    @api.post("/admin/team/{user_id}/limits-history")
+    async def admin_set_limits_history(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
+        """11.12: «Показывать объём прошлых дней» — the schedule shows this person the accepted fact against the
+        day limit on past days («Сделано 430 из 400»). Display only; booking rules are untouched."""
+        user = svc.set_limits_history(conn, admin, user_id, body.on, body.idempotency_key)
         return {"user": public_user(user)}
 
     @api.post("/admin/team/{user_id}/hide")
