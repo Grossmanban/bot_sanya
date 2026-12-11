@@ -2597,3 +2597,15 @@ def _polls_lifecycle(conn):
 
 
 MIGRATIONS.append(_polls_lifecycle)
+
+
+def _fund_auto_sources(conn: sqlite3.Connection) -> None:
+    """82 (12.12): автоматические источники фонда. financial_transactions.customer_amount —
+    «из них штраф заказчика» (рубли, только у штрафов, заполняет владелец при создании; существующие штрафы — NULL).
+    fund_accruals.excess — внесено больше, чем теперь ожидается после изменения выплаты (задача «требует проверки»)."""
+    conn.execute("ALTER TABLE financial_transactions ADD COLUMN customer_amount INTEGER "
+                 "CHECK (customer_amount IS NULL OR customer_amount >= 0)")
+    conn.execute("ALTER TABLE fund_accruals ADD COLUMN excess INTEGER NOT NULL DEFAULT 0 CHECK (excess >= 0)")
+
+
+MIGRATIONS.append(_fund_auto_sources)

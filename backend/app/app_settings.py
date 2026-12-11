@@ -130,6 +130,9 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "finance_mod_analytics": ("0", "bool"),
     "finance_reserve_target": ("0", "fund_rub"),
     "finance_big_expense": ("0", "fund_rub"),
+    # 11.12 (этап 2): режимы автоматических начислений фонда — база налога на лень и момент реферального начисления
+    "finance_lazy_mode": ("withheld", "choice:withheld|full"),
+    "finance_referral_mode": ("each", "choice:each|after_both"),
 }
 
 

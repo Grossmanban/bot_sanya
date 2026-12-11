@@ -4,22 +4,29 @@
 распределение, взносы/округление/повторы, аннулирование/объединение/изменение начислений, расходы всех
 статусов, сверка, корректировки, аудит, экспорт (настоящий Excel), целые деньги, подкатегории."""
 
+import asyncio
 import io
 import json
 import re
+import sqlite3
 import time
 import uuid
+from datetime import timedelta
 
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
-from app import media, permissions as perms, services as svc
+from app import fund, invites, media, permissions as perms, payouts, recruiting, services as svc
 from app.api import create_app
 from app.auth import sign_init_data
 from app.config import settings
 from app.notify import Notifier
+
+from .conftest import requisites
+from .test_payouts_manual import world
+from .test_rates import WEEK, did_issued
 
 TOKEN = settings.bot_token
 OWNER = {"X-Telegram-Init-Data": sign_init_data({"id": 999, "first_name": "Саня", "last_name": "Владелец",
@@ -36,14 +43,19 @@ def key():
 
 
 class CapturingNotifier(Notifier):
-    """Отправка файлов заглушена: байты сохраняются для проверки настоящего Excel."""
+    """Отправка файлов и сообщений заглушена: байты и тексты сохраняются для проверок."""
 
     def __init__(self, conn):
         super().__init__(None, conn)
         self.docs = []
+        self.sent = []
 
     async def send_document(self, chat_id, data, filename, caption=None):
         self.docs.append((chat_id, filename, data))
+        return True
+
+    async def send(self, chat_id, text, markup=None, force=False, silent=False):
+        self.sent.append((chat_id, text, markup))
         return True
 
 
@@ -165,13 +177,15 @@ def test_settings_visibility_and_guards(client, conn):
     assert not any(k.startswith("finance_") for k in s)
     s = client.get("/api/admin/settings", headers=OWNER).json()["settings"]
     finance_keys = {k: v for k, v in s.items() if k.startswith("finance_")}
-    assert len(finance_keys) == 11
+    assert len(finance_keys) == 13
     assert finance_keys["finance_enabled"] is False
     assert all(v is False for k, v in finance_keys.items() if k.startswith("finance_mod_"))
     assert finance_keys["finance_reserve_target"] == 0 and finance_keys["finance_big_expense"] == 0
+    assert finance_keys["finance_lazy_mode"] == "withheld" and finance_keys["finance_referral_mode"] == "each"
     for h in (OWNER, admin):
-        r = client.patch("/api/admin/settings", json={"finance_enabled": True}, headers=h)
-        assert r.status_code == 422 and r.json()["code"] == "finance_settings_elsewhere"
+        for k in ("finance_enabled", "finance_lazy_mode", "finance_referral_mode"):
+            r = client.patch("/api/admin/settings", json={k: True}, headers=h)
+            assert r.status_code == 422 and r.json()["code"] == "finance_settings_elsewhere"
     assert client.get("/api/admin/finance/settings", headers=admin).status_code == 403
 
 
@@ -1205,3 +1219,488 @@ def test_missing_comment_and_reason_have_codes(client, conn):
         assert r.status_code == 422 and r.json()["code"] == "reason_required", f"{path}: {r.text[:100]}"
         r = client.post(path, json={**body, "reason": "", "idempotency_key": key()}, headers=OWNER)
         assert r.status_code == 422 and r.json()["code"] == "reason_required"
+
+
+# ---------------------------------------------------------------- автоматические источники (этап 2, промпт №2)
+
+FUTURE = WEEK[-1] + timedelta(days=30)
+
+
+def enable_auto(client, notify=True):
+    enable(client)
+    r = client.patch("/api/admin/finance/settings",
+                     json={"finance_mod_calc": True, "finance_mod_payouts": True, "finance_mod_fines": True,
+                           "finance_mod_referrals": True, "finance_mod_notify": notify, "idempotency_key": key()},
+                     headers=OWNER)
+    assert r.status_code == 200, r.text
+
+
+def commit_payout(client, user, amount=1200, day_from=WEEK[0], day_to=WEEK[-1], k=None):
+    """Настоящая выплата через API: суммы вводит владелец, мастер считает и гасит долги сам."""
+    body = {"title": "Зарплата", "date_from": day_from.isoformat(), "date_to": day_to.isoformat(),
+            "choices": [{"user_id": user["id"], "include": True, "amount": amount}],
+            "proof": [], "deduction_proof": [], "idempotency_key": k or key(), "notify": False}
+    r = client.post("/api/admin/payouts", json=body, headers=OWNER)
+    assert r.status_code == 200, r.text
+    return r.json()["batch"]
+
+
+def edit_payout(client, batch_id, choices, k=None):
+    r = client.post(f"/api/admin/payouts/{batch_id}/edit",
+                    json={"choices": choices, "idempotency_key": k or key()}, headers=OWNER)
+    assert r.status_code == 200, r.text
+    return r.json()["batch"]
+
+
+def annul_payout(client, batch_id):
+    r = client.post(f"/api/admin/payouts/{batch_id}/annul",
+                    json={"reason": "Отмена", "money_sent": False, "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200, r.text
+    return r.json()["batch"]
+
+
+def sync_now(conn, notifier, scope=None):
+    """Прямой вызов сверки с работающим циклом событий: фоновые уведомления досылаются до проверок."""
+    async def go():
+        changes = await fund.sync_events(conn, notifier, scope)
+        if notifier._tasks:
+            await asyncio.gather(*notifier._tasks)
+        return changes
+    return asyncio.run(go())
+
+
+def table_counts(conn):
+    return {tb: conn.execute(f"SELECT COUNT(*) FROM {tb}").fetchone()[0] for tb in
+            ("fund_accruals", "fund_tasks", "fund_task_items", "fund_payments", "fund_ops", "fund_audit",
+             "fund_accrual_changes", "event_logs")}
+
+
+def accrual_by_key(conn, event_key):
+    return fund._row(conn.execute("SELECT * FROM fund_accruals WHERE event_key = ?", (event_key,)).fetchone())
+
+
+def fund_sent(notifier):
+    """Только сообщения сверки фонда (заглушка ловит и уведомления выплат)."""
+    markers = ("Требуется пополнение фонда компании", "требует проверки", "Новые начисления без задачи")
+    return [s for s in notifier.sent if any(m in s[1] for m in markers)]
+
+
+def make_application(conn, referrer, tg_id):
+    """Заявка с пригласившим: настоящая реферальная ссылка → анкета; статус стажировки — для этапов."""
+    link = invites.current_ref(conn, referrer)
+    assert invites.use(conn, tg_id, link)
+    form = {"full_name": "Сидоров Пётр Ильич", "age": 19, "metro": "Чкаловская", "min_days": 3,
+            "training_days": [1, 3], "communication": 8, "truthful": True, "consent": True}
+    user, app = recruiting.submit(conn, {"id": tg_id, "username": f"cand{tg_id}"}, form, f"ref_{link['token']}")
+    conn.execute("UPDATE applications SET status = 'internship' WHERE id = ?", (app["id"],))
+    return svc.get_user(conn, user["id"]), recruiting.get(conn, app["id"])
+
+
+def confirm_stage(client, app_id, stage, counted, bonus=0):
+    r = client.post(f"/api/admin/onboarding/{app_id}/stage",
+                    json={"stage": stage, "counted": counted, "bonus": bonus, "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200, r.text
+    return r.json()["application"]
+
+
+def test_auto_lazy_tax_modes_task_detail_and_payout_unchanged(client, conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    did_issued(conn, ivan, WEEK[0], 10)
+    batch = commit_payout(client, ivan, 1200)
+    a = accrual_by_key(conn, f"lazy:{batch['id']}:{ivan['id']}")
+    # withheld: 10 шт × (120 − 100) = 200 → 50 % = 100
+    assert a["kind"] == "lazy_tax" and a["source_amount"] == 200 and a["percent"] == 50 and a["amount"] == 100
+    assert a["payout_id"] == batch["id"] and a["payout_version"] == 1 and a["status"] == "in_task"
+    t = fund._task(conn, a["task_id"])
+    assert t["status"] == "pending" and t["amount"] == 100 and t["paid"] == 0
+    detail = json.loads(t["detail"])
+    assert sum(d["amount"] for d in detail) == t["amount"] and detail[0]["title"] == "Налог на лень"
+    assert json.loads(t["payout_ids"]) == [batch["id"]]
+    # сама выплата не изменилась
+    assert batch["total"] == 1000 and batch["version"] == 1
+    item = next(i for i in batch["items"] if i["user_id"] == ivan["id"])
+    assert item["lazy_units"] == 10 and item["total"] == 1000
+    # full: база = штуки по полной ставке; созданное начисление смена режима не пересчитывает
+    r = client.patch("/api/admin/finance/settings", json={"finance_lazy_mode": "full", "idempotency_key": key()},
+                     headers=OWNER)
+    assert r.status_code == 200
+    did_issued(conn, petya, WEEK[0], 10)
+    batch2 = commit_payout(client, petya, 1200)
+    a2 = accrual_by_key(conn, f"lazy:{batch2['id']}:{petya['id']}")
+    assert a2["source_amount"] == 1200 and a2["amount"] == 600
+    assert accrual_by_key(conn, f"lazy:{batch['id']}:{ivan['id']}")["amount"] == 100
+
+
+def test_auto_notice_and_repeat_sync_changes_nothing(conn, make_user, notifier):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    fund.update_settings(conn, owner, {"finance_enabled": True, "finance_mod_calc": True, "finance_mod_payouts": True,
+                                       "finance_mod_fines": True, "finance_mod_notify": True}, key())
+    did_issued(conn, ivan, WEEK[0], 10)
+    batch = payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                           [{"user_id": ivan["id"], "amount": 1200}], [], [], key())
+    changes = sync_now(conn, notifier, {"batch": batch["id"]})
+    assert any(c["action"] == "task_created" for c in changes)
+    assert len(fund_sent(notifier)) == 1
+    chat, text, markup = fund_sent(notifier)[0]
+    assert chat == 999
+    assert "Требуется пополнение фонда компании" in text and "Налог на лень: 100 ₽" in text
+    assert "Итого: 100 ₽" in text and "Статус: ожидает пополнения" in text
+    task_id = next(c["task"] for c in changes if c["action"] == "task_created")
+    url = markup.inline_keyboard[0][0].web_app.url
+    assert "open=fund" in url and f"entry={task_id}" in url
+    # действия сверки — от «Системы»
+    audit = fund.audit_view(conn)
+    assert any(i["created_by"] == 0 and i["created_by_name"] == "Система" for i in audit["items"])
+    before = table_counts(conn)
+    assert sync_now(conn, notifier, {"batch": batch["id"]}) == []
+    assert sync_now(conn, notifier, None) == []
+    assert table_counts(conn) == before
+    assert len(fund_sent(notifier)) == 1
+
+
+def test_auto_payout_edit_before_payment(client, conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    did_issued(conn, ivan, WEEK[0], 10)
+    batch = commit_payout(client, ivan, 1200)
+    a = accrual_by_key(conn, f"lazy:{batch['id']}:{ivan['id']}")
+    tid = a["task_id"]
+    edit_payout(client, batch["id"], [{"user_id": ivan["id"], "include": True, "amount": 600}])
+    a2 = fund._accrual(conn, a["id"])
+    assert a2["id"] == a["id"] and a2["amount"] == 50 and a2["source_amount"] == 100 and a2["payout_version"] == 2
+    ch = conn.execute("SELECT * FROM fund_accrual_changes WHERE accrual_id = ?", (a["id"],)).fetchall()
+    assert len(ch) == 1 and ch[0]["old_amount"] == 100 and ch[0]["new_amount"] == 50
+    assert "версия 1 → 2" in ch[0]["reason"] and ch[0]["created_by"] == 0
+    t = fund.task_view(conn, tid)
+    assert t["amount"] == 50 and sum(d["amount"] for d in t["detail"]) == 50
+    # человека убрали из выплаты — начисление void, пустая задача закрылась сама
+    edit_payout(client, batch["id"], [{"user_id": vera["id"], "include": True, "amount": 0}])
+    a3 = fund._accrual(conn, a["id"])
+    assert a3["status"] == "void" and a3["void_reason"] == "Выплата изменена" and a3["paid"] == 0
+    t = fund.task_view(conn, tid)
+    assert t["status"] == "annulled" and t["closed_at"]
+    assert any("Закрыта: начислений не осталось" in h["text"] for h in t["history"])
+
+
+def test_auto_edit_after_partial_payment_excess_and_check(client, conn, make_user, notifier):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    did_issued(conn, ivan, WEEK[0], 10)
+    did_issued(conn, petya, WEEK[0], 10)
+    b1 = commit_payout(client, ivan, 1200)
+    a1 = accrual_by_key(conn, f"lazy:{b1['id']}:{ivan['id']}")
+    pay(client, a1["task_id"], 60)
+    edit_payout(client, b1["id"], [{"user_id": ivan["id"], "include": True, "amount": 600}])
+    a = fund._accrual(conn, a1["id"])
+    assert a["amount"] == 60 and a["excess"] == 10 and a["paid"] == 60
+    t = fund.task_view(conn, a1["task_id"])
+    assert t["status"] == "check" and t["excess"] == 10 and t["closed_at"] is None
+    assert any("Выплата изменилась после взноса" in h["text"] for h in t["history"])
+    assert conn.execute("SELECT 1 FROM fund_audit WHERE action = 'task_check'").fetchone()
+    open_ids = [i["id"] for i in client.get("/api/admin/finance/tasks?status=open", headers=OWNER).json()["items"]]
+    assert a1["task_id"] in open_ids
+    r = pay(client, a1["task_id"], 10)
+    assert r.status_code == 422 and r.json()["code"] == "too_much"
+    r = client.post(f"/api/admin/finance/tasks/{a1['task_id']}/check", json={"idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200, r.text
+    t = r.json()["task"]
+    assert t["status"] == "full" and t["excess"] == 0
+    assert t["accruals"][0]["status"] == "filled" and t["accruals"][0]["excess"] == 0
+    assert conn.execute("SELECT 1 FROM fund_audit WHERE action = 'task_checked'").fetchone()
+    # ожидается больше внесённого — сумма выросла, задача partial
+    b2 = commit_payout(client, petya, 1200)
+    a2 = accrual_by_key(conn, f"lazy:{b2['id']}:{petya['id']}")
+    pay(client, a2["task_id"], 40)
+    did_issued(conn, petya, WEEK[1], 10)
+    edit_payout(client, b2["id"], [{"user_id": petya["id"], "include": True, "amount": 2400}])
+    a = fund._accrual(conn, a2["id"])
+    assert a["amount"] == 200 and a["excess"] == 0 and a["paid"] == 40
+    assert fund.task_view(conn, a2["task_id"])["status"] == "partial"
+    # уведомление с требованием проверки ушло владельцу
+    notices = [s for s in fund_sent(notifier) if "требует проверки" in s[1]]
+    assert notices and "внесено 60 ₽" in notices[0][1] and "ожидается теперь 50 ₽" in notices[0][1]
+
+
+def test_auto_payout_annul_voids_unpaid_and_checks_paid(client, conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    did_issued(conn, ivan, WEEK[0], 10)
+    did_issued(conn, petya, WEEK[0], 10)
+    b1 = commit_payout(client, ivan, 1200)
+    a1 = accrual_by_key(conn, f"lazy:{b1['id']}:{ivan['id']}")
+    annul_payout(client, b1["id"])
+    a = fund._accrual(conn, a1["id"])
+    assert a["status"] == "void" and a["void_reason"] == "Выплата аннулирована"
+    assert fund.task_view(conn, a1["task_id"])["status"] == "annulled"
+    b2 = commit_payout(client, petya, 1200)
+    a2 = accrual_by_key(conn, f"lazy:{b2['id']}:{petya['id']}")
+    pay(client, a2["task_id"], 40)
+    annul_payout(client, b2["id"])
+    a = fund._accrual(conn, a2["id"])
+    assert a["status"] != "void" and a["amount"] == 40 and a["excess"] == 40 and a["paid"] == 40
+    t = fund.task_view(conn, a2["task_id"])
+    assert t["status"] == "check" and t["excess"] == 40
+
+
+def test_auto_revival_suffix_and_manual_void_never_resurrects(client, conn, make_user, notifier):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    did_issued(conn, ivan, WEEK[0], 10)
+    batch = commit_payout(client, ivan, 1200)
+    base = f"lazy:{batch['id']}:{ivan['id']}"
+    first = accrual_by_key(conn, base)
+    edit_payout(client, batch["id"], [{"user_id": vera["id"], "include": True, "amount": 0}])
+    assert fund._accrual(conn, first["id"])["status"] == "void"
+    edit_payout(client, batch["id"], [{"user_id": ivan["id"], "include": True, "amount": 1200}])
+    second = accrual_by_key(conn, base + ":2")
+    assert second and second["status"] == "in_task" and second["amount"] == 100
+    assert fund._accrual(conn, first["id"])["status"] == "void"  # прошлая строка осталась историей
+    # аннулированная владельцем строка не возрождается: возрождение — новая строка, старая не меняется
+    friend = make_role_user(conn, 3001)
+    cand, app = make_application(conn, friend, 5001)
+    confirm_stage(client, app["id"], 1, 20)
+    ref = accrual_by_key(conn, f"referral:{app['id']}:1")
+    assert ref["status"] == "queued"
+    r = client.post(f"/api/admin/finance/accruals/{ref['id']}/void",
+                    json={"reason": "Тест", "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200
+    sync_now(conn, notifier, None)
+    old = fund._accrual(conn, ref["id"])
+    assert old["status"] == "void" and old["void_reason"] == "Тест"
+    assert accrual_by_key(conn, f"referral:{app['id']}:1:2")["status"] == "queued"
+
+
+def test_auto_fine_by_payout_customer_amount_and_other_types(client, conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+
+    def fine(user, units, customer=None):
+        body = {"user_id": user["id"], "type": "fine", "units": units, "reason": "Штраф", "idempotency_key": key()}
+        if customer is not None:
+            body["customer_amount"] = customer
+        r = client.post("/api/admin/finances", json=body, headers=OWNER)
+        assert r.status_code == 200, r.text
+        return r.json()["tx"]
+
+    tx1 = fine(ivan, 10)                  # 1200 без заказчика → 600
+    tx2 = fine(petya, 20, customer=1900)  # 2400 − 1900 = 500 → 250
+    tx3 = fine(vera, 20, customer=2400)   # заказчик == сумма → начисления нет
+    client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "deduction", "amount": 150,
+                                             "reason": "Брак", "idempotency_key": key()}, headers=OWNER)
+    client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "bonus", "amount": 300,
+                                             "reason": "Премия", "idempotency_key": key()}, headers=OWNER)
+    b1 = commit_payout(client, ivan, 2400, FUTURE, FUTURE + timedelta(days=6))
+    b2 = commit_payout(client, petya, 2400, FUTURE, FUTURE + timedelta(days=6))
+    b3 = commit_payout(client, vera, 2400, FUTURE, FUTURE + timedelta(days=6))
+    a1 = accrual_by_key(conn, f"fine:{tx1['id']}:{b1['id']}")
+    assert a1["amount"] == 600 and a1["source_amount"] == 1200 and a1["kind"] == "company_fine"
+    a2 = accrual_by_key(conn, f"fine:{tx2['id']}:{b2['id']}")
+    assert a2["amount"] == 250 and a2["source_amount"] == 500
+    assert accrual_by_key(conn, f"fine:{tx3['id']}:{b3['id']}") is None
+    # вычеты и бонусы в фонд не идут
+    assert conn.execute("SELECT COUNT(*) FROM fund_accruals WHERE user_id = ? AND kind = 'company_fine'",
+                        (ivan["id"],)).fetchone()[0] == 1
+
+
+def test_auto_fine_partial_not_closed_manual_payall_and_annul(client, conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    extra = make_role_user(conn, 3004)
+    requisites(conn, extra)
+    r = client.post("/api/admin/finances", json={"user_id": extra["id"], "type": "fine", "units": 42,
+                                                 "reason": "Крупный", "idempotency_key": key()}, headers=OWNER)
+    big = r.json()["tx"]  # 5040 — больше выплаты
+    b0 = commit_payout(client, extra, 1200, FUTURE, FUTURE + timedelta(days=6))
+    assert accrual_by_key(conn, f"fine:{big['id']}:{b0['id']}") is None
+    row = conn.execute("SELECT status, amount FROM financial_transactions WHERE id = ?", (big["id"],)).fetchone()
+    assert row["status"] == "active" and row["amount"] == 3840  # частично взятый не закрыт
+    # «Погасить» — ручное закрытие, начисление без выплаты остаётся в очереди
+    r = client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "fine", "units": 5,
+                                                 "reason": "Штраф", "idempotency_key": key()}, headers=OWNER)
+    tx = r.json()["tx"]
+    r = client.post("/api/admin/finances/pay-all", json={"user_id": ivan["id"], "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200
+    a = accrual_by_key(conn, f"fine:{tx['id']}:manual")
+    assert a["amount"] == 300 and a["payout_id"] is None and a["status"] == "queued"
+    # выплата аннулирована — штраф вернулся в активные, начисление void
+    r = client.post("/api/admin/finances", json={"user_id": petya["id"], "type": "fine", "units": 10,
+                                                 "reason": "Штраф", "idempotency_key": key()}, headers=OWNER)
+    txp = r.json()["tx"]
+    b2 = commit_payout(client, petya, 2400, FUTURE, FUTURE + timedelta(days=6))
+    assert accrual_by_key(conn, f"fine:{txp['id']}:{b2['id']}")["amount"] == 600
+    annul_payout(client, b2["id"])
+    assert accrual_by_key(conn, f"fine:{txp['id']}:{b2['id']}")["status"] == "void"
+    assert conn.execute("SELECT status FROM financial_transactions WHERE id = ?", (txp["id"],)).fetchone()[0] == "active"
+
+
+def test_auto_referral_each_after_both_and_no_referrer(client, conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    friend = make_role_user(conn, 3001)
+    cand, app = make_application(conn, friend, 5001)
+    confirm_stage(client, app["id"], 1, 20, bonus=500)
+    a1 = accrual_by_key(conn, f"referral:{app['id']}:1")
+    assert a1["amount"] == 1500 and a1["user_id"] == cand["id"] and a1["status"] == "queued"
+    assert a1["payout_id"] is None and a1["percent"] is None and a1["source_amount"] == 1500
+    au = conn.execute("SELECT comment FROM fund_audit WHERE action = 'accrual_auto' AND entity_id = ?",
+                      (a1["id"],)).fetchone()
+    assert "Сидоров" in au[0] and friend["first_name"] in au[0]
+    # бонус пригласившему не изменился — фонд не трогает журнал денег сотрудника
+    assert conn.execute("SELECT COUNT(*) FROM financial_transactions WHERE user_id = ? AND type = 'bonus' "
+                        "AND amount = 500", (friend["id"],)).fetchone()[0] == 1
+    confirm_stage(client, app["id"], 2, 50)
+    assert accrual_by_key(conn, f"referral:{app['id']}:2")["amount"] == 1500
+    # after_both — только этап 2; созданное в each начисление этапа 1 остаётся
+    client.patch("/api/admin/finance/settings", json={"finance_referral_mode": "after_both", "idempotency_key": key()},
+                 headers=OWNER)
+    cand2, app2 = make_application(conn, friend, 5002)
+    confirm_stage(client, app2["id"], 1, 20)
+    assert accrual_by_key(conn, f"referral:{app2['id']}:1") is None
+    confirm_stage(client, app2["id"], 2, 50)
+    assert accrual_by_key(conn, f"referral:{app2['id']}:2")["amount"] == 1500
+    assert accrual_by_key(conn, f"referral:{app['id']}:1")["status"] == "queued"
+    # без пригласившего — ничего
+    cand3, app3 = make_application(conn, friend, 5003)
+    conn.execute("UPDATE applications SET referrer_id = NULL WHERE id = ?", (app3["id"],))
+    confirm_stage(client, app3["id"], 1, 20)
+    assert conn.execute("SELECT COUNT(*) FROM fund_accruals WHERE event_key LIKE ?",
+                        (f"referral:{app3['id']}:%",)).fetchone()[0] == 0
+
+
+def test_auto_referral_void_on_goal_correction_and_stage1_by_payout(client, conn, make_user, notifier):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    friend = make_role_user(conn, 3001)
+    cand, app = make_application(conn, friend, 5001)
+    recruiting.close_internship(conn, owner, app["id"])  # автозакрытие (как выплатой)
+    sync_now(conn, notifier, {"application": app["id"]})
+    a = accrual_by_key(conn, f"referral:{app['id']}:1")
+    assert a and a["amount"] == 1500
+    r = client.post(f"/api/admin/onboarding/{app['id']}/internship-units",
+                    json={"units": 0, "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200, r.text
+    a = fund._accrual(conn, a["id"])
+    assert a["status"] == "void" and a["void_reason"] == "Условие отменено"
+    # стажировка закрылась настоящей выплатой — то же событие этапа 1
+    cand2, app2 = make_application(conn, friend, 5002)
+    svc.decide_registration(conn, cand2["id"], True, 999)
+    cand2 = svc.get_user(conn, cand2["id"])
+    requisites(conn, cand2)
+    commit_payout(client, cand2, 2400, FUTURE, FUTURE + timedelta(days=6))
+    assert recruiting.get(conn, app2["id"])["status"] == "done"
+    a2 = accrual_by_key(conn, f"referral:{app2['id']}:1")
+    assert a2 and a2["amount"] == 1500 and a2["status"] == "queued"
+
+
+def test_auto_switches_skip_and_catchup(client, conn, make_user, notifier):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable(client)
+    client.patch("/api/admin/finance/settings", json={"finance_mod_calc": True, "finance_mod_payouts": True,
+                                                      "idempotency_key": key()}, headers=OWNER)
+    did_issued(conn, ivan, WEEK[0], 10)
+    batch = commit_payout(client, ivan, 1200)
+    assert conn.execute("SELECT COUNT(*) FROM fund_accruals").fetchone()[0] == 0  # модуль штрафов выключен
+    r = client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "fine", "units": 5,
+                                                 "reason": "Штраф", "idempotency_key": key()}, headers=OWNER)
+    tx = r.json()["tx"]
+    client.post("/api/admin/finances/pay-all", json={"user_id": ivan["id"], "idempotency_key": key()}, headers=OWNER)
+    assert accrual_by_key(conn, f"fine:{tx['id']}:manual") is None
+    assert fund_sent(notifier) == []
+    # включили модуль — догон начислил по действующим процентам; уведомлений нет (notify выключен)
+    client.patch("/api/admin/finance/settings", json={"finance_mod_fines": True, "finance_mod_notify": False,
+                                                      "idempotency_key": key()}, headers=OWNER)
+    assert accrual_by_key(conn, f"lazy:{batch['id']}:{ivan['id']}")["amount"] == 100
+    assert accrual_by_key(conn, f"fine:{tx['id']}:manual")["amount"] == 300
+    assert fund_sent(notifier) == []
+    # выключенная система — сверка ничего не пишет
+    client.patch("/api/admin/finance/settings", json={"finance_enabled": False, "idempotency_key": key()}, headers=OWNER)
+    before = table_counts(conn)
+    assert sync_now(conn, notifier, None) == []
+    assert table_counts(conn) == before
+
+
+def test_auto_percent_change_adjust_stands_and_bad_mode(client, conn, make_user, notifier):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    did_issued(conn, ivan, WEEK[0], 10)
+    did_issued(conn, petya, WEEK[0], 10)
+    b1 = commit_payout(client, ivan, 1200)
+    a1 = accrual_by_key(conn, f"lazy:{b1['id']}:{ivan['id']}")
+    lazy_source = next(s["id"] for s in client.get("/api/admin/finance/sources", headers=OWNER).json()["items"]
+                       if s["kind"] == "lazy_tax")
+    client.patch(f"/api/admin/finance/sources/{lazy_source}", json={"percent": 60, "idempotency_key": key()},
+                 headers=OWNER)
+    sync_now(conn, notifier, None)
+    assert fund._accrual(conn, a1["id"])["amount"] == 100  # прежние не пересчитаны
+    b2 = commit_payout(client, petya, 1200)
+    a2 = accrual_by_key(conn, f"lazy:{b2['id']}:{petya['id']}")
+    assert a2["amount"] == 120 and a2["percent"] == 60  # новые — по новой версии правила
+    # ручная правка стоит, пока не вышла новая версия выплаты
+    r = client.post(f"/api/admin/finance/accruals/{a1['id']}/adjust",
+                    json={"amount": 123, "reason": "Договорились", "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200
+    sync_now(conn, notifier, None)
+    assert fund._accrual(conn, a1["id"])["amount"] == 123
+    did_issued(conn, ivan, WEEK[1], 10)
+    edit_payout(client, b1["id"], [{"user_id": ivan["id"], "include": True, "amount": 2400}])
+    assert fund._accrual(conn, a1["id"])["amount"] == 200  # новая версия: база 400 × процент строки 50
+    for k in ("finance_lazy_mode", "finance_referral_mode"):
+        r = client.patch("/api/admin/finance/settings", json={k: "wrong", "idempotency_key": key()}, headers=OWNER)
+        assert r.status_code == 422 and r.json()["code"] == "bad_value"
+
+
+def test_auto_sync_failure_does_not_break_payout(client, conn, make_user, monkeypatch):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    enable_auto(client)
+    did_issued(conn, ivan, WEEK[0], 10)
+
+    async def broken(conn_, notifier_, scope_):
+        raise RuntimeError("обработчик сломан")
+
+    monkeypatch.setattr(fund, "sync_events", broken)
+    batch = commit_payout(client, ivan, 1200)
+    assert batch["total"] == 1000
+    assert conn.execute("SELECT COUNT(*) FROM fund_accruals").fetchone()[0] == 0
+
+
+def test_customer_amount_validation_and_migration(client, conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    for customer in (-1, 1201):
+        r = client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "fine", "units": 10,
+                                                     "reason": "Штраф", "customer_amount": customer,
+                                                     "idempotency_key": key()}, headers=OWNER)
+        assert r.status_code == 422 and r.json()["code"] == "bad_customer_amount"
+    r = client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "bonus", "amount": 100,
+                                                 "reason": "Премия", "customer_amount": 50,
+                                                 "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 422 and r.json()["code"] == "bad_customer_amount"
+    r = client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "fine", "units": 10,
+                                                 "reason": "Штраф", "customer_amount": 1200,
+                                                 "idempotency_key": key()}, headers=OWNER)
+    assert r.status_code == 200 and r.json()["tx"]["customer_amount"] == 1200
+    r = client.post("/api/admin/finances", json={"user_id": ivan["id"], "type": "fine", "units": 1,
+                                                 "reason": "Старый", "idempotency_key": key()}, headers=OWNER)
+    assert r.json()["tx"]["customer_amount"] is None
+
+
+def test_migration_82_on_existing_db(monkeypatch):
+    """Миграция на базе с данными: существующий штраф получает пустое customer_amount, начисление — excess 0."""
+    from app import db
+
+    full = list(db.MIGRATIONS)
+    monkeypatch.setattr(db, "MIGRATIONS", full[:-1])
+    c = db.connect(":memory:")
+    user, _ = svc.create_registration(c, 777, "old", "Иван", "Петров")
+    c.execute("""INSERT INTO financial_transactions (user_id, type, amount, status, reason, source, event_date,
+                 created_by, created_at) VALUES (?, 'fine', 500, 'active', 'Старый', 'manual', '2026-12-01', 999, 't')""",
+              (user["id"],))
+    c.execute("INSERT INTO fund_accruals (event_key, kind, amount, status, created_at) "
+              "VALUES ('manual:x', 'manual', 100, 'queued', 't')")
+    monkeypatch.setattr(db, "MIGRATIONS", full)
+    db.migrate(c)
+    assert c.execute("SELECT customer_amount FROM financial_transactions").fetchone()[0] is None
+    assert c.execute("SELECT excess FROM fund_accruals").fetchone()[0] == 0
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("UPDATE financial_transactions SET customer_amount = -5")
+    c.close()
