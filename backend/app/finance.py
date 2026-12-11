@@ -128,6 +128,9 @@ def public(tx: dict, names: dict[int, str] | None = None) -> dict:
         "payout_id": tx.get("payout_id"),
         # 11.12 (фонд, этап 2): «из них штраф заказчика» — эта часть штрафа в фонд компании не идёт
         "customer_amount": tx.get("customer_amount"),
+        # 11.12 (фонд, сборы): ссылка обязательства — журнал денег покажет сбор/подписку
+        "link_kind": tx.get("link_kind"),
+        "link_id": tx.get("link_id"),
     }
 
 
@@ -203,20 +206,44 @@ def fines_total(conn: sqlite3.Connection, user_id: int, date_from: date, date_to
 # ---------------------------------------------------------------- internal (callers hold the transaction)
 
 
+LINK_KINDS = ("collection",)  # 11.12 (фонд): обязательства со ссылкой; следующий этап добавит subscription
+
+
 def record(conn: sqlite3.Connection, *, user_id: int, type: str, amount: int | None, reason: str, actor_tg: int,
            status: str = "active", source: str = "manual", shift_id: int | None = None,
            event_date: str | None = None, media: str | None = None, pieces: int | None = None,
-           rate: int | None = None, linked_tx_id: int | None = None) -> dict:
+           rate: int | None = None, linked_tx_id: int | None = None,
+           link_kind: str | None = None, link_id: int | None = None) -> dict:
+    if (link_kind is None) != (link_id is None):
+        raise ServiceError("Ссылка обязательства — обе части или ни одной", 422, "bad_link")
+    if link_kind is not None and link_kind not in LINK_KINDS:
+        raise ServiceError("Неизвестный вид обязательства", 422, "bad_link")
     cur = conn.execute(
         """INSERT INTO financial_transactions (user_id, type, amount, status, reason, media_file_id, source, shift_id,
                                                event_date, created_by, created_at, decided_by, decided_at, pieces, rate,
-                                               linked_tx_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                               linked_tx_id, link_kind, link_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (user_id, type, amount, status, reason[:MAX_REASON], media, source, shift_id,
          event_date or today_local().isoformat(), actor_tg, now_iso(),
-         actor_tg if status == "active" else None, now_iso() if status == "active" else None, pieces, rate, linked_tx_id),
+         actor_tg if status == "active" else None, now_iso() if status == "active" else None, pieces, rate, linked_tx_id,
+         link_kind, link_id),
     )
     return get(conn, cur.lastrowid)
+
+
+def release(conn: sqlite3.Connection, tx_id: int, *, actor_tg: int, reason: str) -> dict:
+    """11.12 (фонд, сборы): снять обязательство — строку со ссылкой (link_kind), только активную. Обычные вычеты
+    по-прежнему аннулируются только через cancel с правом money. Журнал событий пишет вызывающий модуль."""
+    tx = get(conn, tx_id)
+    if tx is None:
+        raise ServiceError("Запись не найдена", 404, "not_found")
+    if not tx.get("link_kind"):
+        raise ServiceError("Это не обязательство — аннулирование через журнал денег", 422, "not_an_obligation")
+    if tx["status"] != "active":
+        raise ServiceError(f"Запись уже {STATUS_TITLES[tx['status']]}", 409, "not_cancellable")
+    conn.execute("UPDATE financial_transactions SET status = 'cancelled', decided_by = ?, decided_at = ?, "
+                 "decision_comment = ? WHERE id = ?", (actor_tg, now_iso(), reason, tx_id))
+    return get(conn, tx_id)
 
 
 def linked(conn: sqlite3.Connection, shift_id: int, sources: tuple[str, ...]) -> list[dict]:
@@ -712,6 +739,10 @@ def cancel(conn: sqlite3.Connection, actor: dict, tx_id: int, reason: str, key: 
         # a deduction in pieces takes the trainer's part with it; settled parts come back as a bonus (09.12)
         _release_linked(conn, tx_id, actor["telegram_id"], reason)
         _sync_shift(conn, tx, f"Штраф аннулирован: {reason}")
+        if tx.get("link_kind") == "collection":
+            from . import fund_collections
+
+            fund_collections.on_tx_cancelled(conn, tx, actor, reason)
         log_event(conn, user_id=tx["user_id"], actor_id=actor["telegram_id"], event_type="TX_CANCELLED", key=key,
                   shift_id=tx["shift_id"], old={"status": tx["status"]}, new={"tx": tx_id, "status": "cancelled"},
                   description=reason)

@@ -595,6 +595,52 @@ class Notifier:
             sent += await self.send(chat_id, text, markup)
         return sent
 
+    # ---------------------------------------------------------------- сборы (фонд, этап 3)
+
+    @staticmethod
+    def _collection_keyboard(c: dict) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Открыть сбор", web_app=WebAppInfo(url=app_link(open="collections", entry=c["id"])))]])
+
+    async def collection_invite(self, c: dict, user: dict, rules: list[str]) -> bool:
+        text = f"🤝 Приглашение в сбор «{escape(c['title'])}»\n\n" + "\n".join(escape(r) for r in rules)
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_decided(self, c: dict, user: dict, approved: bool, amount: int) -> bool:
+        if approved:
+            text = (f"✅ Заявка одобрена: сбор «{escape(c['title'])}». "
+                    f"Взнос {amount} ₽ удержится из ближайшей выплаты.")
+        else:
+            text = f"❌ Заявка отклонена: сбор «{escape(c['title'])}»."
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_removed(self, c: dict, user: dict, reason: str, refunded: int) -> bool:
+        text = (f"Вы исключены из сбора «{escape(c['title'])}». Причина: {escape(reason)}. " +
+                ("Уже удержанное вернётся в следующей выплате." if refunded else "Уже удержанное не возвращается."))
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_annulled(self, c: dict, user: dict, will_refund: bool) -> bool:
+        text = (f"Сбор «{escape(c['title'])}» отменён. Обязательство снято; уже удержанное " +
+                ("вернётся в следующей выплате." if will_refund else "не возвращается."))
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_closed(self, c: dict, user: dict, left: int) -> bool:
+        text = f"Сбор «{escape(c['title'])}» закрыт. Остаток взноса {left} ₽ удержится из ближайшей выплаты."
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_left(self, c: dict, user: dict, refunded: int) -> bool:
+        text = (f"Вы вышли из сбора «{escape(c['title'])}». " +
+                (f"Уже удержанное ({refunded} ₽) вернётся в следующей выплате." if refunded
+                 else "Уже удержанное не возвращается."))
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_owner_notice(self, text: str, c: dict) -> int:
+        """Владельцам о сборах (заявка, новый участник, закрытие по сроку) — только при finance_mod_notify."""
+        sent = 0
+        for chat_id in svc.owner_telegram_ids():
+            sent += await self.send(chat_id, escape(text), self._collection_keyboard(c))
+        return sent
+
     @staticmethod
     def broadcast_body(html: str, signature: str | None) -> str:
         return f"{signature}\n\n{html}" if signature else html

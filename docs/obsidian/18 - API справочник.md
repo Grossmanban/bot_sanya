@@ -281,6 +281,30 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `type = fine`, целое 0…сумма штрафа, иначе 422 `bad_customer_amount`); `finance.public` отдаёт поле.
 Подробно — [[28 - Финансы владельца]].
 
+## Сборы (фонд, этап 3 — [[30 - Сборы и подписки]])
+
+**Владелец** — префикс `/api/admin/finance/collections`, право `finance` (остальные роли — 403); изменяющие —
+`idempotency_key`; выключенная система/модуль: чтение 200, изменения 409 `finance_disabled`/`collections_disabled`:
+`GET ?status=&q=&limit=&offset=` (список с итогами; `status=open` — идущие и на паузе) · `POST` (создать: поля
+сбора + обложка) · `GET/PATCH /{id}` (карточка: версии условий, участники, итоги, история; правка условий
+поднимает версию) · `POST /{id}/media` (сырое фото, проверки до приёма), `DELETE /{id}/media/{index}` (индекс 1…) ·
+`POST /{id}/pause|resume|close|annul` (close — `comment`, annul — `reason`, возвраты по `cancel_refund`) ·
+`POST /{id}/participants` (`{user_id, amount}` — приглашение без обязательства) ·
+`POST /{id}/participants/{pid}/approve|decline|remove` (remove — `{reason, refund}`).
+
+**Сотрудник** — вход `current_user`: `GET /api/collections` (доступные + свои участия, у каждой `me`) ·
+`GET /api/collections/{id}` (условия своей версии, `rules`, `me`, `can`, итоги; чужой не из состава — 404) ·
+`POST /api/collections/{id}/join` (`{amount, version, idempotency_key}` — согласие создаёт вычет-обязательство;
+при `approval=1` — заявка без обязательства; 409 `collection_closed`/`already_participant`/`collection_full`/
+`terms_changed`, 422 `bad_amount`) · `POST /api/collections/{id}/leave` (409 `cancel_closed` по условиям версии) ·
+`POST /api/collections/{id}/decline` · `GET /api/media/collection/{id}/{index}?exp=&sig=` (обложка 0, фото 1…;
+подписанная ссылка + право смотреть сбор). В ответах сотрудника нет полей фонда.
+
+`POST /api/admin/finances/{tx}/cancel` на обязательстве сбора дополнительно снимает участие (зацепка
+`fund_collections.on_tx_cancelled`) и запускает сверку `{"user": id}`. `open_debts` мастера выплат несёт
+`link_kind`/`link_id`. Начисления фонда сборов — ключ `collection:<tx_id>`, задача целевого сбора несёт
+`category` (взнос одной строкой в этот бюджет); объединение задач с разными бюджетами — 422 `category_mismatch`.
+
 ## Админ: цели, события, сети
 
 `GET/POST /api/admin/events` возвращает ещё `pending` (заявки на проверку — с `elapsed_min` и `pace` результата) и
@@ -414,6 +438,7 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-12 (этап 3 фонда) — раздел «Сборы»: маршруты владельца `/api/admin/finance/collections*` и сотрудника `/api/collections*`, медиа сборов, коды ошибок, зацепка аннулирования обязательства и сверка — [[30 - Сборы и подписки]].
 - 2026-12-12 (этап 2 фонда) — `POST …/tasks/{id}/check` (закрытие «требует проверки», 422 `not_check`), поля `excess` у начисления и задачи, `status=open` включает check, 13 ключей настроек с режимами `finance_lazy_mode`/`finance_referral_mode` (422 `bad_value`), `customer_amount` в `POST /api/admin/finances` (422 `bad_customer_amount`), зацепки сверки после выплат/погашения/этапов и догон при включении настроек — [[28 - Финансы владельца]].
 - 2026-12-11 (правки после проверки, «Финансы владельца») — контракт списков (limit 50/макс 200, offset, total,
   enabled, status=open), новый код `idempotency_key_reused` (чужой ключ — 409), чтение при выключенной системе

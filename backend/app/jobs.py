@@ -174,6 +174,12 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
 
         if await safe("fund_catch_up", fund.sync_events, conn, notifier, None):
             ran.append("fund_catch_up")
+    # 11.12 (фонд, этап 3): сборы с прошедшим сроком закрываются сами — не чаще раза в минуту
+    if cfg["finance_enabled"] and cfg["finance_mod_collections"] and _every(conn, "fund_collections_due", now, minutes=1):
+        from . import fund_collections
+
+        for c in await safe("fund_collection_closed", fund_collections.close_due, conn, notifier, now) or []:
+            ran.append(f"fund_collection_closed:{c['id']}")
     # 19.11: grouped staff notifications — each chat's queued notices go as one digest at most once per the
     # configured interval; during the quiet hours they only accumulate and come right after they end
     if not digest.quiet_now(conn, now) and _every(conn, "digest_flush", now, minutes=int(cfg["staff_digest_every_min"])):

@@ -197,12 +197,13 @@ def test_migration_state(conn):
     assert (split["ops_pct"], split["team_pct"], split["reserve_pct"]) == (50, 20, 30)
     assert split["created_by"] == 0
     sources = [dict(r) for r in conn.execute("SELECT * FROM fund_sources ORDER BY id")]
-    assert [s["kind"] for s in sources] == ["subscription", "referral", "lazy_tax", "company_fine", "manual"]
+    assert [s["kind"] for s in sources] == ["subscription", "referral", "lazy_tax", "company_fine", "manual", "collection"]
     assert all(s["builtin"] == 1 for s in sources)
     assert sources[0]["percent"] == 20 and sources[1]["fixed_amount"] == 1500
     assert sources[2]["percent"] == 50 and sources[3]["percent"] == 50
     assert sources[4]["percent"] is None and sources[4]["fixed_amount"] is None
-    assert conn.execute("SELECT COUNT(*) FROM fund_source_rules").fetchone()[0] == 5
+    assert sources[5]["title"] == "Сборы" and sources[5]["percent"] == 100  # миграция 83
+    assert conn.execute("SELECT COUNT(*) FROM fund_source_rules").fetchone()[0] == 6
     assert conn.execute("SELECT COUNT(*) FROM fund_ops").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM fund_audit").fetchone()[0] == 0
     from app import fund
@@ -242,7 +243,7 @@ def test_disabled_system_writes_nothing_reads_real_data(client, conn):
         assert body["enabled"] is False and body["items"], path
         assert body["total"] >= 1, path
     assert client.get("/api/admin/finance/split", headers=OWNER).json()["current"]["ops_pct"] == 50
-    assert len(client.get("/api/admin/finance/sources", headers=OWNER).json()["items"]) == 5
+    assert len(client.get("/api/admin/finance/sources", headers=OWNER).json()["items"]) == 6
     assert client.get("/api/admin/finance/subcategories", headers=OWNER).json()["items"]
     assert client.get("/api/admin/finance/settings", headers=OWNER).json()["finance_enabled"] is False
     # изменяющие — 409, ничего не пишут

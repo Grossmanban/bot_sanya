@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 from . import app_settings, export, media, pricing
 from . import permissions as perms
-from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, goals, groups, invites, lifecycle, networks, payouts, rates
+from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, fund_collections, goals, groups, invites, lifecycle, networks, payouts, rates
 from . import achievements, analytics, assign, duels, ladder, limits, lp, recruiting
 from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations
 from . import services as svc
@@ -1129,6 +1129,94 @@ class FundExport(BaseModel):
     date_to: str | None = Field(default=None, alias="to")
 
     model_config = {"populate_by_name": True}
+
+
+class CollectionCreate(BaseModel):
+    title: str
+    mode: str
+    kind: str
+    description: str | None = None
+    cover_file_id: str | None = None
+    cover_kind: str | None = None
+    links: list[dict] | None = None
+    network_id: int | None = None
+    audience: list[int] | None = None
+    organizer_id: int | None = None
+    goal: StrictInt | None = None
+    amount: StrictInt | None = None
+    recommended: bool = False
+    allow_more: bool = False
+    min_amount: StrictInt | None = None
+    max_amount: StrictInt | None = None
+    limit: StrictInt | None = None
+    approval: bool = False
+    anonymous: bool = False
+    show_participants: bool = True
+    deadline_at: str | None = None
+    free_cancel_until: str | None = None
+    late_cancel: bool = False
+    late_refund: bool = False
+    cancel_refund: bool = True
+    category: str | None = None
+    idempotency_key: str
+
+
+class CollectionPatch(BaseModel):
+    title: str | None = None
+    mode: str | None = None
+    kind: str | None = None
+    description: str | None = None
+    cover_file_id: str | None = None
+    cover_kind: str | None = None
+    links: list[dict] | None = None
+    network_id: int | None = None
+    audience: list[int] | None = None
+    organizer_id: int | None = None
+    goal: StrictInt | None = None
+    amount: StrictInt | None = None
+    recommended: bool | None = None
+    allow_more: bool | None = None
+    min_amount: StrictInt | None = None
+    max_amount: StrictInt | None = None
+    limit: StrictInt | None = None
+    approval: bool | None = None
+    anonymous: bool | None = None
+    show_participants: bool | None = None
+    deadline_at: str | None = None
+    free_cancel_until: str | None = None
+    late_cancel: bool | None = None
+    late_refund: bool | None = None
+    cancel_refund: bool | None = None
+    category: str | None = None
+    idempotency_key: str
+
+
+class CollectionInvite(BaseModel):
+    user_id: int
+    amount: StrictInt | None = None
+    idempotency_key: str
+
+
+class CollectionDecide(BaseModel):
+    reason: str | None = None
+    idempotency_key: str
+
+
+class CollectionRemove(BaseModel):
+    reason: str
+    refund: bool = True
+    idempotency_key: str
+
+
+class CollectionClose(BaseModel):
+    comment: str | None = None
+    idempotency_key: str
+
+
+class CollectionJoin(BaseModel):
+    amount: StrictInt | None = None
+    version: int
+    idempotency_key: str
 
 
 class AdminDelete(BaseModel):
@@ -3330,6 +3418,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             for row in conn.execute("SELECT * FROM financial_transactions WHERE linked_tx_id = ? AND status = 'cancelled'",
                                     (tx_id,)):
                 notifier.spawn(notifier.tx_cancelled(dict(row), admin, "active"))
+            await fund_sync({"user": result.tx["user_id"]})
         return {"tx": finance.public(result.tx), "changed": result.changed}
 
     @api.post("/admin/finances/{tx_id}/forgive")
@@ -4320,7 +4409,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         new = fund.update_settings(conn, owner, changes, key)
         # включение системы или модулей начисления — догон сверки по всем данным (промпт №2, 6.5)
         if any(not old[k] and new[k] for k in ("finance_enabled", "finance_mod_calc", "finance_mod_payouts",
-                                               "finance_mod_fines", "finance_mod_referrals")):
+                                               "finance_mod_fines", "finance_mod_referrals",
+                                               "finance_mod_collections")):
             await fund_sync(None)
         return new
 
@@ -4507,6 +4597,179 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Не удалось отправить файл. Напишите боту /start и попробуйте снова", 502,
                                    "send_failed")
         return {"ok": True}
+
+    # ------------------------------------------------------------ сборы (фонд, этап 3): владелец
+    # Обязательство участника создаёт только его согласие (join/accept), владелец лишь приглашает и одобряет.
+
+    @api.get("/admin/finance/collections")
+    async def fund_collections_list(status: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0,
+                                    _: dict = Depends(finance_owner)):
+        return fund_collections.owner_list(conn, status, q, limit, offset)
+
+    @api.post("/admin/finance/collections")
+    async def fund_collection_create(body: CollectionCreate, owner: dict = Depends(finance_owner)):
+        return fund_collections.create(conn, owner, body.model_dump(exclude={"idempotency_key"}), body.idempotency_key)
+
+    @api.get("/admin/finance/collections/{collection_id}")
+    async def fund_collection_get(collection_id: int, _: dict = Depends(finance_owner)):
+        return fund_collections.owner_card(conn, collection_id)
+
+    @api.patch("/admin/finance/collections/{collection_id}")
+    async def fund_collection_patch(collection_id: int, body: CollectionPatch, owner: dict = Depends(finance_owner)):
+        changes = body.model_dump(exclude_unset=True, exclude={"idempotency_key"})
+        return fund_collections.patch(conn, owner, collection_id, changes, body.idempotency_key)
+
+    @api.post("/admin/finance/collections/{collection_id}/media")
+    async def fund_collection_media(collection_id: int, request: Request, idempotency_key: str = Query(...),
+                                    owner: dict = Depends(finance_owner)):
+        fund_collections.ensure_media(conn, collection_id)  # проверки до приёма фото
+        data, ext = await read_photo(request, required=True)
+        file_id = await notifier.store_photo(owner["telegram_id"], data, ext, "📷 Фото сбора")
+        return fund_collections.add_media(conn, owner, collection_id, file_id, idempotency_key)
+
+    @api.delete("/admin/finance/collections/{collection_id}/media/{index}")
+    async def fund_collection_media_delete(collection_id: int, index: int, idempotency_key: str = Query(...),
+                                           owner: dict = Depends(finance_owner)):
+        return fund_collections.remove_media(conn, owner, collection_id, index, idempotency_key)
+
+    @api.post("/admin/finance/collections/{collection_id}/pause")
+    async def fund_collection_pause(collection_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        return fund_collections.set_status(conn, owner, collection_id, "pause", body.idempotency_key)
+
+    @api.post("/admin/finance/collections/{collection_id}/resume")
+    async def fund_collection_resume(collection_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        return fund_collections.set_status(conn, owner, collection_id, "resume", body.idempotency_key)
+
+    @api.post("/admin/finance/collections/{collection_id}/close")
+    async def fund_collection_close(collection_id: int, body: CollectionClose, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_collections.set_status(conn, owner, collection_id, "close", body.idempotency_key, body.comment)
+        if not was_seen:
+            for p in card["participants"]:
+                if p["status"] == "joined" and p["left"] > 0:
+                    user = svc.get_user(conn, p["user_id"])
+                    if user is not None:
+                        notifier.spawn(notifier.collection_closed(card, user, p["left"]))
+        return card
+
+    @api.post("/admin/finance/collections/{collection_id}/annul")
+    async def fund_collection_annul(collection_id: int, body: FundReason, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        before = fund_collections.owner_card(conn, collection_id)
+        card = fund_collections.set_status(conn, owner, collection_id, "annul", body.idempotency_key, body.reason)
+        if not was_seen:
+            for p in before["participants"]:
+                if p["status"] == "joined":
+                    user = svc.get_user(conn, p["user_id"])
+                    if user is not None:
+                        notifier.spawn(notifier.collection_annulled(card, user, bool(card["cancel_refund"])))
+            await fund_sync({"collection": collection_id})
+        return card
+
+    @api.post("/admin/finance/collections/{collection_id}/participants")
+    async def fund_collection_invite(collection_id: int, body: CollectionInvite, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_collections.invite(conn, owner, collection_id, body.user_id, body.amount, body.idempotency_key)
+        if not was_seen:
+            user = svc.get_user(conn, body.user_id)
+            c = fund_collections._get(conn, collection_id)
+            notifier.spawn(notifier.collection_invite(c, user, fund_collections.rules(conn, c)))
+        return card
+
+    @api.post("/admin/finance/collections/{collection_id}/participants/{pid}/approve")
+    async def fund_collection_approve(collection_id: int, pid: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_collections.decide_participant(conn, owner, collection_id, pid, "approve", body.idempotency_key)
+        if not was_seen:
+            p = next((x for x in card["participants"] if x["id"] == pid), None)
+            if p is not None:
+                user = svc.get_user(conn, p["user_id"])
+                notifier.spawn(notifier.collection_decided(card, user, True, p["promised"]))
+            await fund_sync({"collection": collection_id})
+        return card
+
+    @api.post("/admin/finance/collections/{collection_id}/participants/{pid}/decline")
+    async def fund_collection_decline(collection_id: int, pid: int, body: CollectionDecide,
+                                      owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_collections.decide_participant(conn, owner, collection_id, pid, "decline", body.idempotency_key,
+                                                 reason=body.reason)
+        if not was_seen:
+            p = next((x for x in card["participants"] if x["id"] == pid), None)
+            if p is not None:
+                user = svc.get_user(conn, p["user_id"])
+                notifier.spawn(notifier.collection_decided(card, user, False, 0))
+        return card
+
+    @api.post("/admin/finance/collections/{collection_id}/participants/{pid}/remove")
+    async def fund_collection_remove(collection_id: int, pid: int, body: CollectionRemove,
+                                     owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_collections.decide_participant(conn, owner, collection_id, pid, "remove", body.idempotency_key,
+                                                 reason=body.reason, refund=body.refund)
+        if not was_seen:
+            p = next((x for x in card["participants"] if x["id"] == pid), None)
+            if p is not None:
+                user = svc.get_user(conn, p["user_id"])
+                notifier.spawn(notifier.collection_removed(card, user, body.reason, p["refunded"]))
+            await fund_sync({"collection": collection_id})
+        return card
+
+    # ------------------------------------------------------------ сборы: сотрудник (согласие — только своё)
+
+    @api.get("/collections")
+    async def my_collections(user: dict = Depends(current_user)):
+        return fund_collections.my_list(conn, user)
+
+    @api.get("/collections/{collection_id}")
+    async def my_collection(collection_id: int, user: dict = Depends(current_user)):
+        return fund_collections.my_card(conn, user, collection_id)
+
+    @api.post("/collections/{collection_id}/join")
+    async def my_collection_join(collection_id: int, body: CollectionJoin, user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_collections.join(conn, user, collection_id, body.amount, body.version, body.idempotency_key)
+        if not was_seen and card["me"]:
+            c = fund_collections._get(conn, collection_id)
+            if card["me"]["status"] == "requested":
+                fund_collections._notify_owners(conn, notifier,
+                                                f"Заявка ждёт одобрения: {svc.full_name(user)} — сбор «{c['title']}», "
+                                                f"{card['me']['promised']} ₽.", c)
+            else:
+                fund_collections._notify_owners(conn, notifier,
+                                                f"Новый участник: {svc.full_name(user)} — сбор «{c['title']}», "
+                                                f"{card['me']['promised']} ₽.", c)
+        return card
+
+    @api.post("/collections/{collection_id}/leave")
+    async def my_collection_leave(collection_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_collections.leave(conn, user, collection_id, body.idempotency_key)
+        if not was_seen:
+            c = fund_collections._get(conn, collection_id)
+            notifier.spawn(notifier.collection_left(c, user, card["me"]["refunded"] if card["me"] else 0))
+            await fund_sync({"collection": collection_id})
+        return card
+
+    @api.post("/collections/{collection_id}/decline")
+    async def my_collection_decline(collection_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        return fund_collections.decline(conn, user, collection_id, body.idempotency_key)
+
+    @api.get("/media/collection/{collection_id}/{index}")
+    async def collection_media(collection_id: int, index: int, exp: int, sig: str,
+                               user: dict = Depends(current_user)):
+        """Обложка (index 0) и фотографии (1…): подписанная ссылка + право смотреть этот сбор."""
+        if not media.verify(collection_id, exp, sig, kind=f"collection{index}"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        c = fund_collections._get(conn, collection_id)
+        if not fund_collections.can_view(conn, user, c):
+            raise svc.ServiceError("Сбор не найден", 404, "not_found")
+        if index == 0:
+            return await media_response(c["cover_file_id"], c["cover_kind"])
+        files = json.loads(c["media"]) if c["media"] else []
+        if not 1 <= index <= len(files):
+            raise svc.ServiceError("Файл не найден", 404, "not_found")
+        return await media_response(files[index - 1], "photo")
 
     @api.get("/media/fund-expense/{expense_id}/{index}")
     async def fund_expense_photo(expense_id: int, index: int, exp: int, sig: str,

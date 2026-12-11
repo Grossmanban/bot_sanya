@@ -2509,3 +2509,119 @@ def _fund_auto_sources(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_fund_auto_sources)
+
+
+def _fund_collections(conn: sqlite3.Connection) -> None:
+    """83 (номер в документации; в этой ветке элемент встаёт 79-м — чужие 78–81 рабочей ветки: личный тумблер
+    объёма прошлых дней, опросы, достижения, доработки опросов — при слиянии проверяющий переставит элемент
+    после 82-й): командные сборы (fund_collections.py). Обязательство участника — обычный вычет журнала денег
+    со ссылкой link_kind/link_id (список значений link_kind в базе не ограничен — значения проверяет код,
+    следующий этап добавит subscription). fund_sources пересобирается с видом collection (CHECK на месте не
+    меняется), встроенный источник «Сборы» 100 %. fund_tasks.category — бюджет целевого взноса. Таблицы сборов,
+    версий условий, участников и истории."""
+    from .services import now_iso
+
+    stamp = now_iso()
+    conn.execute("ALTER TABLE financial_transactions ADD COLUMN link_kind TEXT")
+    conn.execute("ALTER TABLE financial_transactions ADD COLUMN link_id INTEGER")
+    _run_script(conn, """
+    CREATE TABLE fund_sources_new (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind         TEXT NOT NULL CHECK (kind IN ('subscription','referral','lazy_tax','company_fine','manual','custom','collection')),
+        title        TEXT NOT NULL,
+        percent      INTEGER CHECK (percent BETWEEN 0 AND 100),
+        fixed_amount INTEGER CHECK (fixed_amount >= 0),
+        builtin      INTEGER NOT NULL DEFAULT 0,
+        created_at   TEXT NOT NULL,
+        archived     INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO fund_sources_new SELECT id, kind, title, percent, fixed_amount, builtin, created_at, archived
+        FROM fund_sources;
+    DROP TABLE fund_sources;
+    ALTER TABLE fund_sources_new RENAME TO fund_sources;
+    CREATE UNIQUE INDEX ix_fund_sources_builtin_kind ON fund_sources (kind) WHERE builtin = 1;
+    """)
+    if not conn.execute("SELECT 1 FROM fund_sources WHERE kind = 'collection' AND builtin = 1").fetchone():
+        cur = conn.execute("INSERT INTO fund_sources (kind, title, percent, builtin, created_at) "
+                           "VALUES ('collection', 'Сборы', 100, 1, ?)", (stamp,))
+        conn.execute("INSERT INTO fund_source_rules (source_id, percent, fixed_amount, created_at, created_by) "
+                     "VALUES (?, 100, NULL, ?, 0)", (cur.lastrowid, stamp))
+    conn.execute("ALTER TABLE fund_tasks ADD COLUMN category TEXT "
+                 "CHECK (category IS NULL OR category IN ('ops','team','reserve'))")
+    _run_script(conn, """
+    CREATE TABLE collections (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        status            TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paused','closed','cancelled')),
+        title             TEXT NOT NULL,
+        description       TEXT,
+        description_html  TEXT,
+        cover_file_id     TEXT,
+        cover_kind        TEXT CHECK (cover_kind IS NULL OR cover_kind IN ('photo','video')),
+        media             TEXT,
+        links             TEXT,
+        network_id        INTEGER REFERENCES networks(id),
+        audience          TEXT,
+        organizer_id      INTEGER REFERENCES users(id),
+        mode              TEXT NOT NULL CHECK (mode IN ('voluntary','paid_event')),
+        kind              TEXT NOT NULL CHECK (kind IN ('target','fixed','free')),
+        goal              INTEGER CHECK (goal IS NULL OR goal > 0),
+        amount            INTEGER CHECK (amount IS NULL OR amount > 0),
+        recommended       INTEGER NOT NULL DEFAULT 0,
+        allow_more        INTEGER NOT NULL DEFAULT 0,
+        min_amount        INTEGER CHECK (min_amount IS NULL OR min_amount >= 0),
+        max_amount        INTEGER CHECK (max_amount IS NULL OR max_amount > 0),
+        "limit"           INTEGER CHECK ("limit" IS NULL OR "limit" > 0),
+        approval          INTEGER NOT NULL DEFAULT 0,
+        anonymous         INTEGER NOT NULL DEFAULT 0,
+        show_participants INTEGER NOT NULL DEFAULT 1,
+        deadline_at       TEXT,
+        free_cancel_until TEXT,
+        late_cancel       INTEGER NOT NULL DEFAULT 0,
+        late_refund       INTEGER NOT NULL DEFAULT 0,
+        cancel_refund     INTEGER NOT NULL DEFAULT 1,
+        category          TEXT CHECK (category IS NULL OR category IN ('ops','team','reserve')),
+        version           INTEGER NOT NULL DEFAULT 1,
+        created_by        INTEGER NOT NULL,
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL,
+        closed_at         TEXT,
+        close_reason      TEXT
+    );
+    CREATE TABLE collection_terms (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id INTEGER NOT NULL REFERENCES collections(id),
+        version       INTEGER NOT NULL,
+        terms         TEXT NOT NULL,
+        created_by    INTEGER NOT NULL,
+        created_at    TEXT NOT NULL,
+        UNIQUE (collection_id, version)
+    );
+    CREATE TABLE collection_participants (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id INTEGER NOT NULL REFERENCES collections(id),
+        user_id       INTEGER NOT NULL REFERENCES users(id),
+        status        TEXT NOT NULL CHECK (status IN ('invited','requested','joined','declined','left','removed')),
+        terms_id      INTEGER REFERENCES collection_terms(id),
+        amount        INTEGER CHECK (amount IS NULL OR amount >= 0),
+        tx_id         INTEGER REFERENCES financial_transactions(id),
+        consent_at    TEXT,
+        decided_by    INTEGER,
+        decided_at    TEXT,
+        reason        TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        UNIQUE (collection_id, user_id)
+    );
+    CREATE INDEX ix_collection_participants_collection ON collection_participants (collection_id, status);
+    CREATE TABLE collection_history (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id INTEGER NOT NULL REFERENCES collections(id),
+        text          TEXT NOT NULL,
+        created_by    INTEGER NOT NULL,
+        created_at    TEXT NOT NULL
+    );
+    CREATE INDEX ix_collection_history_collection ON collection_history (collection_id, id);
+    """)
+
+
+MIGRATIONS.append(_fund_collections)
