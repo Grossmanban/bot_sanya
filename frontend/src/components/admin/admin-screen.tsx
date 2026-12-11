@@ -46,7 +46,8 @@ import { PayoutsSection } from "../finance/payouts-section";
 import { GoalsSection } from "../goals/goals";
 import { EventsAdmin } from "../events/events-admin";
 import { DuelsAdmin } from "./duels-section";
-import { ExportCard, PointsSection, SettingsSection } from "./admin-extra";
+import { ExportCard, PointsSection } from "./admin-extra";
+import { SettingsSection } from "./settings-section";
 import { AssignSection } from "./assign-section";
 import { LimitsSection } from "./limits-section";
 import { LadderSection } from "./ladder-section";
@@ -254,7 +255,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "plus": return <AliceAdmin product="plus" />;
       case "manuals": return <ManualsAdmin />;
       case "broadcast": return <BroadcastSection me={me} />;
-      case "settings": return <SettingsSection />;
+      case "settings": return <SettingsSection onOpenFund={() => setSection("fund")} />;
     }
   }
 

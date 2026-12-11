@@ -367,6 +367,30 @@ def test_stand_opens_as_each_person(conn):
     assert artem and artem[0]["week"]["deducted"] == 10
 
 
+def test_stand_admin_person(conn, monkeypatch):
+    """STAND_ADMIN=1 (11.12): the fourth person — an administrator. He has «Настройки» (the trainer has none at all),
+    but not the owner's parts of it: the rates he only reads and cannot change, «Фонд» is closed."""
+    people = stand.seed(conn, admin=True)
+    monkeypatch.setitem(stand.PEOPLE, "admin", stand.ADMIN)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    as_role = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    assert people["admin"]["role"] == "admin" and validate_init_data(init["admin"], settings.bot_token, 3600)["id"] == 1010
+    me = client.get("/api/me", headers=as_role("admin")).json()
+    assert (me["user"]["role"], me["role_title"]) == ("admin", perms.ROLE_TITLES["admin"])
+    assert {"settings"} <= set(me["capabilities"]) and not {"money", "finance"} & set(me["capabilities"])
+    assert client.get("/api/admin/settings", headers=as_role("trainer")).status_code == 403
+    got = client.get("/api/admin/settings", headers=as_role("admin"))
+    assert got.status_code == 200 and got.json()["settings"]["feed_hide_after_days"] == 7
+    changed = client.patch("/api/admin/settings", headers=as_role("admin"), json={"feed_hide_after_days": 14})
+    assert changed.status_code == 200 and changed.json()["settings"]["feed_hide_after_days"] == 14
+    # the rates are the owner's: an administrator does not even see them and cannot change them
+    assert "rate_base" not in got.json()["settings"] and "rate_base" in client.get(
+        "/api/admin/settings", headers=as_role("owner")).json()["settings"]
+    assert client.patch("/api/admin/settings", headers=as_role("admin"), json={"rate_base": 125}).status_code == 403
+    assert client.get("/api/admin/finance", headers=as_role("admin")).status_code == 403
+
+
 def test_demo_rating(conn):
     """The stand's rating has something to look at: different statuses, balances and achievements (09.12)."""
     people = stand.seed(conn)

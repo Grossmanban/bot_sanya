@@ -1,0 +1,665 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { Archive, ChevronRight, LoaderCircle, RotateCcw } from "lucide-react";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { api, type ScheduleSettings, type SettingsResponse } from "@/lib/api";
+import { WEEKDAYS, plural } from "@/lib/format";
+import { useCan, useProductsEnabled } from "@/lib/caps";
+import { useAction, useLoad } from "@/lib/hooks";
+import { cn } from "@/lib/utils";
+import {
+  AUDIENCES, DEFAULT_OPEN, GROUPS, ROWS, findSettings, type GroupId, type Hit, type Row,
+} from "@/lib/settings-groups";
+import { GlobalLinkCard, HeaderTitleCard, ReasonsCard, TextsCard } from "./templates-section";
+import {
+  A, Block, EXTRA_KEY, Extra, FlashContext, OPEN_KEY, SettingsGroup, SettingsSearch, Toggle, useStoredList,
+} from "./settings-ui";
+
+/** «Настройки» руководителя (ТЗ финансовой системы, §18): folding groups by theme and a search line. Everything that
+ * is saved as a whole — switches, times, rates — is saved by one «Сохранить»: it appears at the bottom of the screen
+ * as soon as something is changed; the cards that save by themselves are the exception. What is open is the person's
+ * choice and is kept between visits; a group with unsaved changes says so even when it is folded. */
+export function SettingsSection({ onOpenFund }: { onOpenFund?: () => void }) {
+  const canRates = useCan("money"); // rates are money: owners only
+  // no refresh on opening the section again: the unsaved switches are kept until «Сохранить»
+  const { data, setData } = useLoad(() => api.admin.settings(), [], false);
+  const [cfg, setCfg] = useState<ScheduleSettings | null>(null);
+  const { busy, run } = useAction();
+  const [confirmUndo, setConfirmUndo] = useState(false);
+  useEffect(() => {
+    if (data) setCfg(data.settings);
+  }, [data]);
+
+  const groups = useMemo(() => GROUPS.filter((g) => canRates || !g.owner), [canRates]);
+  const known = useMemo(() => groups.map((g) => g.id), [groups]);
+  const [open, setOpen] = useStoredList(OPEN_KEY, known, DEFAULT_OPEN);
+  const [extra, setExtra] = useStoredList(EXTRA_KEY, known, []);
+  const [query, setQuery] = useState("");
+  const [flash, setFlash] = useState<string | null>(null);
+
+  const changed = useMemo(() => {
+    const keys = new Set<string>();
+    if (cfg && data) {
+      for (const k of Object.keys(cfg) as (keyof ScheduleSettings)[]) {
+        if (JSON.stringify(cfg[k]) !== JSON.stringify(data.settings[k])) keys.add(k);
+      }
+    }
+    return keys;
+  }, [cfg, data]);
+  const hits = useMemo(() => findSettings(query, !!canRates).slice(0, 12), [query, canRates]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 3000);
+    return () => clearTimeout(t);
+  }, [flash]);
+
+  function pick(h: Hit) {
+    setOpen((list) => (list.includes(h.group) ? list : [...list, h.group]));
+    if (h.extra) setExtra((list) => (list.includes(h.group) ? list : [...list, h.group]));
+    setQuery("");
+    // the row comes together with its group — look for it once the screen has drawn it; a row that shows only
+    // while its main switch is on is replaced by that switch
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = document.getElementById(`setting-${h.anchor}`) ?? (h.parent ? document.getElementById(`setting-${h.parent}`) : null);
+      if (!el) return;
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setFlash(el.id.slice("setting-".length));
+    }));
+  }
+
+  if (!cfg || !data) return <Skeleton className="h-96 rounded-3xl" />;
+  const set = (patch: Partial<ScheduleSettings>) => setCfg({ ...cfg, ...patch });
+
+  async function save() {
+    try {
+      const res = await run("save", () => api.admin.saveSettings(cfg!), "Настройки сохранены");
+      // the saved state becomes the reference too: «dirty» is counted against it. Earlier the reference stayed
+      // the one loaded on open — the button did not go out after saving and «Всё сохранено» lied on a toggle back
+      if (res) {
+        setCfg(res.settings);
+        setData((d) => (d ? { ...d, settings: res.settings } : d));
+      }
+    } catch {
+      /* toast shown */
+    }
+  }
+
+  const isOpen = (id: GroupId) => open.includes(id);
+  const toggle = (id: GroupId) => setOpen((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+  const isExtra = (id: GroupId) => extra.includes(id);
+  const toggleExtra = (id: GroupId) => setExtra((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+  const touched = (id: GroupId) => (GROUPS.find((g) => g.id === id)?.keys ?? []).some((k) => changed.has(k));
+  const changedGroups = groups.filter((g) => touched(g.id)).map((g) => g.title);
+  const dirty = changed.size > 0;
+
+  /** An automatic message: the switch, and under it — while it is on — when and to whom. */
+  const message = (r: Row) => {
+    const on = cfg[r.enabled] as boolean;
+    return (
+      <li key={r.enabled} className="space-y-3 py-3 first:pt-0 last:pb-0">
+        <A k={r.enabled}>
+          <label className="flex cursor-pointer items-start gap-4">
+            <span className="flex-1">
+              <span className="block font-medium">{r.title}</span>
+              <span className="block text-sm text-muted-foreground">{r.text}</span>
+            </span>
+            <Switch checked={on} onCheckedChange={(v) => set({ [r.enabled]: v,
+              ...(r.days && v && !cfg[r.days] ? { [r.days]: 3 } : {}) } as Partial<ScheduleSettings>)} />
+          </label>
+        </A>
+        {on && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {r.weekday && (
+              <select className="h-10 rounded-xl border-0 bg-muted px-3 outline-none" value={cfg[r.weekday] as number}
+                      onChange={(e) => set({ [r.weekday!]: Number(e.target.value) } as Partial<ScheduleSettings>)}>
+                {WEEKDAYS.map((w, i) => (
+                  <option key={w} value={i}>{w}</option>
+                ))}
+              </select>
+            )}
+            {r.days && (
+              <label className="flex items-center gap-2 text-muted-foreground">
+                не меньше
+                <select className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground outline-none" value={(cfg[r.days] as number) || 3}
+                        onChange={(e) => set({ [r.days!]: Number(e.target.value) } as Partial<ScheduleSettings>)}>
+                  {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+                {plural((cfg[r.days] as number) || 3, "дня", "дней", "дней")} в неделю,
+              </label>
+            )}
+            {r.fixedDay && <span className="text-muted-foreground">{r.fixedDay}</span>}
+            {r.time && r.deadline && <span className="text-muted-foreground">напомнить в</span>}
+            {r.time && (
+              <input type="time" className="h-10 rounded-xl border-0 bg-muted px-3 tabular outline-none" value={cfg[r.time] as string}
+                     onChange={(e) => e.target.value && set({ [r.time!]: e.target.value } as Partial<ScheduleSettings>)} />
+            )}
+            {r.deadline && (
+              <label className="flex items-center gap-2 text-muted-foreground">
+                срок до
+                <input type="time" className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground tabular outline-none"
+                       value={cfg[r.deadline] as string}
+                       onChange={(e) => e.target.value && set({ [r.deadline!]: e.target.value } as Partial<ScheduleSettings>)} />
+              </label>
+            )}
+            {r.delay && (
+              <label className="flex items-center gap-2 text-muted-foreground">
+                через
+                <input inputMode="numeric" className="h-10 w-16 rounded-xl border-0 bg-muted text-center text-foreground tabular outline-none"
+                       value={String(cfg[r.delay])}
+                       onChange={(e) => set({ [r.delay!]: Math.min(240, Number(e.target.value.replace(/\D/g, "") || 0)) } as Partial<ScheduleSettings>)} />
+                мин после конца смены
+              </label>
+            )}
+            {r.lead && (
+              <label className="flex items-center gap-2 text-muted-foreground">
+                за
+                <select className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground outline-none" value={cfg[r.lead] as number}
+                        onChange={(e) => set({ [r.lead!]: Number(e.target.value) } as Partial<ScheduleSettings>)}>
+                  {[30, 60, 120, 180, 240, 360].map((m) => (
+                    <option key={m} value={m}>{m < 60 ? `${m} мин` : `${m / 60} ч`}</option>
+                  ))}
+                </select>
+                до срока сдачи
+              </label>
+            )}
+            {r.audience && (
+              <select className="h-10 rounded-xl border-0 bg-muted px-3 outline-none" value={cfg[r.audience] as string}
+                      onChange={(e) => set({ [r.audience!]: e.target.value } as Partial<ScheduleSettings>)}>
+                {AUDIENCES.map((a) => (
+                  <option key={a.value} value={a.value}>{a.label}</option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  const main = ROWS.filter((r) => !r.extra);
+  const rare = ROWS.filter((r) => r.extra);
+  const days = cfg.team_limit_days ?? [null, null, null, null, null, null, null];
+
+  return (
+    <FlashContext.Provider value={flash}>
+      <div className="space-y-4">
+        <SettingsSearch hits={hits} query={query} onQuery={setQuery} onPick={pick} />
+        <p className="px-1 text-sm text-muted-foreground">
+          Настройки собраны по темам. Поменяли переключатель — внизу экрана появится «Сохранить».
+        </p>
+
+        <SettingsGroup id="app" open={isOpen("app")} onToggle={() => toggle("app")} changed={touched("app")}
+                       title="Приложение" hint="Надпись и кнопка в шапке, снег, архив ленты">
+          <A k="header-title"><HeaderTitleCard bare /></A>
+          <A k="global-link"><GlobalLinkCard bare /></A>
+          <Block>
+            <Toggle k="festive_theme" label="Снег поверх экранов" checked={!!cfg.festive_theme}
+                    text="Новогоднее настроение: мягкий снег поверх экранов приложения у всех; после праздников выключите."
+                    onChange={(v) => set({ festive_theme: v })} />
+          </Block>
+          <Extra open={isExtra("app")} onToggle={() => toggleExtra("app")}>
+            <A k="feed_hide_after_days">
+              <div className="space-y-3">
+                <span className="block font-medium">Архив целей и событий</span>
+                <span className="block text-sm text-muted-foreground">
+                  {cfg.feed_hide_after_days
+                    ? `Завершённые уходят из ленты в «Архив» через ${cfg.feed_hide_after_days} ${plural(cfg.feed_hide_after_days, "день", "дня", "дней")} после окончания.`
+                    : "Завершённые уходят в «Архив» сразу после окончания."}
+                  {" "}Скрыть или вернуть вручную — глазом в «Целях» и «Событиях».
+                </span>
+                <select aria-label="Через сколько дней в архив" className="h-11 w-full rounded-xl border-0 bg-muted px-3 outline-none"
+                        value={cfg.feed_hide_after_days} onChange={(e) => set({ feed_hide_after_days: Number(e.target.value) })}>
+                  {[0, 1, 2, 3, 5, 7, 14, 30].map((d) => <option key={d} value={d}>{d === 0 ? "сразу" : `${d} дн.`}</option>)}
+                </select>
+              </div>
+            </A>
+          </Extra>
+        </SettingsGroup>
+
+        <SettingsGroup id="notify" open={isOpen("notify")} onToggle={() => toggle("notify")} changed={touched("notify")}
+                       title="Уведомления и напоминания" hint="Что и когда бот пишет сотрудникам и руководителям">
+          <Block title="Автоматические сообщения">
+            <p className="text-sm text-muted-foreground">Время московское. Каждое сообщение уходит один раз в день.</p>
+            <ul className="divide-y divide-border/60">{main.map(message)}</ul>
+          </Block>
+          <Block title="Служебные уведомления">
+            <p className="text-sm text-muted-foreground">
+              «Встал в график», «взял выходной», заявки на изменение профиля и другие служебные — руководителям и
+              тренерам. Карточки, где нужно решение (срочная заявка, финальная отмена, штраф, заявка на регистрацию),
+              всегда приходят сразу.
+            </p>
+            <Toggle k="staff_digest_enabled" label="Группировать в сводку" checked={cfg.staff_digest_enabled}
+                    onChange={(v) => set({ staff_digest_enabled: v })} />
+            {cfg.staff_digest_enabled && (
+              <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                сводка не чаще, чем
+                <select className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground outline-none"
+                        aria-label="Как часто присылать сводку" value={cfg.staff_digest_every_min}
+                        onChange={(e) => set({ staff_digest_every_min: Number(e.target.value) })}>
+                  {[[15, "раз в 15 мин"], [30, "раз в 30 мин"], [60, "раз в час"], [120, "раз в 2 часа"],
+                    [180, "раз в 3 часа"], [360, "раз в 6 часов"], [720, "раз в 12 часов"], [1440, "раз в сутки"]]
+                    .map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </label>
+            )}
+            <Toggle k="staff_digest_silent" label="Без звука" checked={cfg.staff_digest_silent}
+                    text="Служебные уведомления приходят без звука и вибрации." onChange={(v) => set({ staff_digest_silent: v })} />
+            <Toggle k="staff_digest_quiet" label="Тихие часы" checked={cfg.staff_digest_quiet}
+                    text="Ночью сводка только копится — всё придёт одним сообщением утром." onChange={(v) => set({ staff_digest_quiet: v })} />
+            {cfg.staff_digest_quiet && (
+              <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                {/* 10.12: «до» travels with its field — on a narrow screen «до» stayed at the end of the first line */}
+                <span className="flex items-center gap-2">с
+                  <input type="time" aria-label="Начало тихих часов" className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground tabular outline-none"
+                         value={cfg.staff_digest_quiet_from}
+                         onChange={(e) => e.target.value && set({ staff_digest_quiet_from: e.target.value })} />
+                </span>
+                <span className="flex items-center gap-2">до
+                  <input type="time" aria-label="Конец тихих часов" className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground tabular outline-none"
+                         value={cfg.staff_digest_quiet_to}
+                         onChange={(e) => e.target.value && set({ staff_digest_quiet_to: e.target.value })} />
+                </span>
+              </div>
+            )}
+          </Block>
+          <Extra open={isExtra("notify")} onToggle={() => toggleExtra("notify")}>
+            <ul className="divide-y divide-border/60">{rare.map(message)}</ul>
+            <A k="archive"><ArchiveCard archive={data.archive} /></A>
+          </Extra>
+        </SettingsGroup>
+
+        <SettingsGroup id="work" open={isOpen("work")} onToggle={() => toggle("work")} changed={touched("work")}
+                       title="График и работа" hint="Что видят сотрудники в «Графике», точки">
+          <Block title="Коллеги в «Графике»">
+            <Toggle k="show_colleague_names" label="Имена коллег в графике" checked={cfg.show_colleague_names}
+                    text={cfg.show_colleague_names
+                      ? "Сотрудники видят, кто ещё выходит в их день."
+                      : "Сотрудники видят только, сколько человек выходит. Руководители видят имена всегда."}
+                    onChange={(v) => set({ show_colleague_names: v })} />
+            {/* 08.12: two more independent toggles — colleagues' times and points */}
+            <Toggle k="hide_colleague_times" label="Скрывать время начала работы" checked={cfg.hide_colleague_times}
+                    text={cfg.hide_colleague_times
+                      ? "Сотрудники не видят, во сколько выходят коллеги. Руководители видят время всегда."
+                      : "Сотрудники видят время начала и конца смен коллег."}
+                    onChange={(v) => set({ hide_colleague_times: v })} />
+            <Toggle k="hide_colleague_locations" label="Скрывать рабочие точки" checked={cfg.hide_colleague_locations}
+                    text={cfg.hide_colleague_locations
+                      ? "Сотрудники не видят, на какой точке работают коллеги, и занятость точек. Руководители видят точки всегда."
+                      : "Сотрудники видят точки коллег и занятость мест."}
+                    onChange={(v) => set({ hide_colleague_locations: v })} />
+          </Block>
+          {/* 19.11: the point of a shift is the manager's to assign — «Смены → Распределение по точкам» */}
+          <Toggle k="shift_point_locked" label="Запретить самостоятельно выбирать точку" checked={cfg.shift_point_locked}
+                  text={<>
+                    {cfg.shift_point_locked
+                      ? "Сотрудник записывается на день без точки и видит: «Выбор точки недоступен: точку назначит ваш тренер/инструктор». Точку назначает тренер или инструктор в «Смены → Распределение по точкам» и может отправить график кнопкой."
+                      : "Сейчас сотрудник сам выбирает точку при записи на смену. С запретом он записывается без точки, а точку назначает тренер или инструктор в «Смены → Распределение по точкам»."}
+                    {" "}На руководителей и админку не действует.
+                  </>}
+                  onChange={(v) => set({ shift_point_locked: v })} />
+          {/* 11.12: while this is on the system rates the points; the manager's own ratings wait in «Точки» */}
+          <Toggle k="points_auto_rating" label="Автоматическая оценка точек" checked={cfg.points_auto_rating}
+                  text={cfg.points_auto_rating
+                    ? "Оценку точкам по дням недели ставит система по последним 90 дням: план на 90 % и выше — «хорошая», от 70 % — «средняя», ниже — «плохая»; меньше трёх выходов за день недели — мало данных. Ваши оценки сохранены и вернутся, когда выключите тумблер."
+                    : "Оценки точкам по дням недели ставите вы в «Точки» — статистика подсказывает. С тумблером их ставит система сама, а ваши ждут."}
+                  onChange={(v) => set({ points_auto_rating: v })} />
+          <Extra open={isExtra("work")} onToggle={() => toggleExtra("work")}>
+            <A k="analytics_tolerance_hours">
+              <div className="space-y-3">
+                <span className="block font-medium">Аналитика: погрешность времени</span>
+                <span className="block text-sm text-muted-foreground">
+                  Сколько часов вычитать из времени сдачи отчёта при расчёте производительности (ед/час) — на оформление и отправку.
+                  0 — погрешность выключена.
+                </span>
+                <select aria-label="Погрешность, часов" className="h-11 w-full rounded-xl border-0 bg-muted px-3 outline-none"
+                        value={cfg.analytics_tolerance_hours ?? 0} onChange={(e) => set({ analytics_tolerance_hours: Number(e.target.value) })}>
+                  {[0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4].map((h) => <option key={h} value={h}>{h === 0 ? "выключена" : `${h} ч`}</option>)}
+                </select>
+              </div>
+            </A>
+          </Extra>
+        </SettingsGroup>
+
+        {/* 01.12: team daily volume limits — the whole team's ceiling per day, exceptions via «Смены → Лимиты» */}
+        <SettingsGroup id="limits" open={isOpen("limits")} onToggle={() => toggle("limits")} changed={touched("limits")}
+                       title="Лимиты и карьера" hint="Потолок объёма на день, LADDER и LP">
+          <Block title="Командные лимиты объёма">
+            <p className="text-sm text-muted-foreground">
+              Максимум штук на день для всей команды в «Графике». Недельный лимит — сумма дневных, считается сам.
+              При нуле свободного объёма обычная запись закрывается, сотрудник может запросить индивидуальное
+              разрешение («Смены → Лимиты»). Если снизить лимит ниже уже набранного — записи не трогаются,
+              превышение видно в «Графике».
+            </p>
+            <div className="space-y-4">
+              <div className="space-y-4">
+                <Toggle k="team_limits_enabled" label="Включить лимиты" checked={cfg.team_limits_enabled}
+                        onChange={(v) => set({ team_limits_enabled: v })} />
+                {cfg.team_limits_enabled && (
+                  <>
+                    <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                      Лимит на день (общий)
+                      <input inputMode="numeric" className="h-10 w-24 rounded-xl border-0 bg-muted text-center text-foreground tabular outline-none"
+                             value={String(cfg.team_daily_limit)}
+                             onChange={(e) => set({ team_daily_limit: Math.max(1, Math.min(100000, Number(e.target.value.replace(/\D/g, "") || 0))) })} />
+                      шт.
+                    </label>
+                    <div className="space-y-1.5">
+                      <span className="text-sm text-muted-foreground">Свои лимиты по дням недели (пусто — общий)</span>
+                      <div className="grid grid-cols-7 gap-1.5">
+                        {["пн", "вт", "ср", "чт", "пт", "сб", "вс"].map((w, i) => (
+                          <label key={w} className="space-y-1 text-center text-xs text-muted-foreground">
+                            {w}
+                            <input inputMode="numeric" placeholder="—"
+                                   className="h-10 w-full rounded-xl border-0 bg-muted text-center text-foreground tabular outline-none"
+                                   value={days[i] == null ? "" : String(days[i])}
+                                   onChange={(e) => {
+                                     const raw = e.target.value.replace(/\D/g, "").slice(0, 6);
+                                     const next = [...days];
+                                     next[i] = raw ? Math.max(1, Number(raw)) : null;
+                                     set({ team_limit_days: next.every((v) => v == null) ? null : next });
+                                   }} />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-sm text-muted-foreground">
+                      Лимит на неделю: <b className="tabular text-foreground">
+                        {(cfg.team_limit_days ?? Array.from({ length: 7 }, () => cfg.team_daily_limit))
+                          .reduce((s: number, v) => s + (v ?? cfg.team_daily_limit), 0)} шт.
+                      </b>
+                    </p>
+                    <Toggle k="team_limits_show_remaining" label="Показывать доступный объём сотрудникам" checked={cfg.team_limits_show_remaining}
+                            text="Выкл — цифры остатка видят только владелец и админы; ограничения продолжают работать."
+                            onChange={(v) => set({ team_limits_show_remaining: v })} />
+                  </>
+                )}
+              </div>
+            </div>
+          </Block>
+          {/* 01.12 LADDER: the career system and the two independent leaderboard protections (docs/tz-ladder.md) */}
+          <Block title="LADDER — статусы и LP">
+            <p className="text-sm text-muted-foreground">
+              Карьерные статусы BROKE…PRIME, баллы LP, рейтинг и достижения. Выключено по умолчанию.
+              Управление — «Карьера → LADDER» и «LP», право «Управление LP» — в карточке «Команды».
+            </p>
+            <div className="space-y-4">
+              <div className="space-y-4">
+                <Toggle k="ladder_enabled" label="Включить LADDER" checked={cfg.ladder_enabled}
+                        onChange={(v) => set({ ladder_enabled: v })} />
+                {cfg.ladder_enabled && (
+                  <>
+                    <Toggle k="ladder_block_profiles" label="Запретить переход в профиль из рейтинга" checked={cfg.ladder_block_profiles}
+                            text="ФИО, статус и LP видны, но открыть профиль нельзя." onChange={(v) => set({ ladder_block_profiles: v })} />
+                    <Toggle k="ladder_hide_names" label="Скрыть ФИО в рейтинге" checked={cfg.ladder_hide_names}
+                            text="Вместо имени — «Сотрудник №N». Оба переключателя независимы." onChange={(v) => set({ ladder_hide_names: v })} />
+                    <Toggle k="ladder_group_tags" label="Статусные теги в Telegram-группах" checked={cfg.ladder_group_tags}
+                            text="Боту нужно право «Управление тегами» (can_manage_tags) в каждой группе." onChange={(v) => set({ ladder_group_tags: v })} />
+                  </>
+                )}
+              </div>
+            </div>
+          </Block>
+        </SettingsGroup>
+
+        <SettingsGroup id="training" open={isOpen("training")} onToggle={() => toggle("training")} changed={touched("training")}
+                       title="Обучение и группы" hint="Стажировка, второй этап, группы состава">
+          <Block title="Стажировка и второй этап">
+            <p className="text-sm text-muted-foreground">
+              Сколько единиц к оплате нужно для проверки. Стажировка — учебные смены, они не оплачиваются; второй этап — рабочие
+              смены после стажировки. Засчитывается то количество, которое администратор подтвердил в отчётах.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              {([["internship_units", "Стажировка, ед."], ["second_stage_units", "Второй этап, ед."], ["training_cancel_limit", "Предупреждать после отмен обучения"]] as const).map(([k, label]) => (
+                <label key={k} className="space-y-1">
+                  <span className="text-xs text-muted-foreground">{label}</span>
+                  <input inputMode="numeric" aria-label={label} className="h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] tabular outline-none focus:ring-2 focus:ring-ring/25"
+                         value={cfg[k] || ""} onChange={(e) => set({ [k]: Number(e.target.value.replace(/\D/g, "").slice(0, 5)) || 0 } as Partial<ScheduleSettings>)} />
+                </label>
+              ))}
+            </div>
+          </Block>
+          <Block title="Группы «Предзакреп» и «Основная команда»">
+            <p className="text-sm text-muted-foreground">
+              С какого подтверждённого рабочего дня — в основную команду; сверка членства раз в день; автоматические личные приглашения
+              (каждому — один раз на группу).
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-xs text-muted-foreground">Основная команда с, дней</span>
+                <input inputMode="numeric" aria-label="Основная команда с, дней" value={cfg.main_team_days || ""}
+                       onChange={(e) => set({ main_team_days: Number(e.target.value.replace(/\D/g, "").slice(0, 3)) || 0 })}
+                       className="h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] tabular outline-none focus:ring-2 focus:ring-ring/25" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs text-muted-foreground">Сверка в</span>
+                <input type="time" aria-label="Сверка в" value={cfg.groups_check_time}
+                       onChange={(e) => set({ groups_check_time: e.target.value })}
+                       className="h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] tabular outline-none focus:ring-2 focus:ring-ring/25" />
+              </label>
+            </div>
+            <Toggle k="groups_auto_invite" label="Приглашать автоматически" checked={cfg.groups_auto_invite}
+                    onChange={(v) => set({ groups_auto_invite: v })} />
+          </Block>
+        </SettingsGroup>
+
+        <SettingsGroup id="referral" open={isOpen("referral")} onToggle={() => toggle("referral")} changed={touched("referral")}
+                       title="Реферальная программа" hint="Как часто меняются ссылки">
+          <A k="link_ttl_minutes">
+            <div className="space-y-3">
+              <span className="block font-medium">Реферальные ссылки меняются</span>
+              <span className="block text-sm text-muted-foreground">
+                Старая ссылка и её QR-код перестают работать — у сотрудника в «Мои рефералы» таймер до смены.
+              </span>
+              <select aria-label="Как часто меняются ссылки" className="h-11 w-full rounded-xl border-0 bg-muted px-3 outline-none"
+                      value={cfg.link_ttl_minutes} onChange={(e) => set({ link_ttl_minutes: Number(e.target.value) })}>
+                {[[30, "раз в 30 мин"], [60, "раз в час"], [180, "раз в 3 ч"], [720, "раз в 12 ч"], [1440, "раз в сутки"], [10080, "раз в неделю"]]
+                  .map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </div>
+          </A>
+        </SettingsGroup>
+
+        {canRates && (
+          <SettingsGroup id="money" open={isOpen("money")} onToggle={() => toggle("money")} changed={touched("money")}
+                         title="Ставки и расчёты" hint="За штуку, комиссии, налог на лень">
+            <A k="rate_base"><RatesCard cfg={cfg} set={set} /></A>
+          </SettingsGroup>
+        )}
+
+        <SettingsGroup id="texts" open={isOpen("texts")} onToggle={() => toggle("texts")} changed={touched("texts")}
+                       title="Тексты и шаблоны" hint="Тексты сообщений бота, шаблоны причин">
+          {/* the lists stretch to the group's edges; the wrapper takes their width so the search's outline hugs them */}
+          <A k="texts" className="-mx-5 px-5 md:-mx-6 md:px-6"><TextsCard bare /></A>
+          <A k="reasons" className="-mx-5 px-5 md:-mx-6 md:px-6"><ReasonsCard bare /></A>
+        </SettingsGroup>
+
+        {canRates && (
+          <SettingsGroup id="fund" open={isOpen("fund")} onToggle={() => toggle("fund")} changed={touched("fund")}
+                         title="Финансовая система" hint="Учёт денег компании — в разделе «Фонд»">
+            <A k="fund-link">
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground">
+                  Учёт денег компании — отдельный закрытый раздел. Источники пополнения, проценты, распределение по бюджетам,
+                  цель резерва и выключатель системы находятся там.
+                </p>
+                <Button variant="secondary" className="press h-11 rounded-xl" onClick={onOpenFund}>
+                  Открыть «Фонд» <ChevronRight />
+                </Button>
+              </div>
+            </A>
+          </SettingsGroup>
+        )}
+
+        {dirty && (
+          // two rows: with the buttons beside it the text got a strip of 85 px and broke into four lines
+          <section className="sticky bottom-28 z-10 space-y-2.5 rounded-3xl bg-hero p-3 pl-5 text-hero-foreground shadow-lift-strong lg:bottom-4">
+            <p className="text-[15px] font-semibold leading-tight">
+              Несохранённые изменения
+              {changedGroups.length === 1 && <span className="block text-xs font-normal leading-snug text-hero-muted">в разделе «{changedGroups[0]}»</span>}
+              {changedGroups.length > 1 && <span className="block text-xs font-normal leading-snug text-hero-muted">в {changedGroups.length} разделах</span>}
+            </p>
+            <div className="flex gap-2">
+              <Button variant="ghost" className="press h-11 min-w-0 flex-1 rounded-xl px-3 text-hero-muted hover:bg-white/10 hover:text-hero-foreground"
+                      onClick={() => setConfirmUndo(true)}>Отменить</Button>
+              <Button className="press h-11 min-w-0 flex-1 rounded-xl bg-white px-4 font-semibold text-hero hover:bg-white/90" disabled={!!busy} onClick={save}>
+                {busy === "save" && <LoaderCircle className="animate-spin" />} Сохранить
+              </Button>
+            </div>
+          </section>
+        )}
+      </div>
+
+      <AlertDialog open={confirmUndo} onOpenChange={setConfirmUndo}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Вернуть как было?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {changedGroups.length === 1
+                ? <>Несохранённые изменения в разделе «{changedGroups[0]}» пропадут — останутся те настройки, что сохранены сейчас.</>
+                : <>Несохранённые изменения в {changedGroups.length} разделах ({changedGroups.join(", ")}) пропадут — останутся те настройки, что сохранены сейчас.</>}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-xl">Оставить изменения</AlertDialogCancel>
+            <AlertDialogAction className="rounded-xl"
+                               onClick={() => { setCfg(data.settings); setConfirmUndo(false); }}>
+              Вернуть как было
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </FlashContext.Provider>
+  );
+}
+
+const ARCHIVE_TAGS = ["#нарушение", "#штраф", "#бонус", "#блок", "#пауза", "#роль", "#доступ", "#отчёт", "#выплата"];
+
+function ArchiveCard({ archive }: { archive: SettingsResponse["archive"] }) {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-start gap-3">
+        <span className={cn("grid size-10 shrink-0 place-items-center rounded-xl",
+          archive.connected ? "bg-go-soft text-go" : "bg-muted text-muted-foreground")}>
+          <Archive className="size-5" strokeWidth={1.8} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="font-medium">Архивная группа</h3>
+          <p className="text-sm text-muted-foreground">
+            {archive.connected
+              ? `Подключена: ${archive.title || "группа"}. Сюда уходят деньги, статусы и дисциплина.`
+              : "Не подключена. События сохраняются в журнале и начнут уходить в группу после подключения."}
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {ARCHIVE_TAGS.map((t) => (
+          <span key={t} className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">{t}</span>
+        ))}
+      </div>
+      {!archive.connected && (
+        <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>Создайте закрытую группу и добавьте в неё бота.</li>
+          <li>Владелец отправляет в группе команду <code className="rounded bg-muted px-1.5 py-0.5 text-foreground">/archive_here</code>.</li>
+          <li>Отключить — <code className="rounded bg-muted px-1.5 py-0.5 text-foreground">/archive_off</code> там же.</li>
+        </ol>
+      )}
+    </div>
+  );
+}
+
+type RateKey = "rate_base" | "rate_lazy" | "lazy_threshold" | "lazy_day_tolerance" | "trainer_commission" | "instructor_commission" | "piece_cap"
+  | "revenue_per_piece" | "alice_rate" | "plus_rate";
+const RATES: { key: RateKey; label: string; unit: string }[] = [
+  { key: "rate_base", label: "Ставка", unit: "₽ за шт." },
+  { key: "rate_lazy", label: "Налог на лень: ставка", unit: "₽ за шт." },
+  { key: "lazy_threshold", label: "Налог на лень, если меньше", unit: "шт. за день" },
+  { key: "lazy_day_tolerance", label: "Налог на лень: допуск выдачи команды", unit: "% недобора — в пределах нормы" },
+  { key: "trainer_commission", label: "Тренеру с объёма сети", unit: "₽ за шт." },
+  { key: "instructor_commission", label: "Инструктору с его людей", unit: "₽ за шт." },
+  { key: "piece_cap", label: "Предел за штуку", unit: "₽ — ставка + тренер + инструктор" },
+  { key: "revenue_per_piece", label: "Доход бизнеса за штуку", unit: "₽ — для заработка владельца" },
+  { key: "alice_rate", label: "«Яндекс Алиса» за выполнение", unit: "₽ — проведённые выплаты не меняются" },
+  { key: "plus_rate", label: "«Яндекс Плюс» за выполнение", unit: "₽ — проведённые выплаты не меняются" },
+];
+
+/** Piece rates (ТЗ 11.1): used by cards, stats, Excel and as defaults in the payout wizard. */
+function RatesCard({ cfg, set }: { cfg: ScheduleSettings; set: (p: Partial<ScheduleSettings>) => void }) {
+  const [resetting, setResetting] = useState(false);
+  const { busy, run } = useAction();
+  const productsOn = useProductsEnabled();  // 18.11: the products are off — their rates are hidden
+  return (
+    <div className="space-y-4">
+      <h3 className="font-medium">Ставки</h3>
+      <p className="text-sm text-muted-foreground">
+        Сохраняются кнопкой «Сохранить» — она появится внизу экрана, как только измените значение. В мастере выплаты их можно изменить для одной выплаты.
+      </p>
+      {/* 11.12: on a narrow phone (360 px) one column — «₽ за шт.» does not fit beside the field in a half-width column */}
+      <div className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2">
+        {RATES.filter((r) => productsOn || (r.key !== "alice_rate" && r.key !== "plus_rate")).map((r) => {
+          // 10.12: a short unit stands beside the field on one line, a long explanation goes under it — before,
+          // «₽ за шт.» was broken into «₽ за / шт.» by the narrow column
+          const beside = r.unit.length <= 8;
+          return (
+            <label key={r.key} className="space-y-1.5">
+              <span className="block text-xs text-muted-foreground">{r.label}</span>
+              <span className="flex items-center gap-2">
+                <input inputMode="numeric" className="h-11 w-24 rounded-xl border-0 bg-muted px-3 tabular outline-none focus:ring-2 focus:ring-ring/25"
+                       value={String(cfg[r.key])}
+                       onChange={(e) => set({ [r.key]: Math.min(r.key === "lazy_day_tolerance" ? 100 : 100000, Number(e.target.value.replace(/\D/g, "") || 0)) } as Partial<ScheduleSettings>)} />
+                {beside && <span className="whitespace-nowrap text-sm text-muted-foreground">{r.unit}</span>}
+              </span>
+              {!beside && <span className="block text-xs leading-snug text-muted-foreground">{r.unit}</span>}
+            </label>
+          );
+        })}
+      </div>
+      <p className={cn("text-xs", Math.max(0, cfg.piece_cap - cfg.rate_base) === 0 ? "font-semibold text-cancel" : "text-muted-foreground")}>
+        Дельта тренеру/инструктору: {Math.max(0, cfg.piece_cap - cfg.rate_base)} ₽ за штуку = предел {cfg.piece_cap} − ставка {cfg.rate_base}.
+        {Math.max(0, cfg.piece_cap - cfg.rate_base) === 0 &&
+          " Тренерских не будет: «Предел за штуку» должен быть больше ставки (например, 150 ₽ при ставке 120 ₽ — дельта 30 ₽)."}
+      </p>
+      {/* 18.11: a threshold change must not rewrite the past — wipe the pools and count from today on */}
+      <A k="lazy-reset">
+        <Button variant="ghost" size="sm" className="press h-9 rounded-xl px-3 text-wait hover:bg-wait-soft hover:text-wait"
+                disabled={!!busy} onClick={() => setResetting(true)}>
+          {busy === "lazy-reset" ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Сбросить копилки налога на лень всем
+        </Button>
+      </A>
+      <AlertDialog open={resetting} onOpenChange={setResetting}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Сбросить копилки всем?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Накопленные штуки налога на лень обнулятся у всех, считать будет с сегодняшнего дня по текущему порогу.
+              Нужно после смены порога, чтобы прошлое не пересчитывалось. Действие необратимо.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+            <AlertDialogAction className="rounded-xl"
+                               onClick={async (e) => {
+                                 e.preventDefault();
+                                 try {
+                                   if (await run("lazy-reset", (k) => api.admin.resetLazyPool(k), "Копилки обнулены — считаем с сегодняшнего дня")) {
+                                     setResetting(false);
+                                   }
+                                 } catch { /* toast shown */ }
+                               }}>
+              Сбросить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ with a stub of Telegram.WebApp, so the app opens outside Telegram exactly as the
     python scripts/stand.py            # from backend/; the image or FRONTEND_DIST must hold the built frontend
 
 Open http://127.0.0.1:8090/?as=employee (also `trainer`, `owner`); the person is remembered by the browser.
+STAND_ADMIN=1 adds a fourth person — an administrator (`?as=admin`): «Настройки» without the owner's groups, «Фонд» closed.
 Nothing here touches production: the bot token is a dummy, polling is off, the database is a temporary file.
 In Docker — the image built from the repository Dockerfile:
 
@@ -53,6 +54,9 @@ PEOPLE = {
     "trainer": {"id": 1006, "first_name": "Вера", "last_name": "Кузнецова", "username": "vera_k"},
     "employee": {"id": 1001, "first_name": "Артём", "last_name": "Соколов", "username": "artem_s"},
 }
+# the fourth one, only with STAND_ADMIN=1 (11.12): the trainer has no «Настройки» at all, so the view without the
+# owner's groups («Ставки и расчёты», «Финансовая система») can be looked at only as an administrator
+ADMIN = {"id": 1010, "first_name": "Игорь", "last_name": "Смирнов", "username": "igor_s"}
 
 
 class SilentBot:
@@ -68,10 +72,11 @@ class SilentBot:
         return SimpleNamespace(message_id=1)
 
 
-def seed(conn) -> dict:
+def seed(conn, admin: bool = False) -> dict:
     """A plausible week around today: two worked days, a shift today without a report, one tomorrow, a day off,
     a full day with a pending request, two shifts next week. The team fills the day limit (120): two days ago and
-    the day after tomorrow are full, yesterday and today are nearly full. Returns the three people."""
+    the day after tomorrow are full, yesterday and today are nearly full. Returns the three people (with `admin` —
+    and the administrator)."""
     today = svc.today_local()
 
     def day(n: int) -> date:
@@ -329,7 +334,20 @@ def seed(conn) -> dict:
     fund_demo(conn, owner, day)                                              # «Фонд»: the owner's finance section
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)
-    return {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}
+    people = {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}
+    if admin:
+        people["admin"] = add_admin(conn)
+    return people
+
+
+def add_admin(conn) -> dict:
+    """The stand's administrator (STAND_ADMIN=1): settings without the owner's groups, no rates, «Фонд» is closed."""
+    user, _ = svc.create_registration(conn, ADMIN["id"], ADMIN["username"], ADMIN["first_name"], ADMIN["last_name"])
+    user, _ = svc.decide_registration(conn, user["id"], True, 999)
+    conn.execute("UPDATE users SET work_status = 'working', work_status_at = ?, notify_reminders = 1, role = 'admin' "
+                 "WHERE id = ?", (svc.now_iso(), user["id"]))
+    conn.commit()
+    return svc.get_user(conn, user["id"])
 
 
 def receipt_png(variant: int = 0) -> bytes:
@@ -595,14 +613,18 @@ class StandApp:
 
 def main() -> None:
     conn = connect(os.environ["DB_PATH"])
-    seed(conn)
+    with_admin = os.environ.get("STAND_ADMIN") == "1"
+    seed(conn, admin=with_admin)
+    if with_admin:
+        PEOPLE["admin"] = ADMIN  # the stub signs the init data of exactly these people
     # the «New Year mood» is on on the stand so that it can be looked at (STAND_SNOW=0 turns it off); the seed
     # itself leaves it off — the tests check that it is off by default
     if os.environ.get("STAND_SNOW", "1") != "0":
         app_settings.update(conn, {"festive_theme": True})
     app = StandApp(create_app(conn, Notifier(SilentBot(), conn), "stand_bot"), stub_script())
     host, port = os.environ.get("STAND_HOST", "0.0.0.0"), int(os.environ.get("STAND_PORT", "8090"))
-    print(f"stand: http://127.0.0.1:{port}/?as=employee  (trainer, owner) · demo database in {WORK}", flush=True)
+    who = "trainer, owner, admin" if with_admin else "trainer, owner"
+    print(f"stand: http://127.0.0.1:{port}/?as=employee  ({who}) · demo database in {WORK}", flush=True)
     uvicorn.run(app, host=host, port=port, log_level="warning")
 
 

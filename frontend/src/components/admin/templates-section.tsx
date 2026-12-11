@@ -14,8 +14,12 @@ import { Wordmark } from "../wordmark";
 
 const input = "w-full rounded-xl border-0 bg-muted px-3 py-2.5 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
 
+/** 11.12: inside a group of «Настройки» a card has no chrome of its own (`bare`) — the group is the card; the list
+ * stretches to its edges, the rows keep the padding of the group's body. */
+const bareCard = "-mx-5 md:-mx-6";
+
 /** ТЗ 28.10 §2 (В2): the reason templates by kind of action — offered in every form, edited before sending. */
-export function ReasonsCard() {
+export function ReasonsCard({ bare = false }: { bare?: boolean } = {}) {
   const { data, setData } = useLoad(() => api.admin.reasons(), []);
   const [open, setOpen] = useState<string | null>(null);
   if (!data) return <Skeleton className="h-40 rounded-3xl" />;
@@ -24,8 +28,8 @@ export function ReasonsCard() {
     setReasons(kinds);
   };
   return (
-    <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-      <div className="px-5 pt-5 pb-2 md:px-6">
+    <section className={cn("overflow-hidden", bare ? bareCard : "rounded-3xl bg-card shadow-lift")}>
+      <div className={bare ? "pb-2" : "px-5 pt-5 pb-2 md:px-6"}>
         <h2 className="font-semibold">Шаблоны причин</h2>
         <p className="text-sm text-muted-foreground">
           Появляются кнопками там, где нужно указать причину: штраф, блокировка, отказ, отмена и другие. Текст можно поправить перед отправкой.
@@ -102,13 +106,13 @@ function ReasonKindEditor({ kind, onChange }: { kind: ReasonKind; onChange: (k: 
 }
 
 /** ТЗ 28.10 §2 (В1): the bot's messages an admin may reword; placeholders like {ФИО_тренера} are filled by the bot. */
-export function TextsCard() {
+export function TextsCard({ bare = false }: { bare?: boolean } = {}) {
   const { data, setData } = useLoad(() => api.admin.texts(), []);
   const [open, setOpen] = useState<string | null>(null);
   if (!data) return <Skeleton className="h-40 rounded-3xl" />;
   return (
-    <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-      <div className="px-5 pt-5 pb-2 md:px-6">
+    <section className={cn("overflow-hidden", bare ? bareCard : "rounded-3xl bg-card shadow-lift")}>
+      <div className={bare ? "pb-2" : "px-5 pt-5 pb-2 md:px-6"}>
         <h2 className="font-semibold">Тексты сообщений</h2>
         <p className="text-sm text-muted-foreground">Что бот пишет кандидатам и сотрудникам. Слова в фигурных скобках бот заменит сам — их нужно оставить.</p>
       </div>
@@ -167,7 +171,7 @@ function TextEditor({ item, onSaved }: { item: MessageText; onSaved: (items: Mes
 
 
 /** ТЗ 28.10 §10: one button to another Telegram bot or Mini App, for everyone, next to the role in the header. */
-export function GlobalLinkCard() {
+export function GlobalLinkCard({ bare = false }: { bare?: boolean } = {}) {
   const { data, setData } = useLoad(() => api.admin.globalLink(), []);
   const [title, setTitle] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -185,7 +189,7 @@ export function GlobalLinkCard() {
     }
   };
   return (
-    <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+    <section className={cn("space-y-3", !bare && "rounded-3xl bg-card p-5 shadow-lift md:p-6")}>
       <div>
         <h2 className="font-semibold">Кнопка в другой бот</h2>
         <p className="text-sm text-muted-foreground">
@@ -218,7 +222,7 @@ export function GlobalLinkCard() {
 
 /** ТЗ 29.10 §7: the label above the role in the header (the «выход» wordmark): any text, hidden or back to «выход».
  * The preview is the header's own look — the same font, size and colour — with the viewer's role under it. */
-export function HeaderTitleCard() {
+export function HeaderTitleCard({ bare = false }: { bare?: boolean } = {}) {
   const { data, setData } = useLoad(() => api.admin.headerTitle(), []);
   const [text, setText] = useState<string | null>(null);
   const [pending, setPending] = useState<{ blob: Blob; url: string } | null>(null);
@@ -255,7 +259,7 @@ export function HeaderTitleCard() {
   const shownInPreview = (text !== null ? text.trim() : h.visible ? h.text : "") || null;
   const previewUrl = pending?.url ?? data.image_url ?? undefined;
   return (
-    <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+    <section className={cn("space-y-3", !bare && "rounded-3xl bg-card p-5 shadow-lift md:p-6")}>
       <div>
         <h2 className="font-semibold">Надпись над ролью</h2>
         <p className="text-sm text-muted-foreground">
