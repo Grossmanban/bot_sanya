@@ -23,7 +23,7 @@
 | `PATCH /api/me/work-status` | «Работаю/Не работаю» (18.11: сам сотрудник больше не переключает — 403; персонал свой статус меняет) |
 | `PATCH /api/me/notifications` | включить/выключить напоминания |
 | `POST /api/profile-link` | карточка человека без username (в чат с ботом) |
-| `GET /api/points` | справочник точек; 24.11: каждая несёт `bonus {tiers: [{from, amount}], days: [0..6]}` (пустые `tiers` — надбавки нет) |
+| `GET /api/points` | справочник точек; 24.11: каждая несёт `bonus {tiers: [{from, amount}], days: [0..6]}` (пустые `tiers` — надбавки нет); 11.12: `capacity_days {"6": 1}` — лимиты людей по дням недели |
 
 ## Профиль, реквизиты, история, смены
 
@@ -48,6 +48,9 @@ personal}` — норма недели, сколько выходов запис
 нет: общая выключена и личной нет, либо понедельничная проверка его не касается (руководители, «Без штрафов», «Не
 требовать график», «Не работаю», принятый в этой неделе). Считается `violations.week_progress` по правилу проверки
 ([[15 - Дисциплина]]).
+11.12: там же в `days[]` — `points_limit`: лимит людей в силе в этот день по точкам (`{"Европа": 1}` — свой для этого дня
+недели, иначе общий; только точки с лимитом), форма записи показывает «занято 0 из 1» по нему; при скрытых точках — `{}`.
+Запись (`create`/`edit`/`restore`) и «Назначить» считают тот же лимит — 409 `point_full` ([[04 - Смены и график]]).
 
 ## Контакты для связи и «Обзвон» (10.12)
 
@@ -175,12 +178,23 @@ username, telegram_id, blocked, network_id}]}` (заблокированные �
 направление up/down/flat (порог 2%) или null при <2 точках. Сравнение периодов на фронте — отдельного эндпоинта
 нет (фронт зовёт `person` дважды); рейтинг сотрудников — сортировка `team` на фронте. См. [[25 - Аналитика сотрудников]].
 точки `GET/POST /api/admin/points`, `PATCH /api/admin/points/{id}` (право `points`; тело `{name?, capacity?, clear_capacity?,
-active?, bonus?}`, `bonus: {tiers: [{from, amount}], days}` — до 5 ступеней, `null` снимает надбавку, без ключа не трогает;
-422 `bad_bonus` по неверной надбавке).
+active?, bonus?, rating?, capacity_days?}`, `bonus: {tiers: [{from, amount}], days}` — до 5 ступеней, `null` снимает надбавку,
+без ключа не трогает; 422 `bad_bonus` по неверной надбавке). **Точки: карточка и статистика (11.12)**: `GET` отвечает
+`{items, auto_rating}` — каждая точка несёт `capacity_days` и карточку `created_days, outings_30, people_30, rank_30
+{place, of} | null, rating, auto, effective, hints, facts` (по дням недели `"0"…"6"`: `rating` — оценки
+руководителя, `auto` — системы, `effective` — действующие, `good`/`avg`/`bad`/`none`; `hints` — строки-подсказки за
+90 дней предложением, «По пятницам за 90 дней 3 выхода, план на 90 %»; `facts` — те же числа короткой строкой для
+списка под оценками системы, «3 выхода, план 90 %»); `auto_rating` — включён ли тумблер «Автоматическая оценка точек». `rating` и `capacity_days` в теле —
+`{день недели: значение}` (`{"0": "good"}`, `{"6": 1}`): `null` в значении очищает день, пустой объект — все дни, без
+ключа не трогает; неверные — 422 `bad_rating` / `bad_capacity_days`. `GET /api/admin/points/{id}/stats?period=month|quarter|all`
+(право `points`) — статистика точки за 30 / 90 дней / всё время: `{point {id, name}, period, days, from, to, created_days,
+outings, confirmed, people, fact, plan, plan_pct, weekdays [{weekday, outings, confirmed, plan_pct}], people_top [{name,
+outings}] (до 8), rank {place, of} | null}`; 404 `not_found`, 422 `bad_period`. Правила подсчёта — [[04 - Смены и график]].
 **Распределение по точкам** (24.11, право `assign_points`): `GET /api/admin/assign?date=` — люди, которых этот
 руководитель вправе распределять, с их записями на дату (`items [{user_id, name, username, shift_id, status, start_time,
 end_time, volume, location, trainee, assignable}]`), и точки (`points` с `bonus_today` — надбавка, действующая в этот день
-недели, — и загрузкой `taken`); `POST /api/admin/assign {user_id, date, location}` — «Назначить» (`location: null` — снять
+недели, — и загрузкой `taken`; 11.12: ещё `capacity_today` — лимит этого дня недели или общий, `null` — без лимита — и
+`rating` — оценка в силе на этот день; в ответе `auto_rating`); `POST /api/admin/assign {user_id, date, location}` — «Назначить» (`location: null` — снять
 точку), ответ `{shift_id, location, changed}`; отказы 403 `forbidden` (не своего человека), 409 `past_date`/`day_off`/
 `cancelled`/`point_full`, 422 `unknown_point`; `POST /api/admin/assign/notice {date, html, mode: all|point, signed, user_ids?}` —
 (01.12: `user_ids` — «тестовая рассылка», отправить только выбранным; тексты те же, что в боевой отправке) —
@@ -347,6 +361,10 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-11 (вторая машина, точки) — `GET /api/admin/points` отвечает `{items, auto_rating}` с карточкой точки
+  (`created_days, outings_30, people_30, rank_30, rating, auto, effective, hints, facts`, `capacity_days`); `rating` / `capacity_days`
+  в `POST` и `PATCH`; новый `GET /api/admin/points/{id}/stats`; `capacity_today`, `rating`, `auto_rating` в
+  `GET /api/admin/assign`; `points_limit` в `days[]` недели ([[04 - Смены и график]]).
 - 2026-12-11 (вторая машина, «Дуэль») — сотруднику: `GET /api/duels`, `GET /api/duels/{id}`,
   `POST /api/duels/{id}/accept|decline|entries`, `GET /api/media/duel/{id}`, `GET /api/media/duel_entry/{id}`, поле `duels`
   в `GET /api/me`; руководителю: `GET/POST /api/admin/duels`, `POST /api/admin/duel-entries/{id}/review`,

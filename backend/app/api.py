@@ -17,7 +17,7 @@ from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, calllist, contacts, day_actual, events, finance, goals, groups, invites, lifecycle, networks, payouts, rates
 from . import achievements, analytics, assign, duels, ladder, limits, lp, recruiting
-from . import alice, manuals, notify, ocr, pending, products, profiles, reports, templates, training, violations
+from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations
 from . import services as svc
 from .auth import InitDataError, validate_init_data
 from .config import settings
@@ -806,6 +806,9 @@ class PointBody(BaseModel):
     name: str
     capacity: int | None = None
     bonus: PointBonus | None = None
+    # 11.12: the manager's weekday ratings and the weekday limits — {weekday (0 = Monday): value}
+    rating: dict[str, str | None] | None = None
+    capacity_days: dict[str, int | None] | None = None
 
 
 class AssignBody(BaseModel):
@@ -834,6 +837,9 @@ class PointPatch(BaseModel):
     active: bool | None = None
     # 19.11: the allowance; an empty step list clears it
     bonus: PointBonus | None = None
+    # 11.12: the weekday ratings and limits; null clears a weekday, an empty map — all of them
+    rating: dict[str, str | None] | None = None
+    capacity_days: dict[str, int | None] | None = None
 
 
 class BroadcastBody(BaseModel):
@@ -2230,12 +2236,25 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/points")
     async def admin_points(_: dict = Depends(admin_user)):
-        return {"items": [svc.public_point(p) for p in svc.list_points(conn, include_inactive=True)]}
+        points = svc.list_points(conn, include_inactive=True)
+        # 11.12: every point's age, the month's numbers, its place among the points and the weekday ratings
+        auto, cards = point_stats.summary(conn, points)
+        return {"items": [{**svc.public_point(p), **cards[p["id"]]} for p in points], "auto_rating": auto}
+
+    @api.get("/admin/points/{point_id}/stats")
+    async def admin_point_stats(point_id: int, period: str = "month", _: dict = Depends(staff("points"))):
+        """11.12: the point's statistics — outings, confirmed reports, people, plan completion, every weekday,
+        who works there most often, the place among the points; `period` — month | quarter | all."""
+        point = next((p for p in svc.list_points(conn, include_inactive=True) if p["id"] == point_id), None)
+        if point is None:
+            raise svc.ServiceError("Точка не найдена", 404, "not_found")
+        return point_stats.detail(conn, point, period)
 
     @api.post("/admin/points")
     async def admin_point_create(body: PointBody, admin: dict = Depends(staff("points"))):
         bonus = body.bonus.model_dump(by_alias=True) if body.bonus else None
-        return {"point": svc.public_point(svc.create_point(conn, admin, body.name, body.capacity, bonus))}
+        return {"point": svc.public_point(svc.create_point(conn, admin, body.name, body.capacity, bonus,
+                                                           body.rating, body.capacity_days))}
 
     @api.patch("/admin/points/{point_id}")
     async def admin_point_update(point_id: int, body: PointPatch, admin: dict = Depends(staff("points"))):

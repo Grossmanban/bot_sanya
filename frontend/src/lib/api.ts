@@ -1200,6 +1200,49 @@ export interface Point {
   active: number;
   /** 19.11: «Надбавка за точку» — an empty tier list means there is none */
   bonus?: PointBonus;
+  /** 11.12: «Лимит по дням недели» — {weekday (0 = Monday): people}; a weekday without a row lives by the general limit */
+  capacity_days?: Record<string, number>;
+}
+
+/** 11.12: the point's rating for a weekday — the manager's («хорошая / средняя / плохая») or, while the setting
+ * «Автоматическая оценка точек» is on, the system's; none — no rating (for the system: too little data) */
+export type PointRating = "good" | "avg" | "bad" | "none";
+
+/** 11.12: what the point's card in «Настройки → Точки» shows besides the name — by weekday the manager's rating,
+ * the system's one and the one in force, the last 90 days as a hint (`hints` — a sentence for the day the manager
+ * is rating, `facts` — the same numbers as a short line for the list under the system's chips), the age and the
+ * month's numbers */
+export interface PointCard {
+  created_days: number | null;
+  outings_30: number;
+  people_30: number;
+  rank_30: { place: number; of: number } | null;
+  rating: Record<string, PointRating>;
+  auto: Record<string, PointRating>;
+  effective: Record<string, PointRating>;
+  hints: Record<string, string>;
+  facts: Record<string, string>;
+}
+export type AdminPoint = Point & PointCard;
+
+/** 11.12: the point's statistics screen — a month, three months or all the time */
+export interface PointStats {
+  point: { id: number; name: string };
+  period: "month" | "quarter" | "all";
+  /** null — «всё время» */
+  days: number | null;
+  from: string | null;
+  to: string;
+  created_days: number | null;
+  outings: number;
+  confirmed: number;
+  people: number;
+  fact: number;
+  plan: number;
+  plan_pct: number | null;
+  weekdays: { weekday: number; outings: number; confirmed: number; plan_pct: number | null }[];
+  people_top: { name: string; outings: number }[];
+  rank: { place: number; of: number } | null;
 }
 
 /** 19.11: the point's allowance — steps «от N оплаченных штук → R ₽ за день» (sorted by «от», up to 5) and the
@@ -1229,7 +1272,10 @@ export interface LocationBonus {
 export interface AssignDay {
   date: string;
   weekday: number;
-  points: (Point & { bonus_today: (PointBonus & { weekday_ok: boolean }) | null; taken: number })[];
+  /** 11.12: capacity_today — the limit of this very weekday; rating — the one in force on it; auto_rating — the system rates */
+  points: (Point & { bonus_today: (PointBonus & { weekday_ok: boolean }) | null; taken: number;
+                    capacity_today: number | null; rating: PointRating })[];
+  auto_rating: boolean;
   items: {
     user_id: number;
     name: string;
@@ -1272,6 +1318,8 @@ export interface Day {
   times_hidden?: boolean;
   locations_hidden?: boolean;
   points_load: Record<string, number>;
+  /** 11.12: the limit in force on this day per point — the weekday's own, else the general one */
+  points_limit?: Record<string, number>;
 }
 
 /** 10.12: «как в прошлый раз» — the person's latest shift with a time and a volume, the template of a new booking */
@@ -1650,6 +1698,8 @@ export interface ScheduleSettings {
   hide_colleague_locations: boolean;
   /** 19.11: «Запретить самостоятельно выбирать точку» — plain employees book the day without a point */
   shift_point_locked: boolean;
+  /** 11.12: «Автоматическая оценка точек» — the system rates each weekday by the last 90 days */
+  points_auto_rating: boolean;
   /** 01.12: team daily volume limits in «График» */
   team_limits_enabled: boolean;
   team_daily_limit: number;
@@ -2317,12 +2367,18 @@ export const api = {
       post<{ delivered: boolean; link: string | null; referrer: string; items: AccessAttempt[] }>("/api/admin/access-attempts/restore",
         { telegram_id: telegramId, referrer_id: referrerId, idempotency_key: key }),
     users: () => request<{ items: User[] }>("/api/admin/users"),
-    points: () => request<{ items: Point[] }>("/api/admin/points"),
+    points: () => request<{ items: AdminPoint[]; auto_rating: boolean }>("/api/admin/points"),
+    /** 11.12: the point's statistics — month | quarter | all */
+    pointStats: (id: number, period: "month" | "quarter" | "all") =>
+      request<PointStats>(`/api/admin/points/${id}/stats?period=${period}`),
     createPoint: (name: string, capacity: number | null, bonus?: PointBonus | null) =>
       post<{ point: Point }>("/api/admin/points", { name, capacity, ...(bonus ? { bonus } : {}) }),
-    /** 19.11: bonus — the allowance {tiers, days}; null clears it, left out — untouched */
+    /** 19.11: bonus — the allowance {tiers, days}; null clears it, left out — untouched.
+     * 11.12: rating / capacity_days — the weekday ratings and limits {weekday: value}; null clears a weekday,
+     * {} — all of them, left out — untouched */
     updatePoint: (id: number, body: { name?: string; capacity?: number; clear_capacity?: boolean; active?: boolean;
-      bonus?: PointBonus | null }) => patch<{ point: Point }>(`/api/admin/points/${id}`, body),
+      bonus?: PointBonus | null; rating?: Record<string, PointRating | null> | null;
+      capacity_days?: Record<string, number | null> | null }) => patch<{ point: Point }>(`/api/admin/points/${id}`, body),
     settings: () => request<SettingsResponse>("/api/admin/settings"),
     saveSettings: (body: Partial<ScheduleSettings>) => patch<SettingsResponse>("/api/admin/settings", body),
     broadcasts: () =>

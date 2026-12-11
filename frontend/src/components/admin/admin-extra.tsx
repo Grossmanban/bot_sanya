@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Archive, Coins, FileSpreadsheet, LoaderCircle, Plus, RotateCcw, Send, Trash2 } from "lucide-react";
+import { Archive, BarChart3, Coins, FileSpreadsheet, LoaderCircle, Plus, RotateCcw, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -10,12 +10,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, type Point, type PointBonus, type ScheduleSettings, type SettingsResponse, type User } from "@/lib/api";
+import { api, type AdminPoint, type PointBonus, type ScheduleSettings, type SettingsResponse, type User } from "@/lib/api";
 import { WEEKDAYS, WEEKDAYS_SHORT, bonusText, donePieces, plural, tiersText } from "@/lib/format";
 import { useCan, useProductsEnabled } from "@/lib/caps";
 import { useAction, useLoad } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { GlobalLinkCard, HeaderTitleCard, ReasonsCard, TextsCard } from "./templates-section";
+import { PointFacts, PointStatsDrawer, RatingChips, RatingEditor, WeekdayLimits } from "./point-stats";
 
 const field = "h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none focus:ring-2 focus:ring-ring/25";
 
@@ -210,13 +211,18 @@ export function PointsSection() {
                 <Coins className="size-3.5" /> надбавка на {withBonus}
               </span>
             )}
+            {data.auto_rating && (
+              <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-wait-soft px-2.5 py-0.5 text-xs font-semibold text-wait">
+                оценки ставит система
+              </span>
+            )}
           </h2>
           {active.length === 0 && (
             <p className="px-5 pb-5 text-sm text-muted-foreground md:px-6">Пока точек нет: сотрудники вводят точку текстом.</p>
           )}
           <ul className="divide-y">
             {[...active, ...hidden].map((p) => (
-              <PointRow key={p.id} point={p} onChanged={reload} />
+              <PointRow key={p.id} point={p} auto={!!data.auto_rating} onChanged={reload} />
             ))}
           </ul>
         </section>
@@ -225,10 +231,14 @@ export function PointsSection() {
   );
 }
 
-function PointRow({ point, onChanged }: { point: Point; onChanged: () => Promise<void> }) {
+function PointRow({ point, auto, onChanged }: { point: AdminPoint; auto: boolean; onChanged: () => Promise<void> }) {
   const [name, setName] = useState(point.name);
   const [capacity, setCapacity] = useState(point.capacity ? String(point.capacity) : "");
   const [bonusOpen, setBonusOpen] = useState(false);
+  // 11.12: the ratings and the limits of the weekdays, and the statistics screen
+  const [ratingOpen, setRatingOpen] = useState(false);
+  const [limitsOpen, setLimitsOpen] = useState(false);
+  const [stats, setStats] = useState(false);
   const [tiers, setTiers] = useState<TierInput[]>(() => toTiers(point.bonus));
   const [days, setDays] = useState<number[]>(() => [...(point.bonus?.days ?? [])]);
   const { busy, run } = useAction();
@@ -270,6 +280,7 @@ function PointRow({ point, onChanged }: { point: Point; onChanged: () => Promise
   }
 
   const badge = bonusText(point.bonus);
+  const ownLimits = Object.entries(point.capacity_days ?? {});
   return (
     <li className={cn("space-y-2 px-5 py-3.5 md:px-6", !point.active && "opacity-55")}>
       <div className="grid grid-cols-[1fr_5.5rem] gap-2">
@@ -277,6 +288,7 @@ function PointRow({ point, onChanged }: { point: Point; onChanged: () => Promise
         <input className={cn(field, "h-11 text-center")} inputMode="numeric" placeholder="∞" value={capacity}
                aria-label="Лимит людей" onChange={(e) => setCapacity(e.target.value.replace(/\D/g, "").slice(0, 3))} />
       </div>
+      <PointFacts point={point} />
       <div className="flex items-center justify-between gap-2">
         <label className="flex items-center gap-2 text-sm text-muted-foreground">
           <Switch
@@ -295,6 +307,42 @@ function PointRow({ point, onChanged }: { point: Point; onChanged: () => Promise
                   }>
             {busy === "save" && <LoaderCircle className="animate-spin" />} Сохранить
           </Button>
+        )}
+      </div>
+      {/* 11.12: the ratings of the weekdays — seven chips, the editor opens on tap (its own chips replace the row) */}
+      <div className="space-y-2.5 rounded-2xl bg-muted/50 p-3">
+        <div className="flex items-center justify-between gap-3">
+          <span className="min-w-0 text-sm font-medium">Оценка по дням недели</span>
+          <button type="button" className="press shrink-0 text-xs font-semibold text-muted-foreground" aria-expanded={ratingOpen}
+                  onClick={() => setRatingOpen((v) => !v)}>{ratingOpen ? "Свернуть" : auto ? "Подробнее" : "Изменить"}</button>
+        </div>
+        <span className="block text-xs text-muted-foreground">
+          {auto ? "ставит система по последним 90 дням" : "ставите вы — статистика подсказывает"}
+        </span>
+        {!ratingOpen && <RatingChips byDay={auto ? point.auto : point.rating} />}
+        {ratingOpen && (
+          <div className="row-in">
+            <RatingEditor point={point} auto={auto} busy={busy} onSave={save} />
+          </div>
+        )}
+      </div>
+      {/* 11.12: the limits of the weekdays — the general limit stays above, here are the exceptions */}
+      <div className="space-y-2.5 rounded-2xl bg-muted/50 p-3">
+        <div className="flex items-center justify-between gap-3">
+          <span className="min-w-0 text-sm font-medium">Лимит по дням недели</span>
+          <button type="button" className="press shrink-0 text-xs font-semibold text-muted-foreground" aria-expanded={limitsOpen}
+                  onClick={() => setLimitsOpen((v) => !v)}>{limitsOpen ? "Свернуть" : "Изменить"}</button>
+        </div>
+        <span className="block text-xs text-muted-foreground">
+          {ownLimits.length
+            ? `свои: ${ownLimits.map(([d, n]) => `${WEEKDAYS_SHORT[Number(d)]} — ${n}`).join(", ")} · остальные дни — `
+                + (point.capacity ? `общий (${point.capacity})` : "без лимита")
+            : `везде общий${point.capacity ? ` (${point.capacity})` : " — точка без лимита"}`}
+        </span>
+        {limitsOpen && (
+          <div className="row-in">
+            <WeekdayLimits point={point} busy={busy} onSave={save} />
+          </div>
         )}
       </div>
       {/* 19.11: the allowance — a folded row with its summary, the editor opens on tap */}
@@ -321,6 +369,11 @@ function PointRow({ point, onChanged }: { point: Point; onChanged: () => Promise
           )}
         </div>
       )}
+      {/* 11.12: the point's statistics — outings, reports, people, the plan, every weekday and who works there */}
+      <Button variant="secondary" className="press h-11 w-full rounded-2xl font-semibold" onClick={() => setStats(true)}>
+        <BarChart3 /> Статистика точки
+      </Button>
+      {stats && <PointStatsDrawer point={point} onClose={() => setStats(false)} />}
     </li>
   );
 }
@@ -708,6 +761,20 @@ export function SettingsSection() {
             </span>
           </span>
           <Switch checked={cfg.shift_point_locked} onCheckedChange={(v) => set({ shift_point_locked: v })} />
+        </label>
+      </section>
+      {/* 11.12: while this is on the system rates the points; the manager's own ratings wait in «Точки» */}
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <label className="flex cursor-pointer items-start gap-4">
+          <span className="flex-1">
+            <span className="block font-medium">Автоматическая оценка точек</span>
+            <span className="block text-sm text-muted-foreground">
+              {cfg.points_auto_rating
+                ? "Оценку точкам по дням недели ставит система по последним 90 дням: план на 90 % и выше — «хорошая», от 70 % — «средняя», ниже — «плохая»; меньше трёх выходов за день недели — мало данных. Ваши оценки сохранены и вернутся, когда выключите тумблер."
+                : "Оценки точкам по дням недели ставите вы в «Точки» — статистика подсказывает. С тумблером их ставит система сама, а ваши ждут."}
+            </span>
+          </span>
+          <Switch checked={cfg.points_auto_rating} onCheckedChange={(v) => set({ points_auto_rating: v })} />
         </label>
       </section>
       <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">

@@ -54,6 +54,7 @@ export function ShiftForm({
   locations,
   points = [],
   load = {},
+  limits,
   ownLocation,
   disabled,
   volumeLocked,
@@ -68,6 +69,8 @@ export function ShiftForm({
   points?: Point[];
   /** people already booked per point on this day */
   load?: Record<string, number>;
+  /** 11.12: the limit in force on this day per point — the weekday's own, else the general one */
+  limits?: Record<string, number>;
   /** my own booking on this day already counts in `load` */
   ownLocation?: string | null;
   disabled?: boolean;
@@ -135,7 +138,9 @@ export function ShiftForm({
                 (n, [name, count]) => (name.toLocaleLowerCase("ru") === p.name.toLocaleLowerCase("ru") ? n + count : n),
                 0,
               ) - (ownLocation && ownLocation.toLocaleLowerCase("ru") === p.name.toLocaleLowerCase("ru") ? 1 : 0);
-              const full = !!p.capacity && taken >= p.capacity;
+              // 11.12: the limit of this very day — a weekday's own, else the point's general one
+              const limit = limits?.[p.name] ?? p.capacity;
+              const full = !!limit && taken >= limit;
               const picked = form.location.toLocaleLowerCase("ru") === p.name.toLocaleLowerCase("ru");
               // 19.11: the point's allowance, and whether it acts on the weekday being booked
               const badge = bonusText(p.bonus);
@@ -156,7 +161,7 @@ export function ShiftForm({
                 >
                   <span className="block truncate text-[15px] font-semibold">{p.name}</span>
                   <span className={cn("block text-xs", picked ? "opacity-70" : "text-muted-foreground")}>
-                    {full ? "мест нет" : p.capacity ? `занято ${taken} из ${p.capacity}` : taken ? `уже ${taken}` : "свободно"}
+                    {full ? "мест нет" : limit ? `занято ${taken} из ${limit}` : taken ? `уже ${taken}` : "свободно"}
                   </span>
                   {badge && (
                     <span className={cn("flex items-start gap-1 text-[11px] font-medium leading-snug",

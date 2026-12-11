@@ -6,7 +6,8 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_settings, calllist, duels, events, ladder, limits, networks, permissions as perms, profiles, reports
+from app import app_settings, assign, calllist, duels, events, ladder, limits, networks, permissions as perms, point_stats
+from app import profiles, reports
 from app import services as svc
 from app.api import create_app
 from app.auth import validate_init_data
@@ -261,6 +262,69 @@ def test_demo_duels_on_any_weekday(conn, monkeypatch, weekday):
     now = svc.now_local()
     assert [duels.view(conn, d, people["employee"], now)["phase"] for d in duels.mine(conn, people["employee"], now)] == [
         "offered", "live", "live", "live", "live", "finished"]
+
+
+def test_demo_points(conn, monkeypatch):
+    """11.12: the stand's points — eight weeks of outings: «Азия» is strong on Fridays, so-so on Tuesdays and weak
+    on Sundays (the system's rating), «Галерея» is the next most popular, «Европа» is rated by hand and lets one
+    person in on Sundays."""
+    freeze(monkeypatch, monday_of(svc.today_local()) + 2 * DAY)
+    monkeypatch.setattr(point_stats, "today_local", svc.today_local)
+    people = stand.seed(conn)
+    owner = people["owner"]
+    asia, gallery, europa = sorted(svc.list_points(conn), key=lambda p: p["id"])
+    d = point_stats.detail(conn, asia, "all")
+    assert (d["outings"], d["confirmed"], d["people"], d["rank"]) == (84, 83, 6, {"place": 1, "of": 3})
+    # the stand's own two past days fall on Monday (the employee worked) and Tuesday (Olga, no report yet)
+    assert [(w["weekday"], w["outings"], w["plan_pct"]) for w in d["weekdays"] if w["outings"]] == [
+        (0, 3, 100), (1, 25, 80), (4, 32, 98), (6, 24, 55)]
+    assert [p["outings"] for p in d["people_top"]] == [25, 24, 17, 16, 1, 1]  # Olga, Dmitry, Maria, Pyotr, two singles
+    assert point_stats.detail(conn, gallery, "all")["rank"] == {"place": 2, "of": 3}
+    assert point_stats.detail(conn, europa, "all")["outings"] == 26
+    assert point_stats.detail(conn, gallery, "quarter")["outings"] == 60  # all eight weeks are inside the quarter
+
+    none = {str(day): "none" for day in range(7)}
+    auto, cards = point_stats.summary(conn, svc.list_points(conn))
+    assert not auto
+    assert {day: r for day, r in cards[asia["id"]]["auto"].items() if r != "none"} == {
+        "0": "good", "1": "avg", "4": "good", "6": "bad"}
+    assert cards[asia["id"]]["effective"] == none and cards[asia["id"]]["rank_30"] == {"place": 1, "of": 3}
+    assert cards[europa["id"]]["rating"] == {**none, "0": "good", "3": "avg", "6": "bad"}
+    assert cards[europa["id"]]["hints"]["3"] == "По четвергам за 90 дней 24 выхода, план на 90 %."
+    assert cards[asia["id"]]["hints"]["2"] == "По средам за 90 дней выходов не было."
+
+    # «Распределение»: the Sunday limit of «Европа» is one, the general — three
+    sunday = monday_of(svc.today_local()) + 6 * DAY
+    row = {p["name"]: p for p in assign.day(conn, owner, sunday)["points"]}
+    assert (row["Европа"]["capacity_today"], row["Европа"]["capacity"], row["Европа"]["rating"]) == (1, 3, "bad")
+    assert (row["Азия"]["capacity_today"], row["Азия"]["rating"]) == (None, "none")
+    monday = {p["name"]: p for p in assign.day(conn, owner, sunday - 6 * DAY)["points"]}
+    assert (monday["Европа"]["capacity_today"], monday["Европа"]["rating"]) == (3, "good")  # the general limit
+
+    # the switch on: the system rates, the hand's ratings wait
+    app_settings.update(conn, {"points_auto_rating": True})
+    on, ratings = point_stats.ratings_on(conn, svc.list_points(conn), sunday)
+    assert on and ratings == {asia["id"]: "bad", gallery["id"]: "none", europa["id"]: "none"}  # the system's only
+    auto, cards = point_stats.summary(conn, svc.list_points(conn))
+    assert auto and cards[europa["id"]]["effective"] == {**none, "3": "good"}  # the system's, the hand's wait
+    assert cards[europa["id"]]["rating"] == {**none, "0": "good", "3": "avg", "6": "bad"}
+
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    as_owner = {"X-Telegram-Init-Data": stand.init_data()["owner"]}
+    body = client.get("/api/admin/points", headers=as_owner).json()
+    assert body["auto_rating"] is True and [p["outings_30"] > 0 for p in body["items"]] == [True, True, True]
+    stats = client.get(f"/api/admin/points/{asia['id']}/stats?period=all", headers=as_owner).json()
+    assert (stats["outings"], stats["plan_pct"], len(stats["people_top"])) == (84, 80, 6)
+
+
+@pytest.mark.parametrize("weekday", range(7), ids=["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
+def test_demo_points_on_any_weekday(conn, monkeypatch, weekday):
+    """The outings are counted from the clock too: 84, 60 and 26 — with the stand's own two past days — whatever the day."""
+    freeze(monkeypatch, monday_of(svc.today_local()) + weekday * DAY)
+    monkeypatch.setattr(point_stats, "today_local", svc.today_local)
+    stand.seed(conn)
+    assert [point_stats.detail(conn, p, "all")["outings"] for p in sorted(svc.list_points(conn), key=lambda p: p["id"])] == [
+        84, 60, 26]
 
 
 def test_stand_opens_as_each_person(conn):

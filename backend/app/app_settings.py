@@ -84,6 +84,9 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # 19.11: «Запретить самостоятельно выбирать точку» — plain employees book the day without a point;
     # the manager puts them on a point in «Распределение». Managers and the admin screens are not bound
     "shift_point_locked": ("0", "bool"),
+    # 11.12: «Автоматическая оценка точек» — on: the system rates each weekday of a point by the last 90 days
+    # (point_stats.py); off: the manager's own ratings show. They are kept either way
+    "points_auto_rating": ("0", "bool"),
     # 19.11: service notices to managers («встал в график», «взял выходной»…) may be grouped into one digest
     # per chat instead of pinging every time; «без звука» sends them silently; «тихие часы» hold the digest
     # overnight and it comes when they end

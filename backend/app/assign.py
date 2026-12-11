@@ -21,7 +21,7 @@ import re
 from datetime import date
 from html import escape
 
-from . import finance, permissions as perms, services as svc
+from . import finance, permissions as perms, point_stats, services as svc
 from .db import transaction
 from .services import ACTIVE, ServiceError, _check_key, _fresh_actor, _seen, log_event
 from .timeutil import now_iso, today_local
@@ -160,21 +160,27 @@ def _item(u: dict, shift: dict | None) -> dict:
 
 
 def day(conn, actor: dict, day: date) -> dict:
-    """Дата → люди (только те, кого этот руководитель вправе распределить) с их записями на дату + точки с надбавками."""
+    """Дата → люди (только те, кого этот руководитель вправе распределить) с их записями на дату + точки с надбавками,
+    лимитом этого дня недели и оценкой на него (11.12)."""
     actor = _fresh_actor(conn, actor)
     if not perms.can(actor, "assign_points"):
         raise ServiceError("Распределение — для руководителей или с личным разрешением", 403, "forbidden")
     items = [_item(u, svc.get_user_shift_on(conn, u["id"], day)) for u in _pool(conn, actor)]
-    bonuses = {p["name"].casefold(): svc.parse_point_bonus(p["bonus"]) for p in svc.list_points(conn)}
+    points = svc.list_points(conn)
+    bonuses = {p["name"].casefold(): svc.parse_point_bonus(p["bonus"]) for p in points}
+    auto, ratings = point_stats.ratings_on(conn, points, day)
     return {
         "date": day.isoformat(), "weekday": day.weekday(),
         "points": [{**svc.public_point(p),
                     # 19.11: whether THIS weekday counts for the point's allowance, and the load of the day
                     "bonus_today": (lambda b: {**b, "weekday_ok": day.weekday() in b["days"]})(bonuses[p["name"].casefold()])
                     if bonuses[p["name"].casefold()]["tiers"] else None,
-                    "taken": sum(1 for i in items if (i["location"] or "").casefold() == p["name"].casefold())}
-                   for p in svc.list_points(conn)],
+                    "taken": sum(1 for i in items if (i["location"] or "").casefold() == p["name"].casefold()),
+                    # 11.12: the limit of this very weekday and the rating in force on it
+                    "capacity_today": svc.capacity_on(p, day), "rating": ratings[p["id"]]}
+                   for p in points],
         "items": items,
+        "auto_rating": auto,
     }
 
 

@@ -2276,3 +2276,16 @@ def _duels(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_duels)
+
+
+def _point_ratings(conn: sqlite3.Connection) -> None:
+    """76 (11.12, просьба заказчика): точки — оценка по дням недели и лимит людей на отдельные дни (этап 4 плана 10.12).
+    `points.rating` — JSON {"0": "good"}: оценка руководителя по дню недели (0 — понедельник), пусто — оценки нет;
+    пока включён тумблер «Автоматическая оценка точек», действует оценка системы по последним 90 дням (point_stats.py),
+    а эта хранится и возвращается, когда тумблер выключают. `points.capacity_days` — JSON {"0": 3}: лимит людей
+    на конкретный день недели, день без записи живёт по общему лимиту `capacity` (services.capacity_on)."""
+    conn.execute("ALTER TABLE points ADD COLUMN rating TEXT")
+    conn.execute("ALTER TABLE points ADD COLUMN capacity_days TEXT")
+
+
+MIGRATIONS.append(_point_ratings)

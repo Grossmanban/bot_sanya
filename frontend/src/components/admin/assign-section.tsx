@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import type { EditableShift } from "./admin-shift-sheet";
 import { Templates } from "./broadcast-section";
 import { RichEditor, type RichEditorHandle } from "./rich-editor";
+import { RATING } from "./point-stats";
 
 type Item = AssignDay["items"][number];
 type Mode = "all" | "point";
@@ -188,6 +189,12 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                             {point?.bonus_today?.weekday_ok === false ? "надбавка · в этот день не действует" : "надбавка"}
                           </span>
                         )}
+                        {/* 11.12: the point's rating on this very weekday */}
+                        {point && point.rating !== "none" && (
+                          <span className={cn("rounded-full px-2 py-0.5 text-xs font-semibold", RATING[point.rating].chip)}>
+                            {RATING[point.rating].label}
+                          </span>
+                        )}
                       </p>
                       <p className="mt-0.5 text-sm text-muted-foreground">{people.map((p) => p.name).join(", ")}</p>
                       {badge && <p className="mt-1 text-xs text-muted-foreground">{badge}</p>}
@@ -251,15 +258,21 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                           <div className="flex flex-wrap gap-2">
                             {points.map((p) => {
                               const picked = same(it.location, p.name);
-                              const full = !!p.capacity && p.taken >= p.capacity && !picked;
+                              // 11.12: the limit of this very weekday — the point's own for it, else the general one
+                              const limit = p.capacity_today ?? p.capacity;
+                              const full = !!limit && p.taken >= limit && !picked;
                               return (
                                 <button key={p.id} type="button" disabled={full} aria-pressed={picked}
                                         onClick={() => pick(it, p.name)}
                                         className={cn("press inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold disabled:opacity-40",
                                           picked ? "bg-primary text-primary-foreground" : "bg-muted")}>
+                                  {p.rating !== "none" && (
+                                    <span className={cn("size-2 shrink-0 rounded-full", RATING[p.rating].dot)}
+                                          title={`Оценка точки на этот день: ${RATING[p.rating].label}`} />
+                                  )}
                                   {p.bonus_today?.tiers.length ? <Coins className="size-4 text-go" /> : null}
                                   {p.name}
-                                  {p.capacity ? <span className={cn("text-xs font-normal", picked ? "opacity-70" : "text-muted-foreground")}>{p.taken} из {p.capacity}</span> : null}
+                                  {limit ? <span className={cn("text-xs font-normal", picked ? "opacity-70" : "text-muted-foreground")}>{p.taken} из {limit}</span> : null}
                                 </button>
                               );
                             })}
@@ -279,6 +292,13 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                               {p.bonus_today?.weekday_ok ? "" : " — в этот день не действует"}
                             </p>
                           ))}
+                          {/* 11.12: what the coloured dot before a point's name means */}
+                          {points.some((p) => p.rating !== "none") && (
+                            <p className="text-xs text-muted-foreground">
+                              Цветная точка — оценка точки на этот день: зелёная — хорошая, янтарная — средняя, красная — плохая
+                              {data?.auto_rating ? " (ставит система)" : " (ставится в «Точки»)"}.
+                            </p>
+                          )}
                         </div>
                       )}
                     </li>

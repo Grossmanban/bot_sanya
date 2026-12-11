@@ -121,7 +121,9 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
     // the point is the manager's to assign — the old one isn't shown as «assigned»
     if (pricing.point_locked || !last.location) return { ...last, location: null };
     const point = points.find((p) => p.name.toLocaleLowerCase("ru") === last.location!.toLocaleLowerCase("ru"));
-    const full = !!point?.capacity && (day.points_load?.[point.name] ?? 0) >= point.capacity;
+    // 11.12: the limit in force on this day — the weekday's own, else the point's general one
+    const limit = (point && day.points_limit?.[point.name]) || point?.capacity;
+    const full = !!point && !!limit && (day.points_load?.[point.name] ?? 0) >= limit;
     // a point that has been closed since isn't among the offered ones — the person picks another
     const gone = points.length > 0 && !point;
     return full || gone ? { ...last, location: null } : last;
@@ -316,6 +318,7 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
             locations={locations}
             points={points}
             load={day.points_load}
+            limits={day.points_limit}
             ownLocation={mode === "edit" ? shift?.location : null}
             disabled={blocked}
             volumeLocked={volumeLocked}

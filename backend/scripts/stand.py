@@ -101,7 +101,7 @@ def seed(conn) -> dict:
     svc.create_point(conn, owner, "Азия", None,
                      {"tiers": [{"from": 21, "amount": 500}, {"from": 28, "amount": 1000}], "days": [0, 1, 2]})
     svc.create_point(conn, owner, "ТЦ «Галерея»", None)
-    svc.create_point(conn, owner, "Европа", None)
+    europa = svc.create_point(conn, owner, "Европа", None)
     app_settings.update(conn, {"team_limits_enabled": True, "team_daily_limit": 120, "ladder_enabled": True})
     # with «Обучение» the trainer has five tabs in the bottom menu — the case of BUG-9 stays on the stand
     training.set_access(conn, owner, vera["id"], True, svc.new_key())
@@ -142,6 +142,41 @@ def seed(conn) -> dict:
     shift(dmitry, day(3), "17:00", "23:00", 40, "Азия")                  # full — the employee asks to go out
     limits.create_request(conn, artem, day(3), 15, "Очень нужно выйти в этот день", svc.new_key())
     shift(olga, day(4), "12:00", "18:00", 30, "Европа")
+
+    # 11.12: the points' statistics — eight weeks of outings on different weekdays, none nearer than two weeks (the
+    # team limits of this week, the past one and the next stay as they are): «Азия» is strong on Fridays, so-so on
+    # Tuesdays, weak on Sundays and was worked on a Monday once only; «Галерея» is the most popular point; «Европа»
+    # is rated by hand and has the general limit of three with one person on Sundays. The demo employee is not
+    # among the workers — his own picture in «График» stays as it is
+    def last(weekday: int, back: int) -> date:
+        return today - timedelta(days=(today.weekday() - weekday) % 7 or 7) - timedelta(weeks=back)
+
+    def outing(user: dict, d: date, location: str, fact: int, plan: int = 20) -> None:
+        stamp = at(d, "10:00").isoformat()
+        conn.execute("INSERT INTO shifts (user_id, shift_date, start_time, end_time, volume, location, status, "
+                     "created_at, updated_at, fact_volume, report_state) "
+                     "VALUES (?, ?, '10:00', '16:00', ?, ?, 'active', ?, ?, ?, 'approved')",
+                     (user["id"], d.isoformat(), plan, location, stamp, stamp, fact))
+
+    workers = (pyotr, olga, dmitry, maria, vera)
+    for back in range(2, 10):
+        for i, who in enumerate(workers[:4]):
+            outing(who, last(4, back), "Азия", 19 + i % 2)        # Fridays: 95–100 % — «хорошая» by the system
+        for i, who in enumerate(workers[1:4]):
+            outing(who, last(1, back), "Азия", 15 + i)           # Tuesdays: 75–85 % — «средняя»
+        for i, who in enumerate(workers[:3]):
+            outing(who, last(6, back), "Азия", 10 + i)           # Sundays: 50–60 % — «плохая»
+        if back == 6:
+            for who in workers[3:]:                              # one Monday in eight weeks — too little to rate
+                outing(who, last(0, back), "Азия", 20)
+        for i, who in enumerate(workers):                        # Saturdays: the most popular point
+            outing(who, last(5, back), "ТЦ «Галерея»", 20 + i)
+            if i < 2:
+                outing(who, last(2, back), "ТЦ «Галерея»", 18)   # Wednesdays
+        for i, who in enumerate(workers[2:]):                    # Thursdays
+            outing(who, last(3, back), "Европа", 17 + i)
+    svc.update_point(conn, owner, europa["id"], {"capacity": 3, "capacity_days": {"6": 1},
+                                                 "rating": {"0": "good", "3": "avg", "6": "bad"}})
     # 10.12: «Норма выходов» in the week card — the employee has a personal norm of two and meets it on any weekday
     # (the «closed» picture); the trainer keeps the common norm of three with two shifts of the week booked — the
     # «still to book» one

@@ -1060,6 +1060,16 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
         (first, last),
     ):
         load.setdefault(r["shift_date"], {})[r["location"]] = r["n"]
+    # 11.12: the limit in force on each of the days — a weekday's own, else the general one
+    points = list_points(conn)
+    own_limits = [parse_capacity_days(p.get("capacity_days")) for p in points]
+    limits_by_day: dict[str, dict[str, int]] = {}
+    for d in days:
+        row: dict[str, int] = {}
+        for p, own in zip(points, own_limits):
+            if own.get(d.weekday(), p["capacity"]):
+                row[p["name"]] = own.get(d.weekday(), p["capacity"])
+        limits_by_day[d.isoformat()] = row
     result = []
     for d in days:
         iso = d.isoformat()
@@ -1096,6 +1106,7 @@ def week_view(conn, user: dict, offset: int, today: date | None = None, hide_nam
                 "times_hidden": hide_times,
                 "locations_hidden": hide_locations,
                 "points_load": {} if hide_locations else load.get(iso, {}),
+                "points_limit": {} if hide_locations else limits_by_day[iso],
             }
         )
     from . import limits as limits_mod
@@ -1890,10 +1901,79 @@ def bonus_tier(bonus: dict, volume: int, weekday: int) -> dict | None:
     return reached[-1] if reached else None
 
 
+# 11.12: оценка точки по дням недели («хорошая / средняя / плохая») — hands of the manager; while the setting
+# «Автоматическая оценка точек» is on the system's rating acts and this one waits (point_stats.py)
+POINT_RATINGS = ("good", "avg", "bad")
+
+
+def _weekday_map(raw, ok) -> dict[int, object]:
+    """{"0": …} — the weekdays (0 = Monday) and their values; broken or missing data reads as empty."""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return {int(k): v for k, v in data.items() if 0 <= int(k) <= 6 and ok(v)}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def parse_point_rating(raw) -> dict[int, str]:
+    return _weekday_map(raw, lambda v: v in POINT_RATINGS)
+
+
+def validate_point_rating(rating) -> str | None:
+    """The ratings from the editor: {"0": "good"} — a weekday and «good» / «avg» / «bad»; null clears the day.
+    None or an empty map clears them all. Returns the JSON to store."""
+    if rating is None:
+        return None
+    if not isinstance(rating, dict):
+        raise ServiceError("Оценки: дни недели и «хорошая», «средняя» или «плохая»", 422, "bad_rating")
+    clean = {}
+    for day, value in rating.items():
+        if isinstance(day, bool) or not str(day).lstrip("-").isdigit() or not 0 <= int(day) <= 6:
+            raise ServiceError("Дни недели: пн–вс", 422, "bad_rating")
+        if value is None:
+            continue
+        if value not in POINT_RATINGS:
+            raise ServiceError("Оценка — «хорошая», «средняя» или «плохая»", 422, "bad_rating")
+        clean[int(day)] = value
+    return json.dumps(clean) if clean else None
+
+
+# 11.12: «Лимит по дням недели» — how many people may be put on the point on a weekday; a weekday without
+# its own limit lives by the general one
+def parse_capacity_days(raw) -> dict[int, int]:
+    return _weekday_map(raw, lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 1000)
+
+
+def validate_capacity_days(raw) -> str | None:
+    """The weekday limits from the editor: {"0": 3, "6": 5}; null clears the day, None or an empty map — all of them."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ServiceError("Лимиты по дням недели: пн–вс и число людей", 422, "bad_capacity_days")
+    clean = {}
+    for day, value in raw.items():
+        if isinstance(day, bool) or not str(day).lstrip("-").isdigit() or not 0 <= int(day) <= 6:
+            raise ServiceError("Дни недели: пн–вс", 422, "bad_capacity_days")
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1000:
+            raise ServiceError("Лимит людей — число от 1", 422, "bad_capacity_days")
+        clean[int(day)] = value
+    return json.dumps(clean) if clean else None
+
+
+def capacity_on(point: dict, day: date) -> int | None:
+    """The limit in force on this day: the weekday's own one, else the general; None — no limit."""
+    return parse_capacity_days(point.get("capacity_days")).get(day.weekday(), point["capacity"])
+
+
 def public_point(p: dict) -> dict:
-    """The point as the app sees it: the allowance parsed (steps sorted, weekdays normalised)."""
+    """The point as the app sees it: the allowance parsed (steps sorted, weekdays normalised), the weekday limits too."""
     return {"id": p["id"], "name": p["name"], "capacity": p["capacity"], "active": bool(p["active"]),
-            "bonus": parse_point_bonus(p.get("bonus"))}
+            "bonus": parse_point_bonus(p.get("bonus")),
+            "capacity_days": {str(d): n for d, n in sorted(parse_capacity_days(p.get("capacity_days")).items())}}
 
 
 def point_locked_for(conn, user: dict) -> bool:
@@ -1904,17 +1984,22 @@ def point_locked_for(conn, user: dict) -> bool:
     return perms.role_of(user) == perms.EMPLOYEE and bool(app_settings.get_all(conn)["shift_point_locked"])
 
 
-def create_point(conn, admin: dict, name: str, capacity: int | None, bonus: dict | None = None) -> dict:
-    """bonus (19.11): the point's allowance — {tiers: [{from, amount}], days: [0..6]}; None — none."""
+def create_point(conn, admin: dict, name: str, capacity: int | None, bonus: dict | None = None,
+                 rating: dict | None = None, capacity_days: dict | None = None) -> dict:
+    """bonus (19.11): the point's allowance — {tiers: [{from, amount}], days: [0..6]}; None — none.
+    rating / capacity_days (11.12): the manager's weekday ratings and the weekday limits ({weekday: value})."""
     name, capacity = _validate_point(name, capacity)
     bonus = validate_point_bonus(bonus)
+    rating = validate_point_rating(rating)
+    capacity_days = validate_capacity_days(capacity_days)
     with transaction(conn):
         if _point_named(conn, name):
             raise ServiceError("Такая точка уже есть", 409, "point_exists")
-        cur = conn.execute("INSERT INTO points (name, capacity, created_at, bonus) VALUES (?, ?, ?, ?)",
-                           (name, capacity, now_iso(), bonus))
+        cur = conn.execute("INSERT INTO points (name, capacity, created_at, bonus, rating, capacity_days) VALUES (?, ?, ?, ?, ?, ?)",
+                           (name, capacity, now_iso(), bonus, rating, capacity_days))
         log_event(conn, user_id=admin["id"], actor_id=admin["telegram_id"], event_type="POINT_CREATED", key=new_key(),
-                  new={"name": name, "capacity": capacity, "bonus": parse_point_bonus(bonus)})
+                  new={"name": name, "capacity": capacity, "bonus": parse_point_bonus(bonus),
+                       "rating": parse_point_rating(rating), "capacity_days": parse_capacity_days(capacity_days)})
     return dict(conn.execute("SELECT * FROM points WHERE id = ?", (cur.lastrowid,)).fetchone())
 
 
@@ -1930,11 +2015,14 @@ def update_point(conn, admin: dict, point_id: int, changes: dict, today: date | 
         active = int(bool(changes["active"])) if changes.get("active") is not None else point["active"]
         # 19.11: the allowance steps and their weekdays (None — clear the allowance)
         bonus = validate_point_bonus(changes["bonus"]) if "bonus" in changes else point["bonus"]
+        # 11.12: the weekday ratings and limits (None — clear)
+        rating = validate_point_rating(changes["rating"]) if "rating" in changes else point["rating"]
+        capacity_days = validate_capacity_days(changes["capacity_days"]) if "capacity_days" in changes else point["capacity_days"]
         clash = _point_named(conn, name)
         if clash and clash["id"] != point_id:
             raise ServiceError("Такая точка уже есть", 409, "point_exists")
-        conn.execute("UPDATE points SET name = ?, capacity = ?, active = ?, bonus = ? WHERE id = ?",
-                     (name, capacity, active, bonus, point_id))
+        conn.execute("UPDATE points SET name = ?, capacity = ?, active = ?, bonus = ?, rating = ?, capacity_days = ? WHERE id = ?",
+                     (name, capacity, active, bonus, rating, capacity_days, point_id))
         if name != point["name"]:
             # keep upcoming shifts pointing at the renamed point
             upcoming = conn.execute("SELECT id, location FROM shifts WHERE shift_date >= ?", ((today or today_local()).isoformat(),))
@@ -1942,15 +2030,17 @@ def update_point(conn, admin: dict, point_id: int, changes: dict, today: date | 
             conn.executemany("UPDATE shifts SET location = ? WHERE id = ?", [(name, i) for i in ids])
         log_event(conn, user_id=admin["id"], actor_id=admin["telegram_id"], event_type="POINT_UPDATED", key=new_key(),
                   old={"name": point["name"], "capacity": point["capacity"], "active": point["active"],
-                       "bonus": parse_point_bonus(point["bonus"])},
-                  new={"name": name, "capacity": capacity, "active": active, "bonus": parse_point_bonus(bonus)})
+                       "bonus": parse_point_bonus(point["bonus"]), "rating": parse_point_rating(point["rating"]),
+                       "capacity_days": parse_capacity_days(point["capacity_days"])},
+                  new={"name": name, "capacity": capacity, "active": active, "bonus": parse_point_bonus(bonus),
+                       "rating": parse_point_rating(rating), "capacity_days": parse_capacity_days(capacity_days)})
     return dict(conn.execute("SELECT * FROM points WHERE id = ?", (point_id,)).fetchone())
 
 
 def check_point(conn, day: date, location: str, exclude: int | None = None) -> str:
-    """With a points list configured, the location must be one of them and the point must have room.
-    Returns the canonical point name. Without points, any location is accepted. None — a shift without
-    a point yet (19.11: the manager assigns it later in «Распределение»)."""
+    """With a points list configured, the location must be one of them and the point must have room — by the
+    limit of that very weekday, if it has one (11.12). Returns the canonical point name. Without points, any
+    location is accepted. None — a shift without a point yet (19.11: the manager assigns it later in «Распределение»)."""
     if not location:
         return location
     points = list_points(conn)
@@ -1959,14 +2049,15 @@ def check_point(conn, day: date, location: str, exclude: int | None = None) -> s
     point = next((p for p in points if p["name"].casefold() == location.casefold()), None)
     if point is None:
         raise ServiceError("Выберите точку из списка", 422, "unknown_point")
-    if point["capacity"]:
+    limit = capacity_on(point, day)
+    if limit:
         rows = conn.execute(
             f"SELECT location FROM shifts WHERE shift_date = ? AND status IN {BUSY} AND id != ?",
             (day.isoformat(), exclude or 0),
         )
         taken = sum(1 for r in rows if (r["location"] or "").casefold() == point["name"].casefold())
-        if taken >= point["capacity"]:
-            raise ServiceError(f"На точке «{point['name']}» уже {taken} из {point['capacity']}", 409, "point_full")
+        if taken >= limit:
+            raise ServiceError(f"На точке «{point['name']}» уже {taken} из {limit}", 409, "point_full")
     return point["name"]
 
 
