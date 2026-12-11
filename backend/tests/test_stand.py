@@ -382,6 +382,72 @@ def test_demo_rating(conn):
     assert {r["name"] for r in rows} == {"Саня В.", "Вера К.", "Артём С.", "Пётр И.", "Ольга М.", "Дмитрий К.", "Мария Л."}
 
 
+def test_demo_fund(conn):
+    """11.12: «Фонд» on the stand — switched on, for the owner only; tasks in every state, expenses of every status,
+    two checks and a correction. The demo is made by the real logic, so the sums are true, not painted."""
+    stand.seed(conn)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    s = client.get("/api/admin/finance", headers=header("owner")).json()
+    assert s["enabled"] is True
+    assert (s["split"]["ops_pct"], s["split"]["team_pct"], s["split"]["reserve_pct"]) == (50, 20, 30)
+    total = conn.execute("SELECT COALESCE(SUM(delta), 0) FROM fund_ops").fetchone()[0]
+    assert total > 0 and s["balances"]["total"] == total
+    assert sum(s["balances"][c] for c in ("ops", "team", "reserve")) == total
+    assert (s["expected"]["queued"], s["expected"]["tasks"], s["expected"]["count"]) == (2_300, 16_700, 3)
+    assert s["reserve_target"] == 150_000 and s["big_expense"] == 30_000 and 0 < s["reserve_progress"] < 100
+    tasks = client.get("/api/admin/finance/tasks", headers=header("owner")).json()["items"]
+    by = {}
+    for t in tasks:
+        by[t["status"]] = by.get(t["status"], 0) + 1
+    assert by == {"full": 2, "pending": 2, "partial": 1, "annulled": 1}
+    expenses = client.get("/api/admin/finance/expenses", headers=header("owner")).json()["items"]
+    # what the screen asks by default: hidden=false leaves the hidden ones out
+    assert [e["title"] for e in client.get("/api/admin/finance/expenses?hidden=false", headers=header("owner")).json()["items"]
+            if e["hidden"] == 1] == []
+    by = {}
+    for e in expenses:
+        by[e["status"]] = by.get(e["status"], 0) + 1
+    assert by == {"posted": 7, "partial_refund": 1, "planned": 1, "draft": 1, "annulled": 1}
+    assert {e["title"] for e in expenses if e["big"]} == {"Аренда офиса", "Корпоратив", "Ноутбук для стажёра", "Поездка в Петербург"}
+    assert [e["title"] for e in expenses if e["hidden"] == 1] == ["Канцелярия"]
+    assert [e["title"] for e in expenses if e["refunds"]] == ["Оборудование для точки"]
+    # two expenses carry receipts; on the stand a receipt is a real picture through the real route — the owner's only
+    with_receipts = [e for e in expenses if e["media"]]
+    assert {e["title"] for e in with_receipts} == {"Аренда офиса", "Оборудование для точки"}
+    assert [len(e["media"]) for e in with_receipts] == [2, 1]
+    photo = client.get(with_receipts[0]["media"][1], headers=header("owner"))
+    assert photo.status_code == 200 and photo.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert client.get(with_receipts[0]["media"][0], headers=header("trainer")).status_code == 403
+    # the list contract of the screens: the whole filter is counted, the system's state is in every answer
+    page = client.get("/api/admin/finance/expenses?limit=3", headers=header("owner")).json()
+    assert len(page["items"]) == 3 and page["total"] == 11 and page["enabled"] is True
+    assert page["sums"]["posted"]["count"] == 7
+    tasks = client.get("/api/admin/finance/tasks?status=open", headers=header("owner")).json()
+    assert tasks["total"] == 3 and all(t["left"] > 0 for t in tasks["items"])
+    recs = client.get("/api/admin/finance/reconciliations", headers=header("owner")).json()["items"]
+    assert len(recs) == 2 and recs[0]["difference"] == -350 and recs[1]["difference"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM fund_audit").fetchone()[0] > 30
+    assert conn.execute("SELECT COUNT(*) FROM fund_ops WHERE kind = 'correction'").fetchone()[0] == 1
+    # the history is spread over two months, not made in one second
+    oldest = conn.execute("SELECT MIN(created_at) FROM fund_ops").fetchone()[0]
+    assert (datetime.now(settings.tz) - datetime.fromisoformat(oldest)).days > 30
+    # …and reads as one story: down the audit the dates never go forward, the money never comes back before the
+    # expense was paid, a check that found a shortage is not older than the correction it follows
+    stamps = [r[0] for r in conn.execute("SELECT created_at FROM fund_audit ORDER BY id DESC")]
+    assert stamps == sorted(stamps, reverse=True)
+    assert conn.execute("""SELECT COUNT(*) FROM fund_refunds r JOIN fund_expenses e ON e.id = r.expense_id
+                           WHERE r.created_at < e.created_at""").fetchone()[0] == 0
+    assert conn.execute("""SELECT COUNT(*) FROM fund_reconciliations rec, fund_ops o
+                           WHERE o.kind = 'correction' AND rec.id = 2 AND rec.created_at < o.created_at""").fetchone()[0] == 0
+    # the section is the owner's alone: the capability is in his list and in nobody else's
+    for role in stand.PEOPLE:
+        caps = client.get("/api/me", headers=header(role)).json()["capabilities"]
+        assert ("finance" in caps) == (role == "owner")
+        assert client.get("/api/admin/finance", headers=header(role)).status_code == (200 if role == "owner" else 403)
+
+
 def test_demo_calls(conn):
     """10.12: the stand has someone to call — numbers of most people, two without a number, one request waiting
     for a call and tomorrow's list called through halfway (the «Обзвон» screens are checked against it)."""

@@ -5,7 +5,8 @@ import { readSession, writeSession } from "./scroll";
 /**
  * A button in the bot opens a place in the app: `…/?open=events&entry=4` (30.10 — event entries are reviewed in
  * «Админ → События»); `…/?open=event&id=4` (10.12 — that very event in «События»: the wheel of fortune is watched
- * here). The place is opened once per link: a reload («Обновить страницу») keeps where the person went.
+ * here); `…/?open=fund&entry=7` (11.12 — «Админ → Фонд», the top-up task №7 a «Требуется пополнение фонда» message
+ * is about). The place is opened once per link: a reload («Обновить страницу») keeps where the person went.
  */
 export type LinkTarget = { open: string; entry: number | null; date: string | null; id: number | null };
 

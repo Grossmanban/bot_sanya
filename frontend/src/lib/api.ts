@@ -90,7 +90,9 @@ export type Capability =
   | "registrations" | "export" | "raspred" | "all_people" | "forgive_fines" | "invites" | "access_log" | "groups"
   | "products" | "alice" | "profiles" | "contacts" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
   | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage" | "analytics"
-  | "duels" | "duels_all";
+  | "duels" | "duels_all"
+  /** 11.12: «Фонд» — the owner's closed finance section; nobody else holds it, it is not granted */
+  | "finance";
 
 /** ТЗ 27.10 §28: «Работа» — products a person has access to */
 export type Product = "alice" | "plus";
@@ -2149,7 +2151,8 @@ export function onAuthLost(listener: (() => void) | null) {
   authLost = listener;
 }
 
-async function request<T>(path: string, init: RequestInit = {}, timeoutMs: number = TIMEOUT_MS.call): Promise<T> {
+/** 11.12: exported for lib/fund-api.ts — the fund's calls live in its own lazy chunk, the first load does not grow. */
+export async function request<T>(path: string, init: RequestInit = {}, timeoutMs: number = TIMEOUT_MS.call): Promise<T> {
   let res: Response;
   const guard = new AbortController();
   const timer = setTimeout(() => guard.abort(), timeoutMs);
@@ -2181,12 +2184,12 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs: numbe
 }
 
 /** Raw file body (a compressed screenshot); parameters go in the query string. */
-const upload = <T>(path: string, file: Blob | null, timeoutMs: number = TIMEOUT_MS.upload) =>
+export const upload = <T>(path: string, file: Blob | null, timeoutMs: number = TIMEOUT_MS.upload) =>
   request<T>(path, { method: "POST", body: file ?? undefined, headers: { "Content-Type": file?.type || "application/octet-stream" } },
     timeoutMs);
 
-const post = <T>(path: string, body: object) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
-const patch = <T>(path: string, body: object) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+export const post = <T>(path: string, body: object) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
+export const patch = <T>(path: string, body: object) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 const put = <T>(path: string, body: object) => request<T>(path, { method: "PUT", body: JSON.stringify(body) });
 
 type ShiftResponse = { shift: Shift | null; changed: boolean };

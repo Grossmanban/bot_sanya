@@ -127,9 +127,10 @@ export function MiniApp() {
   // a button in the bot may open a place: «🏁 Проверить в приложении» → Админ → События (a non-staff falls back below)
   const [shown, setTabState] = useState<Tab>(() => {
     const link = takeLink();
-    if (link?.open === "events" || link?.open === "duels") {  // 10.12: «Проверить в приложении» — Админ → Дуэли too
+    if (link?.open === "events" || link?.open === "duels" || link?.open === "fund") {
+      // 10.12: «Проверить в приложении» — Админ → Дуэли too; 11.12: «Пополнение фонда» — Админ → Фонд (its task opens by itself)
       writeSession("admin-section", link.open);
-      writeSession("admin-group:products", link.open);
+      writeSession(`admin-group:${link.open === "fund" ? "money" : "products"}`, link.open);
       writeSession("tab", "admin");
       return "admin";
     }

@@ -38,14 +38,14 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, duels, events, limits, lp, networks, reports, training, violations  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, duels, events, fund, limits, lp, media, networks, reports, training, violations  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import connect  # noqa: E402
 from app.notify import Notifier  # noqa: E402
-from app.timeutil import week_start  # noqa: E402
+from app.timeutil import now_local, week_start  # noqa: E402
 
 # the three people the stand can be opened as (their Telegram objects)
 PEOPLE = {
@@ -326,9 +326,210 @@ def seed(conn) -> dict:
         duels.accept(conn, who, tied["id"], svc.new_key(), now)
         duels.accept(conn, who, by_report["id"], svc.new_key(), now)
     duels.accept(conn, maria, race["id"], svc.new_key(), now)               # the employee hasn't answered yet
+    fund_demo(conn, owner, day)                                              # «Фонд»: the owner's finance section
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)
     return {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}
+
+
+def receipt_png(variant: int = 0) -> bytes:
+    """A «receipt» picture for the stand — a white sheet with grey text lines (no Pillow here, so the PNG is made
+    by hand). The stand's bot is a stub, so a receipt is stored as a local file and goes through the real route."""
+    import struct
+    import zlib
+
+    width, height = 360, 480
+    widths = (296, 184, 248, 132, 264, 208, 160, 288, 120, 232, 176, 256, 144)
+    dark, grey, light = b"\x1f\x29\x37", b"\x3a\x44\x50", b"\x9a\xa3\xad"
+    rows = []
+    for y in range(height):
+        row = bytearray(b"\xff" * (width * 3))
+        bar = None                                   # (ink, from, to) of a horizontal stroke
+        if 28 <= y < 48:                             # the shop's name
+            bar = dark, 32, 32 + (232 if variant == 0 else 176)
+        elif 60 <= y < 66:                           # the line under it
+            bar = light, 32, 328
+        elif y >= 92 and (y - 92) % 30 < 9 and y < 360:   # the lines of the check
+            bar = grey, 32, 32 + widths[((y - 92) // 30 + variant * 5) % len(widths)]
+        elif 392 <= y < 404:                         # the total
+            bar = dark, 32, 328
+        if bar:
+            ink, x0, x1 = bar
+            row[x0 * 3:x1 * 3] = ink * (x1 - x0)
+        if 428 <= y < 462:                           # the barcode: strokes of two widths
+            for x in range(40 + variant * 4, 320, 8):
+                thick = 4 if (x // 8 + variant) % 3 else 2
+                row[x * 3:(x + thick) * 3] = dark * thick
+        rows.append(b"\x00" + bytes(row))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b""))
+
+
+def fund_demo(conn, owner: dict, day) -> None:
+    """11.12 (ТЗ финансовой системы): «Фонд» on the stand — switched on, tasks in every state, expenses of every
+    status, two checks and a correction. Everything is made by the real logic (fund.py), so the balances and the
+    audit are true; then the stamps are moved back — the history is two months long, not one minute."""
+    key = svc.new_key
+    fund.update_settings(conn, owner, {"finance_enabled": True, "finance_reserve_target": 150_000,
+                                       "finance_big_expense": 30_000}, key())
+    sources = {s["kind"]: s for s in fund.sources_view(conn)["items"]}
+    loan = fund.add_source(conn, owner, "Возврат займа", key())["source"]
+
+    def top_up(source: dict, amount: int, paid: int | None = None, note: str | None = None) -> dict:
+        """A manual accrual in a task of its own — paid in full, in part or not at all."""
+        task = fund.add_accrual(conn, owner, source["id"], amount, None, "task", key())["task"]
+        if paid:
+            fund.pay_task(conn, owner, task["id"], paid, note, key())
+        return task
+
+    top_up(sources["manual"], 250_000, 250_000, "Перевод с карты")
+    top_up(loan, 120_000, 120_000)
+    top_up(sources["manual"], 7_500)                                         # ждёт взноса
+    top_up(sources["manual"], 4_200)                                         # и ещё одна — их можно объединить
+    duplicate = top_up(sources["manual"], 3_000)
+    fund.annul_task(conn, owner, duplicate["id"], "Дубликат: этот взнос уже учтён", key())
+
+    def sub(category: str, title: str) -> dict:
+        return fund.add_subcategory(conn, owner, category, title, key())["subcategory"]
+
+    rent, services, gear = sub("ops", "Аренда"), sub("ops", "Сервисы"), sub("ops", "Оборудование")
+    parties, trips, gifts = sub("team", "Корпоративы"), sub("team", "Поездки"), sub("team", "Подарки")
+    urgent, unforeseen = sub("reserve", "Срочный ремонт"), sub("reserve", "Непредвиденное")
+
+    def expense(title: str, category: str, amount: int, when: date, status: str = "posted", **fields) -> dict:
+        return fund.create_expense(conn, owner, {"title": title, "category": category, "amount": amount,
+                                                 "expense_date": when.isoformat(), "status": status, **fields}, key())["expense"]
+
+    receipt, receipt2 = media.save_local(receipt_png(0), "png"), media.save_local(receipt_png(1), "png")
+    expense("Аренда офиса", "ops", 45_000, day(-15), subcategory_id=rent["id"], comment="Декабрь", media=[receipt])
+    expense("Серверы и сервисы", "ops", 8_400, day(-13), subcategory_id=services["id"], description="VPS, домены, подписки")
+    expense("Премия команде", "team", 20_000, day(-12))
+    equipment = expense("Оборудование для точки", "ops", 24_000, day(-11), subcategory_id=gear["id"], media=[receipt, receipt2])
+    fund.refund_expense(conn, owner, equipment["id"], 6_000, "Часть заказа вернули", key())
+    expense("Корпоратив", "team", 35_000, day(-9), subcategory_id=parties["id"])
+    wrong = expense("Повторный счёт за интернет", "ops", 5_000, day(-8))
+    fund.annul_expense(conn, owner, wrong["id"], "Счёт оплачен дважды", key())
+    expense("Ноутбук для стажёра", "ops", 62_000, day(-6), subcategory_id=gear["id"])      # крупный — above the threshold
+    expense("Ремонт автомобиля", "reserve", 15_000, day(-5), subcategory_id=urgent["id"])
+    stationery = expense("Канцелярия", "ops", 1_800, day(-3))
+    fund.hide_expense(conn, owner, stationery["id"], True, key())
+    expense("Подарки к Новому году", "team", 12_000, day(4), status="draft", subcategory_id=gifts["id"])
+    expense("Поездка в Петербург", "team", 48_000, day(6), status="planned", subcategory_id=trips["id"])
+    # yesterday the queue was collected into one task and paid in part; one accrual is still waiting in the queue
+    for source, amount in ((sources["manual"], 12_000), (loan, 8_000)):
+        fund.add_accrual(conn, owner, source["id"], amount, None, "queue", key())
+    partial = fund.create_task(conn, owner, None, None, key())["task"]
+    fund.pay_task(conn, owner, partial["id"], 15_000, None, key())
+    fund.add_accrual(conn, owner, sources["manual"]["id"], 2_300, "До конца месяца", "queue", key())
+    fund.reconcile(conn, owner, fund.balances(conn)["total"], "Сверка в конце месяца", key())
+    first_inflow = conn.execute("SELECT id FROM fund_ops WHERE kind = 'inflow' ORDER BY id LIMIT 1").fetchone()[0]
+    fund.correct_op(conn, owner, first_inflow, -350, "Опечатка во взносе: внесено на 350 ₽ меньше", key())
+    fund.reconcile(conn, owner, fund.balances(conn)["total"] - 350, None, key())         # the last check: a shortage
+
+    # The stamps go back in time, so the story reads as one history — the audit is listed by its number, and the
+    # dates must not go forward again on the way down. From the oldest: the switch, the shares and the source
+    # (70 days), the tasks of the first top-ups (one every four days), the kinds of expenses, the expenses of the
+    # last three weeks, yesterday's collection of the queue, today's two checks with a correction between them.
+    # `back` moves one value by the number of days: a payment with its task, an operation of an expense with the
+    # expense's date.
+    now = now_local()                                                          # the clock the rows are stamped with
+
+    def back(table: str, column: str, days) -> None:
+        for (row_id,) in conn.execute(f"SELECT id FROM {table} ORDER BY id").fetchall():
+            value = conn.execute(f"SELECT {column} FROM {table} WHERE id = ?", (row_id,)).fetchone()[0]
+            if value:
+                moment = datetime.fromisoformat(value) - timedelta(days=days(row_id))
+                conn.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (moment.isoformat(timespec="seconds"), row_id))
+
+    def age_of(table: str, row_id: int) -> float:
+        """How many days ago the row was — after its own stamp has been moved back."""
+        return (now - datetime.fromisoformat(conn.execute(f"SELECT created_at FROM {table} WHERE id = ?", (row_id,)).fetchone()[0])).total_seconds() / 86_400
+
+    def expense_age(row_id: int) -> float:
+        """An expense's rows take the expense's date (a planned future expense was entered two days and a half ago)."""
+        return max(2.5, (day(0) - date.fromisoformat(conn.execute(
+            "SELECT expense_date FROM fund_expenses WHERE id = ?", (row_id,)).fetchone()[0])).days)
+
+    tasks = [r[0] for r in conn.execute("SELECT id FROM fund_tasks ORDER BY id")]
+    task_age = {task_id: 34 - 4 * i for i, task_id in enumerate(tasks)}    # №1 — 34 days ago, the fifth one — 18
+    task_age[tasks[-1]] = 1                                                 # the last one was collected from the queue yesterday
+    for column in ("created_at", "updated_at", "closed_at"):
+        back("fund_tasks", column, lambda row_id: task_age[row_id])
+    # the lines of a task's history move with the task — they are kept inside the task itself
+    for task_id, created, history in conn.execute("SELECT id, created_at, history FROM fund_tasks").fetchall():
+        shift = now - datetime.fromisoformat(created)
+        lines = json.loads(history or "[]")
+        for line in lines:
+            line["at"] = (datetime.fromisoformat(line["at"]) - shift).isoformat(timespec="seconds")
+        conn.execute("UPDATE fund_tasks SET history = ? WHERE id = ?", (json.dumps(lines, ensure_ascii=False), task_id))
+
+    def accrual_age(row_id: int) -> float:
+        task_id = conn.execute("SELECT task_id FROM fund_accruals WHERE id = ?", (row_id,)).fetchone()[0]
+        return age_of("fund_tasks", task_id) if task_id else 0.5            # without a task — today, half a day ago
+
+    back("fund_accruals", "created_at", accrual_age)
+    back("fund_payments", "created_at", lambda row_id: age_of("fund_tasks", conn.execute(
+        "SELECT task_id FROM fund_payments WHERE id = ?", (row_id,)).fetchone()[0]))
+    for column in ("created_at", "updated_at", "posted_at", "annulled_at"):
+        back("fund_expenses", column, expense_age)
+    back("fund_refunds", "created_at", lambda row_id: expense_age(conn.execute(          # the day after the expense
+        "SELECT expense_id FROM fund_refunds WHERE id = ?", (row_id,)).fetchone()[0]) - 1)
+
+    def op_age(row_id: int) -> float:
+        payment, expense_id, kind = conn.execute(
+            "SELECT payment_id, expense_id, kind FROM fund_ops WHERE id = ?", (row_id,)).fetchone()
+        if payment:
+            return age_of("fund_payments", payment)
+        if not expense_id:
+            return 0                                                            # the correction — today's
+        if kind == "refund":                                                    # the day the money came back
+            return age_of("fund_refunds", conn.execute(
+                "SELECT id FROM fund_refunds WHERE expense_id = ?", (expense_id,)).fetchone()[0])
+        return expense_age(expense_id)
+
+    back("fund_ops", "created_at", op_age)
+    back("fund_source_rules", "created_at", lambda row_id: 70)              # both checks are today's — their stamps stay
+
+    # A line of the audit is dated by what it tells about, after that row was moved back. Lines about one thing at
+    # one moment keep their order, a minute apart. The switch and the source are the oldest, two and a half months
+    # ago; the kinds of expenses were entered after the first top-ups and before the first of them.
+    def stamp(table: str, row_id, column: str = "created_at") -> datetime:
+        return datetime.fromisoformat(conn.execute(f"SELECT {column} FROM {table} WHERE id = ?", (row_id,)).fetchone()[0])
+
+    def audit_moment(action: str, entity: str, entity_id) -> datetime:
+        if entity == "task":
+            return stamp("fund_tasks", entity_id, "created_at" if action == "task_created" else "updated_at")
+        if entity == "accrual":
+            return stamp("fund_accruals", entity_id)
+        if entity == "expense":
+            if action == "expense_refunded":
+                return stamp("fund_refunds", conn.execute(
+                    "SELECT id FROM fund_refunds WHERE expense_id = ?", (entity_id,)).fetchone()[0])
+            return stamp("fund_expenses", entity_id, "created_at" if action == "expense_created" else "updated_at")
+        if entity == "op":
+            return stamp("fund_ops", entity_id)
+        if entity == "reconciliation":
+            return stamp("fund_reconciliations", entity_id)
+        if entity == "subcategory":
+            return now - timedelta(days=17, minutes=-entity_id)
+        if entity in ("settings", "split"):
+            return now - timedelta(days=70)
+        if entity == "source":
+            return now - timedelta(days=70, minutes=-entity_id)
+        return now - timedelta(days=1)
+
+    turns: dict[tuple[datetime, str, int], int] = {}
+    for row_id, action, entity, entity_id in conn.execute(
+            "SELECT id, action, entity, entity_id FROM fund_audit ORDER BY id").fetchall():
+        moment = audit_moment(action, entity, entity_id)
+        turn = turns.get((moment, entity, entity_id), 0)
+        turns[(moment, entity, entity_id)] = turn + 1
+        conn.execute("UPDATE fund_audit SET created_at = ? WHERE id = ?",
+                     ((moment + timedelta(minutes=turn)).isoformat(timespec="seconds"), row_id))
 
 
 def init_data() -> dict[str, str]:

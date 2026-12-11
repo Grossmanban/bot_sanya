@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import dynamic from "next/dynamic";
 import {
   CalendarCheck, CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
   Lock, MapPin, Megaphone, PhoneCall, RefreshCw, Search, Settings, Swords, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
@@ -58,8 +59,10 @@ import { AccessSection } from "./access-section";
 import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
+// 11.12: «Фонд» is a chunk of its own — the staff panel does not carry the owner's finance screens for everybody
+const FundSection = dynamic(() => import("./fund/fund-section").then((m) => m.FundSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
-type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -82,6 +85,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "stats", label: "Статистика", need: "review" },
   { id: "penalties", label: "Финансы", need: "review" },
   { id: "payouts", label: "Выплаты", need: "money" },
+  // 11.12 (ТЗ финансовой системы): «Фонд» — the owner's closed finance section; only the owner holds «finance»
+  { id: "fund", label: "Фонд", need: "finance" },
   { id: "team", label: "Команда", need: "pause" },
   // 10.12: «Обзвон» — the team for a day with the numbers to call, the results and «В график»
   { id: "calllist", label: "Обзвон", need: "schedule" },
@@ -106,7 +111,7 @@ const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
   { id: "people", label: "Люди", sections: ["team", "calllist", "onboarding", "groups", "access"] },
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
-  { id: "money", label: "Деньги", sections: ["penalties", "payouts"] },
+  { id: "money", label: "Деньги", sections: ["penalties", "payouts", "fund"] },
   { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
   { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events", "duels"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
@@ -238,6 +243,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "calllist": return <CallListSection me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
       case "networks": return <NetworksSection />;
       case "payouts": return <PayoutsSection />;
+      case "fund": return <FundSection />;
       case "goals": return <GoalsSection me={me} />;
       case "events": return <EventsAdmin me={me} />;
       case "duels": return <DuelsAdmin me={me} />;
