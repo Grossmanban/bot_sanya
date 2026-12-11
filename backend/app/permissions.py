@@ -105,13 +105,16 @@ CAN = {
     # instructor — their people); an employee — by the personal toggle «Дуэли — может устраивать». The grant alone
     # doesn't widen the circle: for that there is duels_all
     "duels_all": {OWNER, ADMIN},       # 10.12: duels between any two people of the team, not only one's own
+    "finance": {OWNER},                # 11.12 (ТЗ финансовой системы): «Финансы владельца» — только владелец,
+    # грантом не выдаётся никому (исключено из GRANTABLE и GRANT_CATALOG)
 }
 
 # 30.11: personal grants live in user_grants (a list of capabilities in user["grants"]). Everything except
 # roles/grants can be granted from «Команда» — those two would let the holder promote themselves.
 # lp_manage (LADDER) is grantable but lives outside CAN: it opens LP operations on anyone, never history/profiles.
 # The LADDER management rights (ladder/lp/achievements/achievement_confirm) stay role-bound — not grantable.
-GRANTABLE = (frozenset(CAN) | {"lp_manage"}) - {"roles", "grants", "ladder", "lp", "achievements", "achievement_confirm"}
+GRANTABLE = (frozenset(CAN) | {"lp_manage"}) - {"roles", "grants", "ladder", "lp", "achievements", "achievement_confirm",
+                                                "finance"}
 
 # these grants only the owner may give or take (LADDER «Управление LP», docs/tz-ladder.md §8.4)
 OWNER_ONLY_GRANTS = {"lp_manage"}

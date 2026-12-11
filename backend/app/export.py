@@ -301,6 +301,82 @@ def analytics_xlsx(conn: sqlite3.Connection, only: set[int] | None, date_from: d
     return buf.getvalue()
 
 
+FUND_KINDS = ("ops", "expenses", "tasks", "audit")
+
+
+def fund_filename(kind: str, date_from: date | None, date_to: date | None) -> str:
+    period = f"_{date_from:%d.%m}-{date_to:%d.%m.%Y}" if date_from and date_to else ""
+    return f"fund_{kind}{period}.xlsx"
+
+
+def fund_xlsx(conn: sqlite3.Connection, kind: str, date_from: date | None, date_to: date | None) -> bytes:
+    """11.12 (ТЗ финансовой системы): выгрузка журнала фонда, расходов, задач или аудита владельцу.
+    Период — по дате операции (created_at), у расходов — по expense_date; без периода — всё."""
+    from . import fund
+
+    def period(column: str) -> tuple[str, list]:
+        where, params = [], []
+        if date_from:
+            where.append(f"substr({column}, 1, 10) >= ?")
+            params.append(date_from.isoformat())
+        if date_to:
+            where.append(f"substr({column}, 1, 10) <= ?")
+            params.append(date_to.isoformat())
+        return (" WHERE " + " AND ".join(where)) if where else "", params
+
+    wb = Workbook()
+    names = {r["telegram_id"]: full_name(dict(r))
+             for r in conn.execute("SELECT telegram_id, first_name, last_name FROM users")}
+    if kind == "ops":
+        sql, params = period("created_at")
+        rows = []
+        for r in conn.execute(f"SELECT * FROM fund_ops{sql} ORDER BY id", params):
+            o = dict(r)
+            src = conn.execute("SELECT title FROM fund_sources WHERE id = ?", (o["source_id"],)).fetchone() \
+                if o["source_id"] else None
+            exp = conn.execute("SELECT title FROM fund_expenses WHERE id = ?", (o["expense_id"],)).fetchone() \
+                if o["expense_id"] else None
+            rows.append([o["created_at"][:16].replace("T", " "), fund.KIND_TITLES[o["kind"]],
+                         fund.CATEGORY_TITLES[o["category"]], o["delta"], src["title"] if src else "",
+                         o["task_id"] or "", exp["title"] if exp else "", o["comment"] or "",
+                         names.get(o["created_by"], str(o["created_by"]))])
+        bal = fund.balances(conn)
+        rows.append(["Итого (балансы)", "", "Операционные", bal["ops"], "Команда", bal["team"], "Резерв", bal["reserve"],
+                     f"Всего: {bal['total']}"])
+        _sheet(wb, "Журнал фонда", ["Дата", "Вид", "Бюджет", "Сумма, ₽", "Источник", "Задача", "Расход", "Комментарий",
+                                    "Кто"], rows, [17, 16, 14, 12, 24, 9, 24, 40, 22], first=True)
+    elif kind == "expenses":
+        sql, params = period("expense_date")
+        rows = []
+        for r in conn.execute(f"SELECT * FROM fund_expenses{sql} ORDER BY expense_date, id", params):
+            e = fund.expense_view(conn, dict(r), names)
+            rows.append([e["expense_date"], e["title"], fund.CATEGORY_TITLES[e["category"]], e["subcategory"] or "",
+                         e["amount"], e["refunded"], fund.EXPENSE_TITLES[e["status"]],
+                         "да" if e["hidden"] else "нет", e["comment"] or "", e["created_by_name"]])
+        _sheet(wb, "Расходы", ["Дата", "Название", "Бюджет", "Подкатегория", "Сумма, ₽", "Возвращено, ₽", "Статус",
+                               "Скрыт", "Комментарий", "Кто"], rows, [12, 30, 14, 20, 12, 14, 18, 8, 36, 22], first=True)
+    elif kind == "tasks":
+        sql, params = period("created_at")
+        rows = []
+        for r in conn.execute(f"SELECT * FROM fund_tasks{sql} ORDER BY id", params):
+            t = dict(r)
+            rows.append([t["id"], fund.TASK_TITLES[t["status"]], t["amount"], t["paid"], t["amount"] - t["paid"],
+                         t["created_at"][:16].replace("T", " "), (t["closed_at"] or "")[:16].replace("T", " "),
+                         t["merged_into"] or ""])
+        _sheet(wb, "Задачи", ["№", "Статус", "Сумма, ₽", "Внесено, ₽", "Остаток, ₽", "Создана", "Закрыта",
+                              "Объединена в"], rows, [7, 20, 12, 13, 12, 17, 17, 14], first=True)
+    else:  # audit
+        sql, params = period("created_at")
+        rows = [[a["created_at"][:16].replace("T", " "), names.get(a["created_by"], str(a["created_by"])), a["action"],
+                 a["entity"], a["entity_id"] or "", a["comment"] or ""]
+                for a in conn.execute(f"SELECT * FROM fund_audit{sql} ORDER BY id", params)]
+        _sheet(wb, "Аудит", ["Дата", "Кто", "Действие", "Сущность", "№", "Комментарий"],
+               rows, [17, 22, 24, 16, 8, 44], first=True)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 ROLE_RU = {"owner": "Владелец", "admin": "Администратор", "trainer": "Тренер", "instructor": "Инструктор",
            "employee": "Сотрудник"}
 

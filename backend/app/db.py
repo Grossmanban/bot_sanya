@@ -2289,3 +2289,209 @@ def _point_ratings(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_point_ratings)
+
+
+def _finance_fund(conn: sqlite3.Connection) -> None:
+    """77 (11.12, ТЗ финансовой системы владельца): «Финансы владельца» — безопасная основа (fund.py).
+    Отдельный журнал фонда fund_ops (только дополняется) НЕ трогает журнал денег сотрудника
+    financial_transactions. Деньги — целые рубли, время — ISO-текст, JSON — текст. Версии распределения
+    fund_split_rules (сумма ровно 100), источники fund_sources (пять встроенных + custom владельца,
+    уникальность kind только среди встроенных — partial unique index), история процентов fund_source_rules.
+    Начисления fund_accruals (event_key уникален — защита от дублей на уровне базы), история изменений
+    fund_accrual_changes, задачи пополнения fund_tasks (статус check зарезервирован для следующих этапов),
+    связь fund_task_items, взносы fund_payments. Расходы fund_expenses (три бюджета, возвраты fund_refunds,
+    подкатегории fund_subcategories, фото чеков media JSON), сверки fund_reconciliations,
+    аудит fund_audit (только дополняется). created_by везде — Telegram ID действовавшего."""
+    from .services import now_iso
+
+    stamp = now_iso()
+    conn.execute("""CREATE TABLE fund_split_rules (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        ops_pct     INTEGER NOT NULL CHECK (ops_pct BETWEEN 0 AND 100),
+        team_pct    INTEGER NOT NULL CHECK (team_pct BETWEEN 0 AND 100),
+        reserve_pct INTEGER NOT NULL CHECK (reserve_pct BETWEEN 0 AND 100),
+        created_at  TEXT NOT NULL,
+        created_by  INTEGER NOT NULL,
+        note        TEXT,
+        CHECK (ops_pct + team_pct + reserve_pct = 100)
+    )""")
+    conn.execute("""CREATE TABLE fund_sources (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind         TEXT NOT NULL CHECK (kind IN ('subscription','referral','lazy_tax','company_fine','manual','custom')),
+        title        TEXT NOT NULL,
+        percent      INTEGER CHECK (percent BETWEEN 0 AND 100),
+        fixed_amount INTEGER CHECK (fixed_amount >= 0),
+        builtin      INTEGER NOT NULL DEFAULT 0,
+        created_at   TEXT NOT NULL,
+        archived     INTEGER NOT NULL DEFAULT 0
+    )""")
+    conn.execute("CREATE UNIQUE INDEX ix_fund_sources_builtin_kind ON fund_sources (kind) WHERE builtin = 1")
+    conn.execute("""CREATE TABLE fund_source_rules (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_id    INTEGER NOT NULL REFERENCES fund_sources(id),
+        percent      INTEGER CHECK (percent BETWEEN 0 AND 100),
+        fixed_amount INTEGER CHECK (fixed_amount >= 0),
+        created_at   TEXT NOT NULL,
+        created_by   INTEGER NOT NULL
+    )""")
+    conn.execute("CREATE INDEX ix_fund_source_rules_source ON fund_source_rules (source_id, id)")
+    conn.execute("""CREATE TABLE fund_subcategories (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        category TEXT NOT NULL CHECK (category IN ('ops','team','reserve')),
+        title    TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (category, title)
+    )""")
+    conn.execute("""CREATE TABLE fund_tasks (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        status      TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','partial','full','check','adjusted','annulled')),
+        amount      INTEGER NOT NULL CHECK (amount >= 0),
+        paid        INTEGER NOT NULL DEFAULT 0 CHECK (paid >= 0),
+        detail      TEXT,
+        payout_ids  TEXT,
+        merged_into INTEGER REFERENCES fund_tasks(id),
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        closed_at   TEXT,
+        history     TEXT
+    )""")
+    conn.execute("CREATE INDEX ix_fund_tasks_status ON fund_tasks (status)")
+    conn.execute("""CREATE TABLE fund_accruals (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_key      TEXT NOT NULL UNIQUE,
+        kind           TEXT NOT NULL,
+        user_id        INTEGER REFERENCES users(id),
+        payout_id      INTEGER,
+        payout_version INTEGER,
+        source_amount  INTEGER,
+        percent        INTEGER CHECK (percent BETWEEN 0 AND 100),
+        amount         INTEGER NOT NULL CHECK (amount >= 0),
+        rule_id        INTEGER REFERENCES fund_source_rules(id),
+        status         TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','in_task','filled','void')),
+        task_id        INTEGER REFERENCES fund_tasks(id),
+        paid           INTEGER NOT NULL DEFAULT 0 CHECK (paid >= 0),
+        created_at     TEXT NOT NULL,
+        voided_at      TEXT,
+        void_reason    TEXT
+    )""")
+    conn.execute("CREATE INDEX ix_fund_accruals_status ON fund_accruals (status)")
+    conn.execute("CREATE INDEX ix_fund_accruals_task ON fund_accruals (task_id)")
+    conn.execute("CREATE INDEX ix_fund_accruals_kind ON fund_accruals (kind)")
+    conn.execute("""CREATE TABLE fund_accrual_changes (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        accrual_id INTEGER NOT NULL REFERENCES fund_accruals(id),
+        old_amount INTEGER NOT NULL,
+        new_amount INTEGER NOT NULL,
+        reason     TEXT,
+        created_at TEXT NOT NULL,
+        created_by INTEGER NOT NULL
+    )""")
+    conn.execute("CREATE INDEX ix_fund_accrual_changes_accrual ON fund_accrual_changes (accrual_id)")
+    conn.execute("""CREATE TABLE fund_task_items (
+        task_id    INTEGER NOT NULL REFERENCES fund_tasks(id),
+        accrual_id INTEGER NOT NULL REFERENCES fund_accruals(id),
+        PRIMARY KEY (task_id, accrual_id)
+    )""")
+    conn.execute("""CREATE TABLE fund_payments (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id       INTEGER NOT NULL REFERENCES fund_tasks(id),
+        amount        INTEGER NOT NULL CHECK (amount > 0),
+        split_rule_id INTEGER NOT NULL REFERENCES fund_split_rules(id),
+        created_at    TEXT NOT NULL,
+        created_by    INTEGER NOT NULL
+    )""")
+    conn.execute("CREATE INDEX ix_fund_payments_task ON fund_payments (task_id)")
+    conn.execute("""CREATE TABLE fund_expenses (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        title          TEXT NOT NULL,
+        category       TEXT NOT NULL CHECK (category IN ('ops','team','reserve')),
+        subcategory_id INTEGER REFERENCES fund_subcategories(id),
+        description    TEXT,
+        comment        TEXT,
+        amount         INTEGER NOT NULL CHECK (amount > 0),
+        expense_date   TEXT NOT NULL,
+        status         TEXT NOT NULL DEFAULT 'draft'
+                       CHECK (status IN ('draft','planned','posted','annulled','partial_refund','refunded')),
+        refunded       INTEGER NOT NULL DEFAULT 0 CHECK (refunded >= 0),
+        hidden         INTEGER NOT NULL DEFAULT 0,
+        media          TEXT,
+        created_at     TEXT NOT NULL,
+        created_by     INTEGER NOT NULL,
+        updated_at     TEXT NOT NULL,
+        posted_at      TEXT,
+        posted_by      INTEGER,
+        annulled_at    TEXT,
+        annul_reason   TEXT
+    )""")
+    conn.execute("CREATE INDEX ix_fund_expenses_status ON fund_expenses (status)")
+    conn.execute("CREATE INDEX ix_fund_expenses_category ON fund_expenses (category)")
+    conn.execute("CREATE INDEX ix_fund_expenses_date ON fund_expenses (expense_date)")
+    conn.execute("CREATE INDEX ix_fund_expenses_subcategory ON fund_expenses (subcategory_id)")
+    conn.execute("""CREATE TABLE fund_refunds (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        expense_id INTEGER NOT NULL REFERENCES fund_expenses(id),
+        amount     INTEGER NOT NULL CHECK (amount > 0),
+        comment    TEXT,
+        created_at TEXT NOT NULL,
+        created_by INTEGER NOT NULL
+    )""")
+    conn.execute("CREATE INDEX ix_fund_refunds_expense ON fund_refunds (expense_id)")
+    conn.execute("""CREATE TABLE fund_ops (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind          TEXT NOT NULL CHECK (kind IN ('inflow','expense','refund','correction','annul')),
+        category      TEXT NOT NULL CHECK (category IN ('ops','team','reserve')),
+        delta         INTEGER NOT NULL CHECK (delta != 0),
+        source_id     INTEGER REFERENCES fund_sources(id),
+        task_id       INTEGER REFERENCES fund_tasks(id),
+        accrual_id    INTEGER REFERENCES fund_accruals(id),
+        expense_id    INTEGER REFERENCES fund_expenses(id),
+        payment_id    INTEGER REFERENCES fund_payments(id),
+        split_rule_id INTEGER REFERENCES fund_split_rules(id),
+        reverses_id   INTEGER REFERENCES fund_ops(id),
+        corrects_id   INTEGER REFERENCES fund_ops(id),
+        comment       TEXT,
+        created_at    TEXT NOT NULL,
+        created_by    INTEGER NOT NULL
+    )""")
+    conn.execute("CREATE INDEX ix_fund_ops_created ON fund_ops (created_at)")
+    conn.execute("CREATE INDEX ix_fund_ops_category ON fund_ops (category)")
+    conn.execute("CREATE INDEX ix_fund_ops_kind ON fund_ops (kind)")
+    conn.execute("CREATE INDEX ix_fund_ops_task ON fund_ops (task_id)")
+    conn.execute("CREATE INDEX ix_fund_ops_expense ON fund_ops (expense_id)")
+    conn.execute("CREATE INDEX ix_fund_ops_source ON fund_ops (source_id)")
+    conn.execute("""CREATE TABLE fund_reconciliations (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        calculated_amount INTEGER NOT NULL,
+        entered_amount    INTEGER NOT NULL,
+        difference        INTEGER NOT NULL,
+        comment           TEXT,
+        created_at        TEXT NOT NULL,
+        created_by        INTEGER NOT NULL
+    )""")
+    conn.execute("""CREATE TABLE fund_audit (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        created_by INTEGER NOT NULL,
+        action     TEXT NOT NULL,
+        entity     TEXT NOT NULL,
+        entity_id  INTEGER,
+        old_value  TEXT,
+        new_value  TEXT,
+        comment    TEXT
+    )""")
+    conn.execute("CREATE INDEX ix_fund_audit_entity ON fund_audit (entity, entity_id)")
+    conn.execute("CREATE INDEX ix_fund_audit_action ON fund_audit (action)")
+    conn.execute("INSERT INTO fund_split_rules (ops_pct, team_pct, reserve_pct, created_at, created_by, note) "
+                 "VALUES (50, 20, 30, ?, 0, 'Начальное распределение')", (stamp,))
+    builtin = (("subscription", "Подписки", 20, None), ("referral", "Реферальные начисления", None, 1500),
+               ("lazy_tax", "Налог на лень", 50, None), ("company_fine", "Дополнительные штрафы компании", 50, None),
+               ("manual", "Ручное пополнение", None, None))
+    for kind, title, percent, fixed in builtin:
+        cur = conn.execute("INSERT INTO fund_sources (kind, title, percent, fixed_amount, builtin, created_at) "
+                           "VALUES (?, ?, ?, ?, 1, ?)", (kind, title, percent, fixed, stamp))
+        conn.execute("INSERT INTO fund_source_rules (source_id, percent, fixed_amount, created_at, created_by) "
+                     "VALUES (?, ?, ?, ?, 0)", (cur.lastrowid, percent, fixed, stamp))
+
+
+MIGRATIONS.append(_finance_fund)

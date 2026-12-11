@@ -228,6 +228,33 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `POST /api/admin/payouts/parse-photo?network_id=` (18.11: raw-картинка ведомости → строки с сопоставлением; 409 `ocr_not_configured`) ·
 продуктовые выплаты `POST /api/admin/alice/payout/preview|commit`.
 
+## Админ: финансы владельца (11.12, ТЗ финансовой системы — [[28 - Финансы владельца]])
+
+Префикс `/api/admin/finance`, право `finance` — **только владелец** (грантом не выдаётся). Чтение работает и при
+выключенной системе (пустые суммы и списки), изменяющие — 409 `finance_disabled` + `idempotency_key` (кроме настроек).
+
+- `GET /api/admin/finance` — сводка (enabled, modules, split, balances, expected, reserve_target/progress,
+  big_expense, month, last_reconciliation, recent_ops, open_tasks).
+- `GET/PATCH …/settings` — 11 ключей `finance_*` (PATCH работает и при выключенной системе; модуль не включить
+  при выключенной системе — 422 `finance_module_requires_system`). Общий `PATCH /api/admin/settings` ключи
+  `finance_*` не принимает (422 `finance_settings_elsewhere`), не-владельцу в GET они не показываются.
+- `GET/POST …/sources`, `PATCH/DELETE …/sources/{id}` — источники (custom создаёт владелец; встроенному — только
+  его поле; архив custom без ссылок, иначе 409 `in_use`).
+- `GET/POST …/split` — распределение (сумма 100, иначе 422 `bad_split`; новая версия — только будущие взносы).
+- `GET …/tasks?status=`, `POST …/tasks`, `GET …/tasks/{id}`, `POST …/tasks/{id}/pay|annul`, `POST …/tasks/merge` —
+  задачи пополнения («Деньги внесены»: 422 `too_much` сверх остатка; объединение 2+ без взносов, иначе 422 `has_payments`).
+- `GET …/accruals?status=&kind=&task_id=&limit=`, `POST …/accruals` (place queue/task), `POST …/accruals/{id}/void|adjust`
+  (adjust не меньше внесённого — 422 `below_paid`).
+- `GET …/ops?kind=&category=&source_id=&task_id=&expense_id=&from=&to=&limit=&offset=` — журнал (sums по всем строкам);
+  `POST …/ops/{id}/correct` — корректировка (422 `comment_required`/`bad_delta`).
+- `GET …/expenses?status=&category=&subcategory_id=&q=&hidden=&from=&to=`, `POST …/expenses`, `GET/PATCH …/expenses/{id}`,
+  `POST …/expenses/{id}/post|annul|restore|refund|hide`, `POST …/expenses/{id}/media` (сырое фото),
+  `DELETE …/expenses/{id}/media/{index}` (только draft/planned).
+- `GET/POST …/subcategories`, `PATCH/DELETE …/subcategories/{id}` — подкатегории (удаление — в архив).
+- `GET/POST …/reconciliations` — сверка (баланс не меняет); `GET …/audit?action=&entity=&entity_id=&limit=&offset=` — аудит.
+- `POST …/export` — Excel владельцу в Telegram (kind ops/expenses/tasks/audit, from/to) → `{"ok": true}`.
+- `GET /api/media/fund-expense/{id}/{index}?exp=&sig=` — фото чека: подписанная ссылка + только владелец.
+
 ## Админ: цели, события, сети
 
 `GET/POST /api/admin/events` возвращает ещё `pending` (заявки на проверку — с `elapsed_min` и `pace` результата) и
@@ -361,6 +388,10 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-11 (серверная сессия, «Финансы владельца») — новый раздел `/api/admin/finance/*` (право `finance` только
+  владельца) и `/api/media/fund-expense/{id}/{index}`: сводка, настройки, источники, распределение, начисления,
+  задачи пополнения, журнал, корректировки, расходы с возвратами и фото чеков, подкатегории, сверки, аудит,
+  Excel-экспорт — [[28 - Финансы владельца]].
 - 2026-12-11 (вторая машина, точки) — `GET /api/admin/points` отвечает `{items, auto_rating}` с карточкой точки
   (`created_days, outings_30, people_30, rank_30, rating, auto, effective, hints, facts`, `capacity_days`); `rating` / `capacity_days`
   в `POST` и `PATCH`; новый `GET /api/admin/points/{id}/stats`; `capacity_today`, `rating`, `auto_rating` в

@@ -116,13 +116,28 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # 09.12: аналитика — административная погрешность (часы) вычитается из времени сдачи отчёта при расчёте ед/час;
     # 0 — погрешность выключена (ничего не вычитается)
     "analytics_tolerance_hours": ("0", "hours"),
+    # 11.12 (ТЗ финансовой системы): «Финансы владельца» — главный переключатель и восемь модулей, всё выключено
+    # по умолчанию. Видит и меняет только владелец и только через /api/admin/finance/settings (fund.py);
+    # общий /api/admin/settings эти ключи не принимает и не-владельцу не показывает
+    "finance_enabled": ("0", "bool"),
+    "finance_mod_calc": ("0", "bool"),
+    "finance_mod_payouts": ("0", "bool"),
+    "finance_mod_subscriptions": ("0", "bool"),
+    "finance_mod_referrals": ("0", "bool"),
+    "finance_mod_fines": ("0", "bool"),
+    "finance_mod_collections": ("0", "bool"),
+    "finance_mod_notify": ("0", "bool"),
+    "finance_mod_analytics": ("0", "bool"),
+    "finance_reserve_target": ("0", "fund_rub"),
+    "finance_big_expense": ("0", "fund_rub"),
 }
 
 
 def _parse(kind: str, raw: str):
     if kind == "bool":
         return raw == "1"
-    if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit", "percent"):
+    if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit", "percent",
+                "fund_rub"):
         return int(raw)
     if kind == "hours":
         return float(raw)
@@ -160,8 +175,8 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 7:
                 raise ServiceError("Дней в неделю — от 0 до 7", 422, "bad_setting")
             raw = str(value)
-        elif kind in ("rub", "count", "percent"):
-            top = 100_000 if kind == "rub" else 100 if kind == "percent" else 1_000
+        elif kind in ("rub", "count", "percent", "fund_rub"):
+            top = 10_000_000 if kind == "fund_rub" else 100_000 if kind == "rub" else 100 if kind == "percent" else 1_000
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= top:
                 raise ServiceError(f"Число от 0 до {top}", 422, "bad_setting")
             raw = str(value)
