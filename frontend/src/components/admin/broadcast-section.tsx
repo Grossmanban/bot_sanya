@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BellRing, Check, CheckCheck, ChevronDown, ChevronRight, Film, FlaskConical, ImageIcon, LoaderCircle, MessageSquareReply, Pencil, Plus, Search, Send, Trash2 } from "lucide-react";
+import { BarChart3, BellRing, Check, CheckCheck, ChevronDown, ChevronRight, Film, FlaskConical, ImageIcon, LoaderCircle, MessageSquareReply, Pencil, Plus, Search, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, type Broadcast, type BroadcastPerson, type BroadcastTemplate, type User } from "@/lib/api";
+import { api, newKey, type Broadcast, type BroadcastPerson, type BroadcastTemplate, type User } from "@/lib/api";
 import { ddmm, plural } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
@@ -25,6 +25,8 @@ import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { RichEditor, type RichEditorHandle } from "./rich-editor";
 import { PhotoPicker, VideoPicker } from "../report/photo";
+import { PollFields, emptyPoll, type PollState } from "./poll-fields";
+import { PollResults } from "./poll-results";
 
 const LIMIT = 4000;
 
@@ -46,6 +48,9 @@ export function BroadcastSection({ me }: { me: User }) {
   const [signed, setSigned] = useState(true);
   const [length, setLength] = useState(0);
   const [confirm, setConfirm] = useState(false);
+  // 11.12: «Опрос» — the composer switches from a text message to a poll (ack/reply are replaced by voting)
+  const [pollMode, setPollMode] = useState(false);
+  const [poll, setPoll] = useState<PollState>(emptyPoll);
   const { busy, run } = useAction();
 
   // the delivery counter fills in while messages go out (10.12: only while the section is the open screen)
@@ -87,7 +92,35 @@ export function BroadcastSection({ me }: { me: User }) {
     return out.html;
   };
 
+  // 11.12: the poll draft, validated on the client before the test/send (the server checks again)
+  const pollValid = (): PollState | null => {
+    const question = poll.question.trim();
+    if (!question) { toast.error("Напишите вопрос опроса"); return null; }
+    if (poll.options.some((o) => !o.text.trim())) { toast.error("Заполните текст каждого варианта"); return null; }
+    const options = poll.options.map((o) => ({ ...o, text: o.text.trim() }));
+    const seen = new Set<string>();
+    for (const o of options) {
+      const k = o.text.toLowerCase();
+      if (seen.has(k)) { toast.error("Варианты не должны повторяться"); return null; }
+      seen.add(k);
+    }
+    if (poll.quiz && !options.some((o) => o.correct)) { toast.error("Отметьте хотя бы один правильный ответ"); return null; }
+    return { ...poll, question, options };
+  };
+
   async function test() {
+    if (pollMode) {
+      const p = pollValid();
+      if (!p) return;
+      try {
+        await run("test", async () => api.admin.broadcastTest({ html: p.question, signed, require_ack: false,
+          media_file_id: await media(), media_kind: kind, allow_reply: false,
+          poll_question: p.question, poll_description: p.description || null }), "Отправлено вам в бот: проверьте, как выглядит");
+      } catch {
+        /* toast shown */
+      }
+      return;
+    }
     const html = message();
     if (!html) return;
     try {
@@ -99,6 +132,28 @@ export function BroadcastSection({ me }: { me: User }) {
   }
 
   async function send() {
+    if (pollMode) {
+      const p = pollValid();
+      if (!p) return;
+      try {
+        await run("send", async () => api.admin.broadcast({
+          audiences: [], html: p.question, signed, network_id: null, user_ids: picked, require_ack: false,
+          media_file_id: await media(), only_unmarked_tomorrow: unmarked, media_kind: kind, allow_reply: false,
+          poll: { question: p.question, description: p.description || null,
+            options: p.options.map((o) => ({ text: o.text, correct: o.correct })),
+            multiple: p.multiple, show_names: p.show_names, allow_suggest: p.allow_suggest, allow_change: p.allow_change,
+            random_order: p.random_order, quiz: p.quiz, deadline_min: p.deadline_min, idempotency_key: newKey() },
+        }), "Опрос запущен");
+        setPoll(emptyPoll());
+        setPhoto(null);
+        setVideo(null);
+        setPicked([]);
+        await reload();
+      } catch {
+        /* toast shown */
+      }
+      return;
+    }
     const html = message();
     if (!html) return;
     if (ackDeadline !== null && (!Number(fineUnits) || Number(fineUnits) < 1)) {
@@ -129,14 +184,28 @@ export function BroadcastSection({ me }: { me: User }) {
         <div>
           <h2 className="font-semibold">Сообщение от бота</h2>
           <p className="text-sm text-muted-foreground">
-            Выделите текст и нажмите кнопку форматирования. Бот отправит сообщение с тем же оформлением.
+            {pollMode ? "Опрос придёт в рассылке с кнопкой «📊 Пройти опрос» — участники голосуют в приложении."
+              : "Выделите текст и нажмите кнопку форматирования. Бот отправит сообщение с тем же оформлением."}
           </p>
         </div>
-        <Templates editor={editor} />
-        <RichEditor ref={editor} placeholder="Например: завтра на Европе новая выкладка, приходите на 10 минут раньше." onChange={setLength} />
-        <p className={cn("-mt-2 text-right text-xs tabular", length > LIMIT ? "text-cancel" : "text-muted-foreground")}>
-          {length} / {LIMIT}
-        </p>
+        <label className="flex cursor-pointer items-center gap-4 rounded-2xl bg-muted/50 px-4 py-3">
+          <span className="flex-1">
+            <span className="block font-medium">Опрос</span>
+            <span className="block text-sm text-muted-foreground">Вопрос с вариантами ответа вместо обычного сообщения</span>
+          </span>
+          <Switch checked={pollMode} onCheckedChange={(v) => { setPollMode(v); if (v) { setAck(false); setReply(false); setAckDeadline(null); } }} />
+        </label>
+        {pollMode ? (
+          <PollFields value={poll} onChange={setPoll} />
+        ) : (
+          <>
+            <Templates editor={editor} />
+            <RichEditor ref={editor} placeholder="Например: завтра на Европе новая выкладка, приходите на 10 минут раньше." onChange={setLength} />
+            <p className={cn("-mt-2 text-right text-xs tabular", length > LIMIT ? "text-cancel" : "text-muted-foreground")}>
+              {length} / {LIMIT}
+            </p>
+          </>
+        )}
         {!video && <PhotoPicker value={photo} onChange={setPhoto} label="Добавить фото" optional />}
         {!photo && <VideoPicker value={video} onChange={setVideo} />}
       </section>
@@ -146,6 +215,7 @@ export function BroadcastSection({ me }: { me: User }) {
 
       <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
         <ul className="divide-y">
+          {!pollMode && (<>
           <li>
             <label className="flex cursor-pointer items-center gap-4 px-5 py-3.5 md:px-6">
               <span className="flex-1">
@@ -193,6 +263,7 @@ export function BroadcastSection({ me }: { me: User }) {
               <Switch checked={reply} onCheckedChange={setReply} />
             </label>
           </li>
+          </>)}
           <li>
             {data.signer.optional ? (
               <label className="flex cursor-pointer items-center gap-4 px-5 py-3.5 md:px-6">
@@ -219,7 +290,7 @@ export function BroadcastSection({ me }: { me: User }) {
         <Button
           className="press h-12 rounded-2xl text-[15px] font-semibold"
           disabled={!!busy || recipients.length === 0}
-          onClick={() => message() && setConfirm(true)}
+          onClick={() => (pollMode ? pollValid() : message()) && setConfirm(true)}
         >
           {busy === "send" ? <LoaderCircle className="animate-spin" /> : <Send />}
           {recipients.length ? `Отправить ${recipients.length} ${plural(recipients.length, "человеку", "людям", "людям")}` : "Выберите, кому отправить"}
@@ -240,10 +311,10 @@ export function BroadcastSection({ me }: { me: User }) {
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
         <AlertDialogContent className="rounded-3xl">
           <AlertDialogHeader>
-            <AlertDialogTitle className="font-display">Отправить рассылку?</AlertDialogTitle>
+            <AlertDialogTitle className="font-display">{pollMode ? "Запустить опрос?" : "Отправить рассылку?"}</AlertDialogTitle>
             <AlertDialogDescription>
-              Сообщение получат {recipients.length} {plural(recipients.length, "человек", "человека", "человек")}
-              {ack ? ", с кнопкой «Я ознакомился»" : ""}. Отменить отправку будет нельзя.
+              {pollMode ? "Опрос получат" : "Сообщение получат"} {recipients.length} {plural(recipients.length, "человек", "человека", "человек")}
+              {pollMode ? ", с кнопкой «📊 Пройти опрос»" : ack ? ", с кнопкой «Я ознакомился»" : ""}. Отменить отправку будет нельзя.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -409,6 +480,23 @@ function HistoryItem({ b, audiences, networks }: { b: Broadcast; audiences: Reco
       </p>
       <SentMessage b={b} html={html} meta={`${who}, ${ddmm(b.created_at.slice(0, 10))} в ${b.created_at.slice(11, 16)}`}
                    open={full} onOpenChange={setFull} />
+      {!!b.poll_id && (
+        <>
+          <button onClick={() => setOpen((v) => !v)} className="press mt-2 inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+            <span className={cn("inline-flex h-8 items-center gap-1.5 rounded-full px-3",
+              b.poll_status === "active" ? "bg-go-soft text-go" : "bg-muted text-muted-foreground")}>
+              <BarChart3 className="size-3.5" /> {b.poll_status === "active" ? "опрос идёт" : "опрос завершён"} · проголосовали {b.poll_voted ?? 0}
+            </span>
+            {!!b.poll_deadline_at && b.poll_status === "active" && (
+              <span className="inline-flex h-8 items-center rounded-full bg-muted px-3 text-muted-foreground">
+                до {b.poll_deadline_at.slice(8, 10)}.{b.poll_deadline_at.slice(5, 7)} {b.poll_deadline_at.slice(11, 16)}
+              </span>
+            )}
+            <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-180")} />
+          </button>
+          {open && <PollResults broadcastId={b.id} />}
+        </>
+      )}
       {(!!b.require_ack || !!b.allow_reply) && (
         <button onClick={() => setOpen((v) => !v)} className="press mt-2 inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold">
           {!!b.require_ack && (
@@ -437,7 +525,7 @@ function HistoryItem({ b, audiences, networks }: { b: Broadcast; audiences: Reco
           <ChevronDown className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-180")} />
         </button>
       )}
-      {open && <Receipts id={b.id} ack={!!b.require_ack} replies={!!b.allow_reply} />}
+      {open && !b.poll_id && <Receipts id={b.id} ack={!!b.require_ack} replies={!!b.allow_reply} />}
     </li>
   );
 }

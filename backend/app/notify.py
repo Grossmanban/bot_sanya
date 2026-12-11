@@ -449,6 +449,26 @@ def broadcast_keyboard(broadcast_id: int, ack: bool, reply: bool) -> InlineKeybo
     return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
 
 
+def poll_body(question: str, description: str | None, signature: str | None) -> str:
+    """11.12: the poll message — the question (plain, escaped), the optional description and the role signature."""
+    from . import events, richtext
+
+    q = richtext.plain_to_html(" ".join((question or "").split()))
+    desc_html, _ = events.clean_description(description)
+    body = q + (f"\n\n{desc_html}" if desc_html else "")
+    return f"{signature}\n\n{body}" if signature else body
+
+
+def poll_keyboard(poll_id: int, results: bool = False) -> InlineKeyboardMarkup | None:
+    """The single Mini App button under a poll: «Пройти опрос» (or «Результаты» once closed). id 0 — the test send."""
+    if not settings.webapp_url.startswith("https://"):
+        return None
+    text = "📊 Результаты опроса" if results else "📊 Пройти опрос"
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=text, web_app=WebAppInfo(url=app_link(open="poll", id=poll_id)))
+    ]])
+
+
 def reply_text(broadcast: dict, user: dict, text: str | None, network: str | None) -> str:
     """What the author gets: whose reply, to which broadcast, a link to the person's Telegram."""
     quote = (broadcast.get("text") or "").replace("\n", " ").strip()
@@ -622,6 +642,16 @@ class Notifier:
             fine = f", иначе штраф ({ack_fine_units} ед.)" if ack_fine_units else ""
             body += f"\n\n⏳ Отметиться кнопкой до {deadline.strftime('%d.%m %H:%M')} МСК{fine}"
         markup = broadcast_keyboard(broadcast_id, require_ack, allow_reply)
+        delivered = await self._send_broadcast(broadcast_id, recipients, body, media, markup, media_kind)
+        if deadline is not None:
+            self.conn.execute("UPDATE broadcasts SET ack_deadline_at = ? WHERE id = ?",
+                              (deadline.isoformat(timespec="seconds"), broadcast_id))
+        return delivered
+
+    async def _send_broadcast(self, broadcast_id: int, recipients: list[dict], body: str, media: str | None,
+                              markup, media_kind: str = "photo") -> int:
+        """The per-recipient delivery loop shared by broadcasts and polls: record every delivery (UPSERT),
+        keep the delivered counter, stay under Telegram's rate limit."""
         delivered = 0
         for i, user in enumerate(recipients):
             message_id = await self._deliver(user["telegram_id"], body, media, markup, media_kind)
@@ -638,10 +668,47 @@ class Notifier:
                 self.conn.execute("UPDATE broadcasts SET delivered = ? WHERE id = ?", (delivered, broadcast_id))
             await asyncio.sleep(0.05)  # stay well under Telegram's ~30 msg/s limit
         self.conn.execute("UPDATE broadcasts SET delivered = ? WHERE id = ?", (delivered, broadcast_id))
-        if deadline is not None:
-            self.conn.execute("UPDATE broadcasts SET ack_deadline_at = ? WHERE id = ?",
-                              (deadline.isoformat(timespec="seconds"), broadcast_id))
         return delivered
+
+    async def poll(self, poll: dict, broadcast: dict, recipients: list[dict]) -> int:
+        """11.12: deliver a poll — the question, description and attachment with one «Пройти опрос» button.
+        Delivery is recorded exactly like a broadcast (receipts, history, retry all reuse it)."""
+        from . import richtext
+
+        body = self.broadcast_body(
+            richtext.plain_to_html(poll["question"])
+            + (f"\n\n{poll['description_html']}" if poll["description_html"] else ""),
+            broadcast["signature"])
+        if poll["deadline_at"]:
+            d = poll["deadline_at"]
+            body += f"\n\n⏳ Опрос открыт до {d[8:10]}.{d[5:7]} {d[11:16]} МСК"
+        return await self._send_broadcast(broadcast["id"], recipients, body, broadcast["media_file_id"],
+                                          poll_keyboard(poll["id"]), broadcast["media_kind"])
+
+    async def poll_results(self, poll: dict) -> None:
+        """11.12: the poll has closed — the results go to the author (a summary) and to every delivered
+        participant (a short note), each with the «Результаты» button. Names only when show_names; ✓ on the
+        correct options of a quiz. One pass (results_sent was set in the closing transaction)."""
+        from . import polls as polls_mod
+
+        b = self.conn.execute("SELECT * FROM broadcasts WHERE id = ?", (poll["broadcast_id"],)).fetchone()
+        if b is None:
+            return
+        res = polls_mod.results(self.conn, poll, with_names=bool(poll["show_names"]))
+        lines = [f"📊 <b>Опрос «{escape(poll['question'])}» завершён.</b>",
+                 f"Проголосовали {res['total_voters']} из {b['recipients']}."]
+        for o in res["options"]:
+            mark = " ✓" if poll["quiz"] and o["correct"] else ""
+            names = (" — " + ", ".join(escape(n) for n in o["voters"])) if poll["show_names"] and o["voters"] else ""
+            lines.append(f"• {escape(o['text'])}: <b>{o['votes']}</b>{mark}{names}")
+        summary = "\n".join(lines)
+        markup = poll_keyboard(poll["id"], results=True)
+        await self.send(poll["created_by"], summary, markup)
+        for d in svc.broadcast_deliveries(self.conn, poll["broadcast_id"]):
+            if d["telegram_id"] == poll["created_by"] or not d["delivered"]:
+                continue
+            await self.send(d["telegram_id"], summary, markup)
+            await asyncio.sleep(0.05)
 
     async def assign_broadcast(self, broadcast_id: int, recipients: list[dict], bodies: dict[int, str],
                                signature: str | None) -> int:

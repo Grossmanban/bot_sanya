@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiogram.types import InlineKeyboardMarkup
 
-from . import alice, app_settings, broadcasts, digest, duels, events, export, goals, groups, notify, products, recruiting, reports, violations
+from . import alice, app_settings, broadcasts, digest, duels, events, export, goals, groups, notify, polls, products, recruiting, reports, violations
 from . import backup as backup_kit
 from . import services as svc
 from .config import settings
@@ -168,6 +168,10 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     # 19.11: a broadcast's read deadline passed — the unread ones get the fine the author set (once per broadcast)
     for done in await safe("ack_fine", broadcasts.enforce_deadlines, conn, notifier, now) or []:
         ran.append(f"ack_fine:{done['broadcast']}x{done['fined']}")
+    # 11.12: «Опрос» — a poll whose deadline has come closes once (results_sent) and the results go out
+    for poll in plain("polls_due", polls.due, conn, now) or []:
+        ran.append(f"poll_closed:{poll['id']}")
+        await safe("poll_closed", notifier.poll_results, poll)
     # 19.11: grouped staff notifications — each chat's queued notices go as one digest at most once per the
     # configured interval; during the quiet hours they only accumulate and come right after they end
     if not digest.quiet_now(conn, now) and _every(conn, "digest_flush", now, minutes=int(cfg["staff_digest_every_min"])):

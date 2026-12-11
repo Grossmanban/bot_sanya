@@ -50,3 +50,9 @@ export function linkedDuel(): number | null {
   const target = parse();
   return target?.open === "duel" ? target.id : null;
 }
+
+/** 11.12: the poll a bot message opens («📊 Пройти опрос», «Результаты опроса»), while the app is on that link. */
+export function linkedPoll(): number | null {
+  const target = parse();
+  return target?.open === "poll" ? target.id : null;
+}

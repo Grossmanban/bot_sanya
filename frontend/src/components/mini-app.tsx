@@ -138,8 +138,9 @@ export function MiniApp() {
       writeSession("tab", "schedule");
       return "schedule";
     }
-    if (link?.open === "event" || link?.open === "duel") {
+    if (link?.open === "event" || link?.open === "duel" || link?.open === "poll") {
       // 10.12: «Смотреть розыгрыш» — the event itself opens in «События»; «Вас вызывают на дуэль» — the duel in its second half
+      // 11.12: «📊 Пройти опрос» — the poll opens in the third half of «События»
       writeSession("tab", "events");
       return "events";
     }
@@ -238,7 +239,7 @@ export function MiniApp() {
     // the events tab appears while there is an active (or just finished) event for this person — or a duel (10.12)
     // «Работа» appears with access to at least one product (ТЗ 27.10 §28)
     const tabs = TABS.filter((t) => (t.id !== "admin" || staff)
-      && (t.id !== "events" || (me.events ?? 0) > 0 || (me.duels ?? 0) > 0)
+      && (t.id !== "events" || (me.events ?? 0) > 0 || (me.duels ?? 0) > 0 || (me.polls ?? 0) > 0)
       && (t.id !== "career" || !!me.ladder_enabled)
       && (t.id !== "work" || (me.products?.length ?? 0) > 0) && (t.id !== "training" || !!me.training || (me.manuals ?? 0) > 0))
       .map((t) => (t.id === "admin" ? { ...t, label: STAFF_TAB[user.role] } : t));

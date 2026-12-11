@@ -2177,6 +2177,24 @@ def prepare_message(html: str) -> tuple[str, str]:
     return clean, text
 
 
+def _insert_broadcast(conn, *, admin_tg: int, audience: str, text: str, clean: str, signed: bool,
+                      recipients: int, media: str | None, require_ack: bool, network_id: int | None,
+                      user_ids: list[int] | None, media_kind: str, allow_reply: bool, signature: str | None,
+                      ack_deadline_min: int | None, ack_fine_units: int | None) -> dict:
+    """The broadcasts INSERT, inside the CALLER's transaction (transaction is BEGIN IMMEDIATE, not nestable).
+    Shared by create_broadcast and polls.create so a poll and its broadcast row commit atomically."""
+    cur = conn.execute(
+        """INSERT INTO broadcasts (author_id, audience, text, html, signed, recipients, created_at, media_file_id,
+                                   require_ack, network_id, people, media_kind, allow_reply, signature,
+                                   ack_deadline_min, ack_fine_units)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (admin_tg, audience, text, clean, int(signed or signature is not None), recipients, now_iso(),
+         media, int(require_ack), network_id, json.dumps(user_ids) if user_ids else None,
+         media_kind if media else "photo", int(allow_reply), signature, ack_deadline_min, ack_fine_units),
+    )
+    return dict(conn.execute("SELECT * FROM broadcasts WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
 def create_broadcast(conn, admin: dict, audiences: list[str] | str, html: str, signed: bool = True,
                      network_id: int | None = None, user_ids: list[int] | None = None, require_ack: bool = False,
                      media: str | None = None, only_unmarked: date | None = None, media_kind: str = "photo",
@@ -2208,16 +2226,12 @@ def create_broadcast(conn, admin: dict, audiences: list[str] | str, html: str, s
     if only_unmarked is not None:
         audience = ",".join(x for x in (audience, UNMARKED) if x)
     with transaction(conn):
-        cur = conn.execute(
-            """INSERT INTO broadcasts (author_id, audience, text, html, signed, recipients, created_at, media_file_id,
-                                       require_ack, network_id, people, media_kind, allow_reply, signature,
-                                       ack_deadline_min, ack_fine_units)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (admin["telegram_id"], audience, text, clean, int(signed or signature is not None), len(recipients), now_iso(),
-             media, int(require_ack), network_id, json.dumps(user_ids) if user_ids else None,
-             media_kind if media else "photo", int(allow_reply), signature, ack_deadline_min, ack_fine_units),
-        )
-    return dict(conn.execute("SELECT * FROM broadcasts WHERE id = ?", (cur.lastrowid,)).fetchone()), recipients
+        row = _insert_broadcast(
+            conn, admin_tg=admin["telegram_id"], audience=audience, text=text, clean=clean,
+            signed=signed, recipients=len(recipients), media=media, require_ack=require_ack,
+            network_id=network_id, user_ids=user_ids, media_kind=media_kind, allow_reply=allow_reply,
+            signature=signature, ack_deadline_min=ack_deadline_min, ack_fine_units=ack_fine_units)
+    return row, recipients
 
 
 def list_broadcasts(conn, limit: int = 20, author_tg: int | None = None) -> list[dict]:
@@ -2226,8 +2240,11 @@ def list_broadcasts(conn, limit: int = 20, author_tg: int | None = None) -> list
         """SELECT b.*, u.first_name, u.last_name,
                   (SELECT COUNT(*) FROM broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.read_at IS NOT NULL) AS read,
                   (SELECT COUNT(DISTINCT r.user_id) FROM broadcast_replies r WHERE r.broadcast_id = b.id) AS replied,
-                  (SELECT COUNT(*) FROM broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.fined_at IS NOT NULL) AS fined
+                  (SELECT COUNT(*) FROM broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.fined_at IS NOT NULL) AS fined,
+                  p.id AS poll_id, p.status AS poll_status, p.deadline_at AS poll_deadline_at,
+                  (SELECT COUNT(DISTINCT v.user_id) FROM poll_votes v WHERE v.poll_id = p.id) AS poll_voted
            FROM broadcasts b LEFT JOIN users u ON u.telegram_id = b.author_id
+           LEFT JOIN polls p ON p.broadcast_id = b.id
            WHERE (? IS NULL OR b.author_id = ?) ORDER BY b.id DESC LIMIT ?""",
         (author_tg, author_tg, limit),
     )

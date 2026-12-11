@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, type EventSummary, type LiveEvent } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
-import { linkedDuel, linkedEvent } from "@/lib/link";
+import { linkedDuel, linkedEvent, linkedPoll } from "@/lib/link";
 import { usePaneActive } from "@/lib/panes";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
@@ -23,6 +23,8 @@ import { displayHtml } from "../admin/rich-editor";
 const RafflePanel = dynamic(() => import("./raffle").then((m) => m.RafflePanel), { loading: () => <Skeleton className="h-96 rounded-3xl" /> });
 // 10.12: «Дуэли» — the second half of the tab, loaded when the person switches to it
 const DuelsScreen = dynamic(() => import("./duels").then((m) => m.DuelsScreen), { loading: () => <Skeleton className="h-96 rounded-3xl" /> });
+// 11.12: «Опросы» — the third half of the tab, loaded when the person switches to it (or a bot button opens one)
+const PollsScreen = dynamic(() => import("./polls").then((m) => m.PollsScreen), { loading: () => <Skeleton className="h-96 rounded-3xl" /> });
 
 /** Countdown to a moment, ticking every second. */
 export function useCountdown(iso: string) {
@@ -81,8 +83,9 @@ export function EventsScreen() {
   const [openId, setOpenId] = useState<number | null>(() => linkedEvent());
   const link = useRef(linkedEvent());
   const [archive, setArchive] = useState(false);
-  // 10.12: events or duels; a bot link to a duel («Вас вызывают на дуэль») opens the duels at once
-  const [part, setPart] = useState<"events" | "duels">(() => (linkedDuel() != null ? "duels" : "events"));
+  // 10.12: events or duels; a bot link to a duel opens the duels at once. 11.12: a poll link opens «Опросы»
+  const [part, setPart] = useState<"events" | "duels" | "polls">(() =>
+    linkedPoll() != null ? "polls" : linkedDuel() != null ? "duels" : "events");
   // 10.12: only while the tab is the open one — kept in the page, it asks nothing
   const active = usePaneActive();
   // the event the link points at may have left the feed for «Архив» — it is asked for once more, then opens like the others
@@ -102,17 +105,20 @@ export function EventsScreen() {
     return () => clearInterval(t);
   }, [reload, active, turning]);
   const halves = (
-    <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1" role="tablist" aria-label="События и дуэли">
-      {(["events", "duels"] as const).map((p) => (
+    <div className="grid grid-cols-3 gap-1 rounded-2xl bg-muted p-1" role="tablist" aria-label="События, дуэли и опросы">
+      {(["events", "duels", "polls"] as const).map((p) => (
         <button key={p} role="tab" aria-selected={part === p} onClick={() => { tapHaptic(); setPart(p); }}
                 className={cn("press h-10 rounded-xl text-sm font-semibold", part === p ? "bg-card shadow-lift" : "text-muted-foreground")}>
-          {p === "events" ? "События" : "Дуэли"}
+          {p === "events" ? "События" : p === "duels" ? "Дуэли" : "Опросы"}
         </button>
       ))}
     </div>
   );
   if (part === "duels") {
     return <div className="mx-auto max-w-2xl space-y-4">{halves}<DuelsScreen onEvents={() => setPart("events")} /></div>;
+  }
+  if (part === "polls") {
+    return <div className="mx-auto max-w-2xl space-y-4">{halves}<PollsScreen /></div>;
   }
   if (archive) {
     return (

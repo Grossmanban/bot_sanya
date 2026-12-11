@@ -2501,3 +2501,61 @@ MIGRATIONS.append(_finance_fund)
 # В «Графике» у включённого человека прошедшие дни показывают принятый факт против лимита («Сделано 430 из 400»),
 # а не пустоту; день в состоянии «выполнено/заполнено» тоже получает цифры. Только отображение — запись не меняет.
 MIGRATIONS.append("ALTER TABLE users ADD COLUMN limits_history INTEGER NOT NULL DEFAULT 0")
+
+
+def _polls(conn: sqlite3.Connection) -> None:
+    """79 (11.12, просьба заказчика): «Опрос» в рассылке. Опрос — это строка рассылки (реестр, адресаты, подпись,
+    вложение, доставки, история) плюс настройки голосования. polls: вопрос question, необязательное описание
+    description/description_html, тумблеры multiple (несколько ответов), show_names (имена участников, иначе
+    анонимно), allow_suggest (участники предлагают варианты), allow_change (смена ответа), random_order (случайный
+    порядок у каждого), quiz (правильные ответы), срок deadline_min (пресет 30/60/180/360/1440 минут или NULL —
+    без срока) и deadline_at, статус status ('active' → 'closed'), closed_reason ('deadline' | 'manual'),
+    results_sent — одноразовый флаг рассылки итогов (как ack_fines_done). poll_options: варианты position/text,
+    correct (правильный в викторине), suggested_by (NULL — вариант автора, иначе предложивший участник).
+    poll_votes: голос участника за вариант, UNIQUE(poll_id, option_id, user_id) — один голос за вариант."""
+    conn.execute("""CREATE TABLE polls (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        broadcast_id     INTEGER NOT NULL UNIQUE REFERENCES broadcasts(id),
+        question         TEXT NOT NULL,
+        description      TEXT,
+        description_html TEXT,
+        multiple         INTEGER NOT NULL DEFAULT 0,
+        show_names       INTEGER NOT NULL DEFAULT 0,
+        allow_suggest    INTEGER NOT NULL DEFAULT 0,
+        allow_change     INTEGER NOT NULL DEFAULT 0,
+        random_order     INTEGER NOT NULL DEFAULT 0,
+        quiz             INTEGER NOT NULL DEFAULT 0,
+        deadline_min     INTEGER CHECK (deadline_min IS NULL OR deadline_min IN (30,60,180,360,1440)),
+        deadline_at      TEXT,
+        status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','closed')),
+        closed_at        TEXT,
+        closed_reason    TEXT CHECK (closed_reason IN ('deadline','manual')),
+        results_sent     INTEGER NOT NULL DEFAULT 0,
+        created_by       INTEGER NOT NULL,
+        created_at       TEXT NOT NULL,
+        key              TEXT NOT NULL UNIQUE
+    )""")
+    conn.execute("""CREATE TABLE poll_options (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        poll_id      INTEGER NOT NULL REFERENCES polls(id),
+        position     INTEGER NOT NULL,
+        text         TEXT NOT NULL,
+        correct      INTEGER NOT NULL DEFAULT 0,
+        suggested_by INTEGER REFERENCES users(id),
+        created_at   TEXT NOT NULL,
+        UNIQUE (poll_id, position)
+    )""")
+    conn.execute("""CREATE TABLE poll_votes (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        poll_id    INTEGER NOT NULL REFERENCES polls(id),
+        option_id  INTEGER NOT NULL REFERENCES poll_options(id),
+        user_id    INTEGER NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        UNIQUE (poll_id, option_id, user_id)
+    )""")
+    conn.execute("CREATE INDEX ix_poll_votes_poll ON poll_votes (poll_id, user_id)")
+    conn.execute("CREATE INDEX ix_poll_options_poll ON poll_options (poll_id, position)")
+    conn.execute("CREATE INDEX ix_polls_status ON polls (status, deadline_at)")
+
+
+MIGRATIONS.append(_polls)

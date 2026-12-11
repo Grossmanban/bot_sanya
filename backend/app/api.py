@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StrictInt
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import achievements, analytics, assign, duels, ladder, limits, lp, recruiting
+from . import achievements, analytics, assign, duels, ladder, limits, lp, polls, recruiting
 from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -842,6 +842,25 @@ class PointPatch(BaseModel):
     capacity_days: dict[str, int | None] | None = None
 
 
+class PollOptionDraft(BaseModel):
+    text: str
+    correct: bool = False
+
+
+class PollDraft(BaseModel):
+    question: str
+    description: str | None = None
+    options: list[PollOptionDraft]
+    multiple: bool = False
+    show_names: bool = False
+    allow_suggest: bool = False
+    allow_change: bool = False
+    random_order: bool = False
+    quiz: bool = False
+    deadline_min: int | None = None
+    idempotency_key: str
+
+
 class BroadcastBody(BaseModel):
     audiences: list[str] = []
     html: str
@@ -857,6 +876,18 @@ class BroadcastBody(BaseModel):
     # 19.11: the time one has to press «✅ Я ознакомился» and the fine in units for missing it (None — no deadline)
     ack_deadline_min: int | None = None
     ack_fine_units: int | None = None
+    # 11.12: «Опрос» — when present the broadcast is a poll (ack/reply are ignored, voting tracks participation)
+    poll: PollDraft | None = None
+
+
+class PollVote(BaseModel):
+    option_ids: list[int]
+    idempotency_key: str
+
+
+class PollSuggest(BaseModel):
+    text: str
+    idempotency_key: str
 
 
 class BroadcastTest(BaseModel):
@@ -866,6 +897,9 @@ class BroadcastTest(BaseModel):
     media_file_id: str | None = None
     media_kind: str = "photo"
     allow_reply: bool = False
+    # 11.12: poll preview — the test message carries the question and the «Пройти опрос» button (id 0)
+    poll_question: str | None = None
+    poll_description: str | None = None
 
 
 class ApplicationBody(BaseModel):
@@ -1323,6 +1357,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             "events": len(events.visible(conn, user)),
             # 10.12: the duels of this person — the «События» tab holds both
             "duels": len(duels.mine(conn, user)),
+            # 11.12: the polls delivered to this person — the third half of the «События» tab
+            "polls": len(polls.mine(conn, user)),
             "network": (networks.get(conn, user["network_id"]) or {}).get("name") if user["network_id"] else None,
             "capabilities": perms.capabilities(user),
             # ТЗ 27.10 §28: «Работа» shows only the products the person has access to
@@ -2478,9 +2514,20 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                 and body.network_id not in (None, admin["network_id"]):
             raise svc.ServiceError("Тренер пишет только своей сети", 403, "forbidden")
         signature = notify.broadcast_signature(admin, body.signed)  # the role decides, not the switch (§13)
+        only_unmarked = today_local() + timedelta(days=1) if body.only_unmarked_tomorrow else None
+        if body.poll is not None:
+            p = body.poll
+            poll, row, recipients, changed = polls.create(
+                conn, admin, question=p.question, options=[o.model_dump() for o in p.options], key=p.idempotency_key,
+                audiences=body.audiences, user_ids=body.user_ids, network_id=body.network_id, only_unmarked=only_unmarked,
+                media_file_id=body.media_file_id, media_kind=body.media_kind, signed=body.signed, signature=signature,
+                description=p.description, multiple=p.multiple, show_names=p.show_names, allow_suggest=p.allow_suggest,
+                allow_change=p.allow_change, random_order=p.random_order, quiz=p.quiz, deadline_min=p.deadline_min)
+            if changed:
+                notifier.spawn(notifier.poll(poll, row, recipients))
+            return {"broadcast": row, "poll": polls.view(conn, poll, admin)}
         row, recipients = svc.create_broadcast(conn, admin, body.audiences, body.html, body.signed, body.network_id,
-                                               body.user_ids, body.require_ack, body.media_file_id,
-                                               today_local() + timedelta(days=1) if body.only_unmarked_tomorrow else None,
+                                               body.user_ids, body.require_ack, body.media_file_id, only_unmarked,
                                                body.media_kind, body.allow_reply, signature,
                                                body.ack_deadline_min, body.ack_fine_units)
         notifier.spawn(notifier.broadcast(row["id"], recipients, row["html"], row["signature"], row["media_file_id"],
@@ -2498,7 +2545,47 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                   "delivered": bool(d["delivered"]), "read_at": d["read_at"], "reminders": d["reminders"],
                   "reminded_at": d["reminded_at"], "fined_at": d["fined_at"], "replies": replies.get(d["user_id"], [])}
                  for d in svc.broadcast_deliveries(conn, broadcast_id)]
-        return {"broadcast": dict(row), "items": items}
+        poll = polls.get_by_broadcast(conn, broadcast_id)
+        return {"broadcast": dict(row), "items": items,
+                "poll": polls.view(conn, poll, admin) if poll else None}
+
+    @api.get("/admin/broadcasts/{broadcast_id}/poll")
+    async def admin_broadcast_poll(broadcast_id: int, admin: dict = Depends(staff("broadcast_network"))):
+        """The author's full poll results: names and correct options always, suggested-by marks, voted/delivered."""
+        poll = polls.get_by_broadcast(conn, broadcast_id)
+        if poll is None or not polls.can_manage(conn, admin, poll):
+            raise svc.ServiceError("Опрос не найден", 404, "not_found")
+        return {"poll": polls.view(conn, poll, admin)}
+
+    @api.post("/admin/broadcasts/{broadcast_id}/poll/close")
+    async def admin_broadcast_poll_close(broadcast_id: int, body: KeyOnly, admin: dict = Depends(staff("broadcast_network"))):
+        poll = polls.get_by_broadcast(conn, broadcast_id)
+        if poll is None or not polls.can_manage(conn, admin, poll):
+            raise svc.ServiceError("Опрос не найден", 404, "not_found")
+        if notifier.bot is None:
+            raise svc.ServiceError("Бот не запущен", 503, "no_bot")
+        closed, changed = polls.close(conn, admin, poll["id"], body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.poll_results(closed))
+        return {"poll": polls.view(conn, closed, admin), "changed": changed}
+
+    @api.get("/polls")
+    async def my_polls(user: dict = Depends(current_user)):
+        return {"items": [polls.view(conn, p, user) for p in polls.mine(conn, user)]}
+
+    @api.get("/polls/{poll_id}")
+    async def poll_view(poll_id: int, user: dict = Depends(current_user)):
+        return {"poll": polls.view(conn, polls.readable(conn, user, poll_id), user)}
+
+    @api.post("/polls/{poll_id}/vote")
+    async def poll_vote(poll_id: int, body: PollVote, user: dict = Depends(current_user)):
+        view, changed = polls.vote(conn, user, poll_id, body.option_ids, body.idempotency_key)
+        return {"poll": view, "changed": changed}
+
+    @api.post("/polls/{poll_id}/suggest")
+    async def poll_suggest(poll_id: int, body: PollSuggest, user: dict = Depends(current_user)):
+        view, changed = polls.suggest(conn, user, poll_id, body.text, body.idempotency_key)
+        return {"poll": view, "changed": changed}
 
     @api.get("/media/broadcast/{broadcast_id}")
     async def broadcast_media(broadcast_id: int, exp: int, sig: str):
@@ -2550,10 +2637,15 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_broadcast_test(body: BroadcastTest, admin: dict = Depends(staff("broadcast_network"))):
         if notifier.bot is None:
             raise svc.ServiceError("Бот не запущен: проверка недоступна", 503, "no_bot")
-        html, _ = svc.prepare_message(body.html)
-        markup = notify_keyboard(0, body.require_ack, body.allow_reply)
-        if await notifier._deliver(admin["telegram_id"], notifier.broadcast_body(html, notify.broadcast_signature(admin, body.signed)), body.media_file_id,
-                                   markup, body.media_kind) is None:
+        if body.poll_question:
+            html, _ = svc.prepare_message(notify.poll_body(body.poll_question, body.poll_description,
+                                                           notify.broadcast_signature(admin, body.signed)))
+            markup = notify.poll_keyboard(0)
+        else:
+            html, _ = svc.prepare_message(body.html)
+            html = notifier.broadcast_body(html, notify.broadcast_signature(admin, body.signed))
+            markup = notify_keyboard(0, body.require_ack, body.allow_reply)
+        if await notifier._deliver(admin["telegram_id"], html, body.media_file_id, markup, body.media_kind) is None:
             raise svc.ServiceError("Telegram не принял сообщение. Проверьте ссылки и форматирование", 502, "send_failed")
         return {"ok": True}
 

@@ -303,6 +303,8 @@ export interface Me {
   events?: number;
   /** 10.12: the duels of this person — the «События» tab holds both halves */
   duels?: number;
+  /** 11.12: the polls delivered to this person — the third half of the «События» tab */
+  polls?: number;
   /** a candidate (status pending): their questionnaire — none yet / returned to the reserve, or where it stands */
   application?: { status: ApplicationStatus; priority: boolean; training: { training_date: string | null;
     training_time: string | null; training_location: string | null } } | null;
@@ -2062,6 +2064,11 @@ export interface Broadcast {
   ack_fine_units?: number | null;
   ack_deadline_at?: string | null;
   fined?: number;
+  /** 11.12: «Опрос» — this broadcast is a poll */
+  poll_id?: number | null;
+  poll_status?: "active" | "closed" | null;
+  poll_voted?: number;
+  poll_deadline_at?: string | null;
 }
 
 export interface BroadcastTemplate {
@@ -2122,6 +2129,79 @@ export interface BroadcastDraft {
   /** 19.11: the read deadline and the fine in units for missing it (null — no deadline; units null — tracking only) */
   ack_deadline_min?: number | null;
   ack_fine_units?: number | null;
+  /** 11.12: «Опрос» — when present the broadcast is a poll */
+  poll?: PollDraft | null;
+}
+
+/** 11.12: «Опрос» в рассылке — голосование в Mini App (кнопка бота «Пройти опрос» открывает экран). */
+export interface PollOption {
+  id: number;
+  text: string;
+  suggested_by: number | null;
+  /** только при закрытии (или автору) — правильный ответ викторины */
+  correct?: boolean;
+}
+
+export interface PollResultOption {
+  id: number;
+  text: string;
+  votes: number;
+  voters: string[];
+  suggested_by: number | null;
+  correct?: boolean;
+}
+
+export interface PollResults {
+  total_voters: number;
+  recipients: number;
+  options: PollResultOption[];
+}
+
+export interface Poll {
+  id: number;
+  broadcast_id: number;
+  question: string;
+  description_html: string | null;
+  media_url: string | null;
+  media_kind: "photo" | "video" | null;
+  multiple: boolean;
+  show_names: boolean;
+  allow_suggest: boolean;
+  allow_change: boolean;
+  random_order: boolean;
+  quiz: boolean;
+  deadline_at: string | null;
+  phase: "active" | "closed";
+  closed_reason: "deadline" | "manual" | null;
+  options: PollOption[];
+  my: {
+    voted: boolean;
+    option_ids: number[];
+    can_vote: boolean;
+    can_change: boolean;
+    can_suggest: boolean;
+    suggestions_left: number;
+  };
+  results: PollResults | null;
+}
+
+export interface PollOptionDraft {
+  text: string;
+  correct?: boolean;
+}
+
+export interface PollDraft {
+  question: string;
+  description?: string | null;
+  options: PollOptionDraft[];
+  multiple?: boolean;
+  show_names?: boolean;
+  allow_suggest?: boolean;
+  allow_change?: boolean;
+  random_order?: boolean;
+  quiz?: boolean;
+  deadline_min?: number | null;
+  idempotency_key: string;
 }
 
 export type AdminAction = "force_cancel" | "force_restore" | "approve_urgent" | "reject_urgent";
@@ -2245,6 +2325,13 @@ export const api = {
     post<{ duel: Duel; changed: boolean }>(`/api/duels/${id}/${accept ? "accept" : "decline"}`, { idempotency_key: key }),
   submitDuelEntry: (id: number, value: number, photo: Blob, key: string) =>
     upload<{ duel: Duel; changed: boolean }>(`/api/duels/${id}/entries?value=${value}&idempotency_key=${key}`, photo),
+  /** 11.12: «Опросы» — the polls delivered to this person, and voting/suggesting in one */
+  polls: () => request<{ items: Poll[] }>("/api/polls"),
+  poll: (id: number) => request<{ poll: Poll }>(`/api/polls/${id}`),
+  votePoll: (id: number, option_ids: number[], key: string) =>
+    post<{ poll: Poll; changed: boolean }>(`/api/polls/${id}/vote`, { option_ids, idempotency_key: key }),
+  suggestPoll: (id: number, text: string, key: string) =>
+    post<{ poll: Poll; changed: boolean }>(`/api/polls/${id}/suggest`, { text, idempotency_key: key }),
   goals: () => request<{ items: Goal[] }>("/api/goals"),
   archive: () => request<{ events: LiveEvent[]; goals: Goal[] }>("/api/archive"),
   joinGoal: (id: number) => post<{ goal: Goal }>(`/api/goals/${id}/join`, {}),
@@ -2397,9 +2484,13 @@ export const api = {
         scope: "all" | "network";
         signer: { optional: boolean; text: string | null };
       }>("/api/admin/broadcasts"),
-    broadcast: (draft: BroadcastDraft) => post<{ broadcast: Broadcast }>("/api/admin/broadcasts", draft),
+    broadcast: (draft: BroadcastDraft) => post<{ broadcast: Broadcast; poll?: Poll }>("/api/admin/broadcasts", draft),
     broadcastTest: (body: { html: string; signed: boolean; require_ack: boolean; media_file_id: string | null;
-      media_kind: "photo" | "video"; allow_reply: boolean }) => post<{ ok: boolean }>("/api/admin/broadcasts/test", body),
+      media_kind: "photo" | "video"; allow_reply: boolean; poll_question?: string | null; poll_description?: string | null }) =>
+      post<{ ok: boolean }>("/api/admin/broadcasts/test", body),
+    pollResults: (broadcastId: number) => request<{ poll: Poll }>(`/api/admin/broadcasts/${broadcastId}/poll`),
+    closePoll: (broadcastId: number, key: string) =>
+      post<{ poll: Poll; changed: boolean }>(`/api/admin/broadcasts/${broadcastId}/poll/close`, { idempotency_key: key }),
     uploadVideo: (file: Blob) => upload<{ file_id: string }>("/api/admin/media/video", file),
     onboarding: (tab: "new" | "scheduled" | "internship" | "done" | "rejected") =>
       request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected", number>;
@@ -2476,7 +2567,7 @@ export const api = {
       id ? patch<{ template: BroadcastTemplate }>(`/api/admin/broadcast-templates/${id}`, { title, html })
         : post<{ template: BroadcastTemplate }>("/api/admin/broadcast-templates", { title, html, kind }),
     deleteTemplate: (id: number) => post<{ deleted: boolean }>(`/api/admin/broadcast-templates/${id}/delete`, {}),
-    receipts: (id: number) => request<{ broadcast: Broadcast; items: Receipt[] }>(`/api/admin/broadcasts/${id}`),
+    receipts: (id: number) => request<{ broadcast: Broadcast; items: Receipt[]; poll?: Poll | null }>(`/api/admin/broadcasts/${id}`),
     remind: (id: number, userIds: number[] | null) =>
       post<{ sent: number }>(`/api/admin/broadcasts/${id}/remind`, { user_ids: userIds }),
     /** 08.12: повтор исходного сообщения только недоставленным — без дублей доставленным */
