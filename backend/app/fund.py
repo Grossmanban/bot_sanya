@@ -8,7 +8,8 @@
 аудит (только дополняется). Право finance — только владелец (permissions.py), грантом не выдаётся.
 Автоматические источники (этап 2): налог на лень, штрафы компании и рефералы начисляются сверкой
 sync_events — событие = сам факт, ключ вида lazy:<выплата>:<сотрудник> (версия выплаты — в колонке
-payout_version), fine:<штраф>:<выплата|manual>, referral:<заявка>:<этап>. Подписки и сборы — следующие этапы.
+payout_version), fine:<штраф>:<выплата|manual>, referral:<заявка>:<этап>, collection:<обязательство>.
+Подписки — следующий этап.
 Каждое изменение — одна транзакция + строка аудита + event_logs с ключом идемпотентности (сверка в event_logs
 не пишет: её идемпотентность — уникальный event_key и сравнение с текущим состоянием).
 Чтение всегда возвращает настоящие данные владельцу (enabled в ответах показывает, включена ли система);
@@ -32,7 +33,7 @@ FINANCE_KEYS = ("finance_enabled", *MODULES, "finance_reserve_target", "finance_
 TASK_OPEN = ("pending", "partial", "check")
 TASK_LEFT_OPEN = ("pending", "partial", "check")  # остаток больше нуля только у открытых задач
 SYSTEM = {"id": 0, "telegram_id": 0}  # действия сверки — от «Системы» (created_by = 0)
-AUTO_KINDS = ("lazy_tax", "company_fine", "referral")  # начисления, которые ведёт сверка (не ручные)
+AUTO_KINDS = ("lazy_tax", "company_fine", "referral", "collection")  # начисления, которые ведёт сверка (не ручные)
 OP_KINDS = ("inflow", "expense", "refund", "correction", "annul")
 KIND_TITLES = {"inflow": "Поступление", "expense": "Расход", "refund": "Возврат", "correction": "Корректировка",
                "annul": "Аннулирование"}
@@ -188,8 +189,9 @@ def _history(conn, task: dict, text: str) -> None:
                  (json.dumps(history, ensure_ascii=False), now_iso(), task["id"]))
 
 
-def _detail(conn, accruals: list[dict]) -> list[dict]:
-    """Разбор задачи по источникам: сколько начислений и рублей от каждого."""
+def _detail(conn, accruals: list[dict], category: str | None = None) -> list[dict]:
+    """Разбор задачи по источникам: сколько начислений и рублей от каждого. Строка сборов несёт category
+    задачи (бюджет целевого взноса), если он есть."""
     by_source: dict[int, dict] = {}
     for a in accruals:
         src = _source_of(conn, a)
@@ -199,6 +201,8 @@ def _detail(conn, accruals: list[dict]) -> list[dict]:
                                        "title": src["title"] if src else a["kind"], "count": 0, "amount": 0})
         d["count"] += 1
         d["amount"] += a["amount"]
+        if a["kind"] == "collection" and category:
+            d["category"] = category
     return list(by_source.values())
 
 
@@ -222,10 +226,17 @@ def _recalc_task(conn, task_id: int) -> dict:
     accruals = [_row(r) for r in conn.execute(
         "SELECT * FROM fund_accruals WHERE task_id = ? AND status != 'void' ORDER BY id", (task_id,))]
     amount = sum(a["amount"] for a in accruals)
+    excess = sum(a["excess"] for a in accruals)
     status, closed_at = task["status"], task["closed_at"]
-    if task["status"] in TASK_OPEN:
+    if excess > 0 and task["status"] in ("full", "adjusted"):
+        # деньги уже внесены, а событие вернуло меньше ожидаемого — задача снова требует проверки
+        status, closed_at = "check", None
+        _history(conn, task, f"Выплата изменилась после взноса: внесено {task['paid']} ₽, "
+                             f"ожидается теперь {amount - excess} ₽")
+        _audit(conn, SYSTEM, "task_check", "task", task_id,
+               old={"status": task["status"]}, new={"status": "check", "excess": excess})
+    elif task["status"] in TASK_OPEN:
         paid = task["paid"]
-        excess = sum(a["excess"] for a in accruals)
         if not accruals and paid == 0:
             status, closed_at = "annulled", now_iso()
             _history(conn, task, "Закрыта: начислений не осталось")
@@ -246,7 +257,8 @@ def _recalc_task(conn, task_id: int) -> dict:
             status = "full"
             closed_at = closed_at or now_iso()
     conn.execute("UPDATE fund_tasks SET amount = ?, status = ?, closed_at = ?, detail = ?, updated_at = ? WHERE id = ?",
-                 (amount, status, closed_at, json.dumps(_detail(conn, accruals), ensure_ascii=False), now_iso(), task_id))
+                 (amount, status, closed_at, json.dumps(_detail(conn, accruals, task["category"]), ensure_ascii=False),
+                  now_iso(), task_id))
     return _task(conn, task_id)
 
 
@@ -361,7 +373,7 @@ def patch_source(conn, actor, source_id: int, changes: dict, key: str) -> dict:
         allowed = {"title"}
         if source["kind"] == "referral":
             allowed.add("fixed_amount")
-        elif source["kind"] in ("subscription", "lazy_tax", "company_fine"):
+        elif source["kind"] in ("subscription", "lazy_tax", "company_fine", "collection"):
             allowed.add("percent")
         # custom и manual — только название; встроенному можно менять только то, что у него есть
         clean = {}
@@ -419,10 +431,15 @@ def accrual_view(conn, a: dict, names: dict | None = None) -> dict:
     src = _source_of(conn, a)
     user = _row(conn.execute("SELECT * FROM users WHERE id = ?", (a["user_id"],)).fetchone()) if a["user_id"] else None
     left = a["amount"] - a["paid"] if a["status"] in ("queued", "in_task") else 0
-    return {**a, "source": {"id": src["id"], "title": src["title"]} if src else None,
-            "user_name": full_name(user) if user else None, "left": left,
-            "changes": [_row(r) for r in conn.execute("SELECT * FROM fund_accrual_changes WHERE accrual_id = ? ORDER BY id",
-                                                      (a["id"],))]}
+    out = {**a, "source": {"id": src["id"], "title": src["title"]} if src else None,
+           "user_name": full_name(user) if user else None, "left": left,
+           "changes": [_row(r) for r in conn.execute("SELECT * FROM fund_accrual_changes WHERE accrual_id = ? ORDER BY id",
+                                                     (a["id"],))]}
+    if a["kind"] == "collection":
+        c = _accrual_collection(conn, a)
+        out["collection_id"] = c["id"] if c else None
+        out["collection_title"] = c["title"] if c else None
+    return out
 
 
 def accruals_view(conn, status: str | None = None, kind: str | None = None, task_id: int | None = None,
@@ -538,11 +555,18 @@ def adjust_accrual(conn, actor, accrual_id: int, amount: int, reason: str | None
 
 def _make_task(conn, actor, accruals: list[dict], comment: str | None, payout_ids: list | None = None) -> dict:
     amount = sum(a["amount"] for a in accruals)
+    # бюджет целевого взноса: если все начисления — от сборов с одним и тем же непустым category, задача
+    # получает этот бюджет (взнос пойдёт одной строкой туда); иначе — пусто (по процентам)
+    category = None
+    if accruals and all(a["kind"] == "collection" for a in accruals):
+        cats = {(_accrual_collection(conn, a) or {}).get("category") for a in accruals}
+        if len(cats) == 1:
+            category = next(iter(cats)) or None
     stamp = now_iso()
-    cur = conn.execute("""INSERT INTO fund_tasks (status, amount, paid, detail, payout_ids, created_at, updated_at,
-                             history) VALUES ('pending', ?, 0, ?, ?, ?, ?, ?)""",
-                       (amount, json.dumps(_detail(conn, accruals), ensure_ascii=False),
-                        json.dumps(payout_ids or []), stamp, stamp,
+    cur = conn.execute("""INSERT INTO fund_tasks (status, amount, paid, detail, payout_ids, category, created_at,
+                             updated_at, history) VALUES ('pending', ?, 0, ?, ?, ?, ?, ?, ?)""",
+                       (amount, json.dumps(_detail(conn, accruals, category), ensure_ascii=False),
+                        json.dumps(payout_ids or []), category, stamp, stamp,
                         json.dumps([{"at": stamp, "text": "Задача создана"}], ensure_ascii=False)))
     task_id = cur.lastrowid
     for a in accruals:
@@ -633,13 +657,18 @@ def pay_task(conn, actor, task_id: int, amount: int, comment: str | None, key: s
         cur = conn.execute("INSERT INTO fund_payments (task_id, amount, split_rule_id, created_at, created_by) "
                            "VALUES (?, ?, ?, ?, ?)", (task_id, amount, split["id"], now_iso(), actor["telegram_id"]))
         payment_id = cur.lastrowid
-        team = amount * split["team_pct"] // 100
-        reserve = amount * split["reserve_pct"] // 100
-        ops = amount - team - reserve  # остаток деления — в ops, сумма трёх строк ровно равна взносу
-        for category, delta in (("ops", ops), ("team", team), ("reserve", reserve)):
-            if delta:  # нулевые доли журнал не пишет (CHECK delta != 0): 1 ₽ при 50/20/30 — одна строка ops
-                _op(conn, actor, kind="inflow", category=category, delta=delta, task_id=task_id, payment_id=payment_id,
-                    split_rule_id=split["id"], comment=_text(comment, "Комментарий"))
+        if task["category"]:
+            # целевой взнос (сборы с бюджетом): одной строкой в свой бюджет; проценты на него не действуют
+            _op(conn, actor, kind="inflow", category=task["category"], delta=amount, task_id=task_id,
+                payment_id=payment_id, split_rule_id=split["id"], comment=_text(comment, "Комментарий"))
+        else:
+            team = amount * split["team_pct"] // 100
+            reserve = amount * split["reserve_pct"] // 100
+            ops = amount - team - reserve  # остаток деления — в ops, сумма трёх строк ровно равна взносу
+            for category, delta in (("ops", ops), ("team", team), ("reserve", reserve)):
+                if delta:  # нулевые доли журнал не пишет (CHECK delta != 0): 1 ₽ при 50/20/30 — одна строка ops
+                    _op(conn, actor, kind="inflow", category=category, delta=delta, task_id=task_id, payment_id=payment_id,
+                        split_rule_id=split["id"], comment=_text(comment, "Комментарий"))
         remaining = amount
         for r in list(conn.execute("""SELECT * FROM fund_accruals WHERE task_id = ? AND status = 'in_task' ORDER BY id""",
                                    (task_id,))):
@@ -707,6 +736,8 @@ def merge_tasks(conn, actor, task_ids: list[int], key: str) -> dict:
         if rep is not None:
             return {"task": task_view(conn, rep["task"])}
         tasks = [_task(conn, i) for i in ids]
+        if len({t["category"] for t in tasks}) > 1:
+            raise ServiceError("Объединять можно только задачи с одним бюджетом взноса", 422, "category_mismatch")
         for t in tasks:
             if t["status"] not in TASK_OPEN or t["paid"] or conn.execute(
                     "SELECT 1 FROM fund_payments WHERE task_id = ?", (t["id"],)).fetchone():
@@ -770,9 +801,19 @@ def _auto_rule(conn, kind: str) -> dict | None:
 
 
 def _base_key(event_key: str) -> str:
-    """Базовый ключ события: первые три части (lazy:<выплата>:<сотрудник>, fine:<штраф>:<выплата|manual>,
-    referral:<заявка>:<этап>); суффиксы возрождения :2, :3 — четвёртая часть."""
-    return ":".join(event_key.split(":")[:3])
+    """Базовый ключ события: lazy:<выплата>:<сотрудник>, fine:<штраф>:<выплата|manual>, referral:<заявка>:<этап> —
+    три части; collection:<обязательство> — две. Суффиксы возрождения :2, :3 — следующая часть."""
+    parts = event_key.split(":")
+    return ":".join(parts[:2 if parts[0] == "collection" else 3])
+
+
+def _accrual_collection(conn, a: dict) -> dict | None:
+    """Сбор начисления вида collection (по ссылке обязательства)."""
+    if a["kind"] != "collection":
+        return None
+    tx_id = int(a["event_key"].split(":")[1])
+    return _row(conn.execute("""SELECT c.* FROM collections c JOIN financial_transactions t ON t.link_id = c.id
+                                WHERE t.id = ? AND t.link_kind = 'collection'""", (tx_id,)).fetchone())
 
 
 def _expected_events(conn, scope: dict | None, s: dict) -> dict[str, dict]:
@@ -782,6 +823,7 @@ def _expected_events(conn, scope: dict | None, s: dict) -> dict[str, dict]:
     batch = scope.get("batch") if scope else None
     user = scope.get("user") if scope else None
     app_id = scope.get("application") if scope else None
+    coll = scope.get("collection") if scope else None
     full = scope is None
     ev: dict[str, dict] = {}
     # налог на лень: действующие строки выплат с lazy_units > 0 (обычные и продуктовые — пишут оба мастера)
@@ -838,6 +880,27 @@ def _expected_events(conn, scope: dict | None, s: dict) -> dict[str, dict]:
             if app["stage2_at"]:
                 ev[f"referral:{app['id']}:2"] = {"kind": "referral", "user_id": app["user_id"], "payout_id": None,
                                                 "payout_version": None, "source_amount": fixed, "fixed": fixed}
+    # сборы: обязательства участников (вычеты со ссылкой), база = внесено минус возвращено
+    if s["finance_mod_collections"] and s["finance_mod_payouts"] and (full or batch is not None or user is not None
+                                                                      or coll is not None):
+        from . import fund_collections
+
+        cond, params = "", []
+        if coll is not None:
+            cond, params = "AND p.collection_id = ?", [coll]
+        elif batch is not None:
+            cond, params = "AND p.user_id IN (SELECT user_id FROM payout_items WHERE batch_id = ?)", [batch]
+        elif user is not None:
+            cond, params = "AND p.user_id = ?", [user]
+        for p in conn.execute(f"""SELECT p.* FROM collection_participants p JOIN financial_transactions t
+                                  ON t.id = p.tx_id WHERE t.link_kind = 'collection' {cond}""", params):
+            tx = finance.get(conn, p["tx_id"])
+            am = fund_collections.tx_amounts(conn, dict(p))
+            pid, pver = fund_collections.tx_payout(conn, tx)
+            ev[f"collection:{p['tx_id']}"] = {
+                "kind": "collection", "user_id": p["user_id"], "payout_id": pid, "payout_version": pver,
+                "source_amount": max(0, am["paid"] - am["refunded"]), "refunded": am["refunded"],
+                "tx_status": tx["status"]}
     return ev
 
 
@@ -848,14 +911,20 @@ def _existing_auto(conn, scope: dict | None) -> dict[str, list[dict]]:
         rows = [_row(r) for r in conn.execute(
             f"SELECT * FROM fund_accruals WHERE kind IN ({marks}) AND payout_id = ?", (*AUTO_KINDS, scope["batch"]))]
         rows += [_row(r) for r in conn.execute(
-            f"""SELECT * FROM fund_accruals WHERE kind = 'referral' AND user_id IN
+            f"""SELECT * FROM fund_accruals WHERE kind IN ('referral','collection') AND user_id IN
                 (SELECT user_id FROM payout_items WHERE batch_id = ?)""", (scope["batch"],))]
     elif scope and "user" in scope:
         rows = [_row(r) for r in conn.execute(
-            "SELECT * FROM fund_accruals WHERE kind = 'company_fine' AND user_id = ?", (scope["user"],))]
+            "SELECT * FROM fund_accruals WHERE kind IN ('company_fine','collection') AND user_id = ?", (scope["user"],))]
     elif scope and "application" in scope:
         rows = [_row(r) for r in conn.execute(
             "SELECT * FROM fund_accruals WHERE kind = 'referral' AND event_key LIKE ?", (f"referral:{scope['application']}:%",))]
+    elif scope and "collection" in scope:
+        rows = [_row(r) for r in conn.execute(
+            """SELECT a.* FROM fund_accruals a WHERE a.kind = 'collection' AND EXISTS
+               (SELECT 1 FROM collection_participants p WHERE p.collection_id = ?
+                AND (a.event_key = 'collection:' || p.tx_id OR a.event_key LIKE 'collection:' || p.tx_id || ':%'))""",
+            (scope["collection"],))]
     else:
         rows = [_row(r) for r in conn.execute(f"SELECT * FROM fund_accruals WHERE kind IN ({marks})", AUTO_KINDS)]
     groups: dict[str, list[dict]] = {}
@@ -909,10 +978,10 @@ def _recalc_auto(conn, a: dict, expected: int, ev: dict | None, reason: str, cha
     amount = max(expected, paid)
     excess = max(0, paid - expected)
     status = a["status"] if paid == 0 else ("filled" if paid >= amount else "in_task")
-    conn.execute("""UPDATE fund_accruals SET amount = ?, excess = ?, status = ?, source_amount = ?, payout_version = ?
-                    WHERE id = ?""",
+    conn.execute("""UPDATE fund_accruals SET amount = ?, excess = ?, status = ?, source_amount = ?, payout_id = ?,
+                    payout_version = ? WHERE id = ?""",
                  (amount, excess, status, ev["source_amount"] if ev else a["source_amount"],
-                  ev["payout_version"] if ev else a["payout_version"], a["id"]))
+                  ev["payout_id"] if ev else a["payout_id"], ev["payout_version"] if ev else a["payout_version"], a["id"]))
     if amount != a["amount"]:
         conn.execute("""INSERT INTO fund_accrual_changes (accrual_id, old_amount, new_amount, reason, created_at,
                            created_by) VALUES (?, ?, ?, ?, ?, 0)""", (a["id"], a["amount"], amount, reason, now_iso()))
@@ -932,7 +1001,8 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
     changes: list[dict] = []
     touched: set[int] = set()
     module_on = {"lazy_tax": s["finance_mod_payouts"] and s["finance_mod_fines"],
-                 "company_fine": s["finance_mod_fines"], "referral": s["finance_mod_referrals"]}
+                 "company_fine": s["finance_mod_fines"], "referral": s["finance_mod_referrals"],
+                 "collection": s["finance_mod_collections"] and s["finance_mod_payouts"]}
     for base in sorted(set(events) | set(groups)):
         rows = sorted(groups.get(base, []), key=lambda a: a["id"])
         current = rows[-1] if rows else None
@@ -968,7 +1038,10 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
             continue
         # живая строка
         if expected == 0:
-            if ev is None and kind in ("lazy_tax", "company_fine") and current["payout_id"]:
+            if kind == "collection":
+                reason = ("Взнос возвращён участнику" if ev and ev.get("refunded")
+                          else "Условие отменено" if ev and ev.get("tx_status") == "cancelled" else "Выплата аннулирована")
+            elif ev is None and kind in ("lazy_tax", "company_fine") and current["payout_id"]:
                 b = _row(conn.execute("SELECT status FROM payout_batches WHERE id = ?",
                                       (current["payout_id"],)).fetchone())
                 reason = "Выплата аннулирована" if b and b["status"] == "annulled" else "Выплата изменена"
@@ -981,8 +1054,20 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
             if current["task_id"]:
                 touched.add(current["task_id"])
             continue
-        if kind == "referral" or current["payout_id"] is None:
-            continue  # рефералы и погашенные вручную штрафы создаются один раз и суммой не пересчитываются
+        if kind == "referral":
+            continue  # рефералы создаются один раз и суммой не пересчитываются
+        if kind == "collection":
+            # у сборов событие изменилось, когда текущая база не равна source_amount строки
+            if ev is None or ev["source_amount"] == current["source_amount"]:
+                continue
+            reason = ("Выплата удержала взнос" if ev["source_amount"] > current["source_amount"]
+                      else "Взнос возвращён участнику" if ev.get("refunded") else "Выплата аннулирована")
+            _recalc_auto(conn, current, expected, ev, reason, changes)
+            if current["task_id"]:
+                touched.add(current["task_id"])
+            continue
+        if current["payout_id"] is None:
+            continue  # погашенные вручную штрафы создаются один раз и суммой не пересчитываются
         if current["payout_version"] == ev["payout_version"]:
             continue  # событие не менялось — сумма стоит (в т.ч. ручная правка владельца)
         reason = f"Выплата изменена: версия {current['payout_version']} → {ev['payout_version']}"
@@ -999,14 +1084,24 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
         elif old["status"] in TASK_OPEN and new["status"] == "annulled":
             changes.append({"action": "task_auto_closed", "task": tid})
     batch = scope.get("batch") if scope else None
-    if batch is not None or scope is None:
-        cond, params = ("AND payout_id = ?", [batch]) if batch is not None else ("AND payout_id IS NOT NULL", [])
+    coll = scope.get("collection") if scope else None
+    if batch is not None or coll is not None or scope is None:
+        if batch is not None:
+            cond, params = "AND payout_id = ?", [batch]
+        elif coll is not None:
+            cond, params = """AND kind = 'collection' AND EXISTS (SELECT 1 FROM collection_participants p
+                WHERE p.collection_id = ? AND (fund_accruals.event_key = 'collection:' || p.tx_id
+                OR fund_accruals.event_key LIKE 'collection:' || p.tx_id || ':%'))""", [coll]
+        else:
+            cond, params = "AND payout_id IS NOT NULL", []
         queued = [_row(r) for r in conn.execute(
             f"SELECT * FROM fund_accruals WHERE status = 'queued' {cond} ORDER BY id", params)]
-        by_batch: dict[int, list[dict]] = {}
+        # начисления не смешиваются: с пустым бюджетом одна задача, с каждым непустым — своя
+        by_group: dict[tuple, list[dict]] = {}
         for a in queued:
-            by_batch.setdefault(a["payout_id"], []).append(a)
-        for pid, accruals in sorted(by_batch.items()):
+            cat = (_accrual_collection(conn, a) or {}).get("category") if a["kind"] == "collection" else None
+            by_group.setdefault((a["payout_id"], cat), []).append(a)
+        for (pid, _cat), accruals in sorted(by_group.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
             task = _make_task(conn, SYSTEM, accruals, f"Автоматически по выплате №{pid}", [pid])
             _audit(conn, SYSTEM, "task_created", "task", task["id"],
                    new={"amount": task["amount"], "accruals": [a["id"] for a in accruals], "payout": pid})

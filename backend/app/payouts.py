@@ -451,7 +451,8 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             # 24.11: the open deductions and fines (oldest first) — the wizard subtracts them from the
             # typed amount live, before any «Пересчитать»; the same list settle() walks on the server
             "open_debts": [{"id": t["id"], "type": t["type"], "amount": t["amount"], "pieces": t["pieces"],
-                            "event_date": t["event_date"]}
+                            "event_date": t["event_date"],
+                            "link_kind": t.get("link_kind"), "link_id": t.get("link_id")}
                            for t in money if t["type"] in ("deduction", "fine")],
             **settle(base, money),
         })
