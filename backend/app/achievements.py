@@ -216,7 +216,9 @@ def _has_claim(conn, user_id, ach_id, status):
 
 
 def detect(conn: sqlite3.Connection) -> list[dict]:
-    """The tick: a met condition with no confirmed/pending claim becomes a pending claim (once)."""
+    """The tick: a met condition with no confirmed/pending/rejected claim becomes a pending claim (once).
+    A rejection is a final decision — it is NOT re-proposed (otherwise a met condition, e.g. a status kept
+    in history from testing, would spam the admin every tick). A revoked claim can be detected again."""
     created = []
     with transaction(conn):
         achs = [a for a in list_achievements(conn) if a["enabled"] and a["condition_type"] != "manual"]
@@ -226,7 +228,9 @@ def detect(conn: sqlite3.Connection) -> list[dict]:
             if user["account_state"] == "blocked":
                 continue
             for ach in achs:
-                if _has_claim(conn, user["id"], ach["id"], "confirmed") or _has_claim(conn, user["id"], ach["id"], "pending"):
+                if (_has_claim(conn, user["id"], ach["id"], "confirmed")
+                        or _has_claim(conn, user["id"], ach["id"], "pending")
+                        or _has_claim(conn, user["id"], ach["id"], "rejected")):
                     continue
                 prog = progress(conn, user, ach)
                 if prog["met"]:

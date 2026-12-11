@@ -2834,6 +2834,8 @@ export const api = {
 
     ladderHideHistory: (uid: number, hid: number, on: boolean, key: string) =>
       post<{ changed: boolean }>(`/api/admin/ladder/${uid}/hide-history/${hid}`, { on, idempotency_key: key }),
+    ladderDeleteHistory: (uid: number, hid: number, key: string) =>
+      post<{ changed: boolean }>(`/api/admin/ladder/${uid}/delete-history/${hid}`, { idempotency_key: key }),
     achievements: () => request<{ items: Achievement[]; conditions: Record<string, string>; rarities: Rarity[] }>("/api/admin/achievements"),
     achievementCreate: (body: Partial<Achievement>, key: string) =>
       post<{ achievement: Achievement; changed: boolean }>("/api/admin/achievements", { ...body, idempotency_key: key }),

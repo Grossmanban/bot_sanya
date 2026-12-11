@@ -3,6 +3,10 @@
 import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Switch } from "@/components/ui/switch";
 import { api, LADDER_STATUSES, type CareerOcrRow, type LadderHistoryItem, type LadderOverviewItem, type LadderRecommendation, type LadderStatus } from "@/lib/api";
@@ -129,7 +133,7 @@ export function LadderSection({ isOwner, onChanged }: { isOwner: boolean; onChan
       </Drawer>
 
       {excFor && <ExceptionDrawer it={excFor} onClose={() => setExcFor(null)} refresh={refresh} />}
-      {histFor && <HistoryDrawer it={histFor} onClose={() => setHistFor(null)} refresh={refresh} />}
+      {histFor && <HistoryDrawer it={histFor} isOwner={isOwner} onClose={() => setHistFor(null)} refresh={refresh} />}
     </div>
   );
 }
@@ -236,20 +240,29 @@ function ExceptionDrawer({ it, onClose, refresh }: { it: LadderOverviewItem; onC
   );
 }
 
-function HistoryDrawer({ it, onClose, refresh }: { it: LadderOverviewItem; onClose: () => void; refresh: () => Promise<void> }) {
+function HistoryDrawer({ it, isOwner, onClose, refresh }: { it: LadderOverviewItem; isOwner: boolean; onClose: () => void; refresh: () => Promise<void> }) {
   const { data, reload } = useLoad(() => api.admin.ladderStatusHistory(it.user.id), [it.user.id]);
   const { busy, run } = useAction();
+  const [del, setDel] = useState<LadderHistoryItem | null>(null);
   const items = data?.items ?? [];
   const hide = async (h: LadderHistoryItem, on: boolean) => {
     try { await run(`hide-${h.id}`, (k) => api.admin.ladderHideHistory(it.user.id, h.id, on, k), on ? "Скрыто от сотрудника" : "Видно сотруднику"); await reload(); await refresh(); } catch { /* */ }
+  };
+  const remove = async () => {
+    if (!del) return;
+    const h = del;
+    try { await run(`del-${h.id}`, (k) => api.admin.ladderDeleteHistory(it.user.id, h.id, k), "Запись удалена"); setDel(null); await reload(); await refresh(); } catch { /* */ }
   };
   return (
     <Drawer open onOpenChange={(o) => !o && onClose()} repositionInputs={false}>
       <DrawerContent className="mx-auto max-h-[92dvh] max-w-2xl rounded-t-[24px] border-0 bg-card">
         <DrawerTitle className="sr-only">История статусов</DrawerTitle>
-        <DrawerDescription className="sr-only">Подтверждённые изменения не удаляются</DrawerDescription>
+        <DrawerDescription className="sr-only">Владелец может удалить запись; текущий статус человека не меняется</DrawerDescription>
         <div className="pb-safe space-y-3 overflow-y-auto px-5 pt-2">
           <h2 className="font-display text-xl font-semibold">История · {it.user.name}</h2>
+          {isOwner && items.length > 0 && (
+            <p className="text-xs text-muted-foreground">Удаление записи убирает её из истории и из расчёта достигнутого статуса (тестовые присвоения). Текущий статус человека не меняется.</p>
+          )}
           {items.length === 0 && <p className="text-sm text-muted-foreground">Изменений пока нет.</p>}
           {items.map((h) => (
             <div key={h.id} className="space-y-1 rounded-xl bg-muted/50 p-3 text-sm">
@@ -259,13 +272,37 @@ function HistoryDrawer({ it, onClose, refresh }: { it: LadderOverviewItem; onClo
               </p>
               <p className="text-xs text-muted-foreground">{h.changed_at.slice(0, 16).replace("T", " ")}{h.changed_by_name ? ` · ${h.changed_by_name}` : ""}</p>
               {h.reason && <p className="text-xs">{h.reason}</p>}
-              <button className="press text-xs font-semibold text-primary" disabled={!!busy} onClick={() => hide(h, !h.hidden_from_employee)}>
-                {h.hidden_from_employee ? "Показать сотруднику" : "Скрыть от сотрудника"}
-              </button>
+              <div className="flex items-center gap-3">
+                <button className="press text-xs font-semibold text-primary" disabled={!!busy} onClick={() => hide(h, !h.hidden_from_employee)}>
+                  {h.hidden_from_employee ? "Показать сотруднику" : "Скрыть от сотрудника"}
+                </button>
+                {isOwner && (
+                  <button className="press text-xs font-semibold text-destructive" disabled={!!busy} onClick={() => setDel(h)}>
+                    Удалить запись
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
       </DrawerContent>
+      <AlertDialog open={!!del} onOpenChange={(o) => !o && setDel(null)}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Удалить запись истории?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Запись «{del?.old_status ? `${del.old_status} → ` : ""}{del?.new_status}» будет удалена из истории статусов
+              и из расчёта достигнутого статуса. Текущий статус человека не изменится. Действие необратимо.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!busy}>Отмена</AlertDialogCancel>
+            <AlertDialogAction disabled={!!busy} onClick={(e) => { e.preventDefault(); void remove(); }}>
+              {busy === `del-${del?.id}` && <LoaderCircle className="animate-spin" />} Удалить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Drawer>
   );
 }

@@ -2184,6 +2184,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         _, changed = ladder.hide_history(conn, admin, uid, hid, body.on, body.idempotency_key)
         return {"changed": changed}
 
+    @api.post("/admin/ladder/{uid}/delete-history/{hid}")
+    async def admin_ladder_delete_history(uid: int, hid: int, body: KeyOnly, admin: dict = Depends(staff("ladder"))):
+        _, changed = ladder.delete_history(conn, admin, uid, hid, body.idempotency_key)
+        return {"changed": changed}
+
     @api.post("/admin/ladder/ocr-photo")
     async def admin_ladder_ocr(body: CareerOcrBody, _: dict = Depends(staff("ladder"))):
         """10.12: 1–3 скриншота качества (Фамилия И., сделано, опубликовано, % качества) → строки,

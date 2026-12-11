@@ -474,6 +474,31 @@ def hide_history(conn: sqlite3.Connection, actor: dict, user_id: int, history_id
     return dict(conn.execute("SELECT * FROM ladder_status_history WHERE id = ?", (history_id,)).fetchone()), True
 
 
+def delete_history(conn: sqlite3.Connection, actor: dict, user_id: int, history_id: int,
+                   key: str) -> tuple[dict | None, bool]:
+    """11.12 (просьба заказчика): владелец чистит историю присвоений статуса — например, тестовые ручные
+    GRINDER, из-за которых условие «достигнут статус» вечно выполняется и достижение снова предлагается.
+    Удаление записи не меняет текущий статус (users.ladder_status); оно убирает её из истории и из расчёта
+    «высшего достигнутого статуса». Только владелец; текущий статус человека остаётся как есть."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            row = conn.execute("SELECT * FROM ladder_status_history WHERE id = ?", (history_id,)).fetchone()
+            return (dict(row) if row else None), False
+        actor = _fresh_actor(conn, actor)
+        if not perms.is_owner(actor):
+            raise ServiceError("Историю статусов чистит только владелец", 403, "owner_only")
+        row = conn.execute("SELECT * FROM ladder_status_history WHERE id = ? AND user_id = ?",
+                           (history_id, user_id)).fetchone()
+        if row is None:
+            raise ServiceError("Запись не найдена", 404, "not_found")
+        row = dict(row)
+        conn.execute("DELETE FROM ladder_status_history WHERE id = ?", (history_id,))
+        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="LADDER_HISTORY_DELETED", key=key,
+                  old={"status": row["new_status"], "kind": row["kind"]}, new={"history": history_id})
+    return row, True
+
+
 def overview(conn: sqlite3.Connection, actor: dict) -> list[dict]:
     today = today_local()
     ws = week_start(today)

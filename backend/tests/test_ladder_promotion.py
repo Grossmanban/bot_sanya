@@ -168,3 +168,43 @@ def test_weekly_job_forms_recommendation(conn, make_user):
     created = ladder.weekly_job(conn, today)
     assert len(created) == 1 and created[0]["kind"] == "promote" and created[0]["target_status"] == "GRINDER"
     assert ladder.weekly_job(conn, today) == []              # повторно не создаётся
+
+
+def test_delete_history_owner_only_and_route(conn, make_user):
+    """11.12: владелец чистит историю присвоений статуса; админ не может; запись исчезает, текущий статус цел."""
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+
+    from .test_api import headers
+    from .test_features import FakeNotifier
+    owner = setup(conn)
+    u = make_user()
+    admin = make_user(first="Админ")
+    conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (admin["id"],))
+    admin = svc.get_user(conn, admin["id"])
+    ladder.manual_status(conn, owner, u["id"], "GRINDER", "тест", key())
+    hid = ladder.status_history(conn, u["id"], staff_view=True)[0]["id"]
+    with pytest.raises(svc.ServiceError) as e:
+        ladder.delete_history(conn, admin, u["id"], hid, key())
+    assert e.value.code == "owner_only"
+    row, changed = ladder.delete_history(conn, owner, u["id"], hid, k := key())
+    assert changed and row["id"] == hid
+    assert ladder.status_history(conn, u["id"], staff_view=True) == []
+    assert svc.get_user(conn, u["id"])["ladder_status"] == "GRINDER"   # текущий статус не тронут
+    _, again = ladder.delete_history(conn, owner, u["id"], hid, k)
+    assert not again                                                   # идемпотентность по ключу
+    with pytest.raises(svc.ServiceError) as e:
+        ladder.delete_history(conn, owner, u["id"], 999999, key())
+    assert e.value.code == "not_found"
+    # HTTP: маршрут владельца и отказ админу
+    ladder.manual_status(conn, owner, u["id"], "BROKE", "тест", key())
+    hid2 = ladder.status_history(conn, u["id"], staff_view=True)[0]["id"]
+    client = TestClient(create_app(conn, FakeNotifier(conn)))
+    ho = headers(999, "Саня", "Владелец", "boss")
+    ha = headers(admin["telegram_id"], "Админ", "", "admin")
+    assert client.post(f"/api/admin/ladder/{u['id']}/delete-history/{hid2}",
+                       json={"idempotency_key": key()}, headers=ha).status_code == 403
+    r = client.post(f"/api/admin/ladder/{u['id']}/delete-history/{hid2}",
+                    json={"idempotency_key": key()}, headers=ho)
+    assert r.status_code == 200 and r.json()["changed"]

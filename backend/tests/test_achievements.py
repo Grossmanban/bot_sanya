@@ -216,6 +216,36 @@ def test_icon_image_public_list_and_revoke(conn, make_user):
     assert e.value.code == "not_confirmed"
 
 
+def test_rejected_claim_not_reproposed_and_history_cleanup(conn, make_user):
+    """11.12 (хотфикс заказчика): отклонённая заявка не возвращается каждым тиком; владелец чистит тестовую
+    историю статусов, чтобы условие «достигнут статус» перестало выполняться."""
+    owner = setup(conn)
+    u = make_user()
+    ach = mkach(conn, owner, ctype="status_reached", params={"status": "GRINDER"}, title="Начало положено")
+    # владелец тестировал рейтинг: вручную присвоил GRINDER и вернул BROKE — история хранит GRINDER
+    ladder.manual_status(conn, owner, u["id"], "GRINDER", "тест", key())
+    ladder.manual_status(conn, owner, u["id"], "BROKE", "тест", key())
+    u = svc.get_user(conn, u["id"])
+    assert u["ladder_status"] == "BROKE"
+    assert achievements.progress(conn, u, ach)["met"]          # условие выполнено по истории
+    created = achievements.detect(conn)
+    assert len(created) == 1
+    claim, _, changed = achievements.decide_claim(conn, owner, created[0]["claim"], False, "не положено", key())
+    assert changed and claim["status"] == "rejected"
+    assert achievements.detect(conn) == []                     # отклонение окончательное — не возвращается
+    assert achievements.detect(conn) == []
+    # чистка истории: удаляем тестовую запись GRINDER — условие больше не выполняется
+    hist = ladder.status_history(conn, u["id"], staff_view=True)
+    grinder = [h for h in hist if h["new_status"] == "GRINDER"]
+    assert len(grinder) == 1
+    row, changed = ladder.delete_history(conn, owner, u["id"], grinder[0]["id"], key())
+    assert changed and row["new_status"] == "GRINDER"
+    u = svc.get_user(conn, u["id"])
+    assert u["ladder_status"] == "BROKE"                       # текущий статус не изменился
+    assert not achievements.progress(conn, u, ach)["met"]
+    assert achievements.detect(conn) == []
+
+
 def test_notifications_russian_rarity_and_revoke(conn, make_user):
     """10.12 хотфикс: редкость в уведомлениях по-русски; при отзыве человеку уходит сообщение
     с реально списанной суммой (не больше бонусных LP)."""

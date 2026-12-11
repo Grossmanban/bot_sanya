@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, newKey } from "@/lib/api";
+import { api } from "@/lib/api";
 import { useAction, useLoad } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 

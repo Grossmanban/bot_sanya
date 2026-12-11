@@ -399,7 +399,9 @@ kind запроса `internship` остался для уже висящих з�
 422 `bad_amount`/`nothing_to_deduct`) · `POST /api/admin/lp/{tx}/annul` `{reason?, key}` ·
 `GET /api/admin/lp?user_id=&period=&kind=` (видимость по `lp`, `lp_manage` — только своя) ·
 `GET /api/admin/lp-recommendations?user_id=&week=` (подсказка) · `GET/POST/PATCH/DELETE /api/admin/lp-templates(/{id})`
-(**owner**) · `GET /api/admin/ladder/{uid}/status-history` · `POST /api/admin/ladder/{uid}/hide-history/{hid}` `{on, key}`.
+(**owner**) · `GET /api/admin/ladder/{uid}/status-history` · `POST /api/admin/ladder/{uid}/hide-history/{hid}` `{on, key}` ·
+`POST /api/admin/ladder/{uid}/delete-history/{hid}` `{key}` (**owner**, 11.12: удаление записи истории статусов —
+чистка тестовых присвоений; текущий статус человека не меняется, событие `LADDER_HISTORY_DELETED`).
 Достижения (этап 4): `GET /api/ladder/me/achievements` (каталог с прогрессом, секретные скрыты, рекорды) ·
 `GET/POST/PATCH/DELETE /api/admin/achievements(/{id})` (**owner**, каталог; смена условия → версия) ·
 `GET /api/admin/achievement-claims?status=` · `POST /api/admin/achievement-claims` `{achievement_id, user_id, reason, key}`
@@ -414,6 +416,8 @@ kind запроса `internship` остался для уже висящих з�
 `ladder_demotions`. Лидерборд и достижения — этапы 3–4.
 
 ## История изменений
+
+- 2026-12-11 (хотфикс) — `POST /api/admin/ladder/{uid}/delete-history/{hid}` `{key}` (только владелец): удаление записи истории статусов (чистка тестовых присвоений, чтобы условие «достигнут статус» перестало выполняться); текущий статус человека не меняется — [[24 - LADDER (статусы, LP, достижения)]].
 
 - 2026-12-11 — опросы в рассылке: `POST /api/admin/broadcasts` с `poll`, `GET/POST /api/admin/broadcasts/{id}/poll[/close]`, блок `poll` в квитанциях и `poll_*` в списке, превью в `test`; участнику `GET /api/polls`, `GET /api/polls/{id}`, `POST …/vote`, `POST …/suggest`; `GET /api/me` → `polls` — [[29 - Опросы]].
 - 2026-12-11 (вторая нейронка, правки после проверки, «Финансы владельца») — контракт списков (limit 50/макс 200,

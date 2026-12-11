@@ -1,6 +1,6 @@
 # LADDER — статусы, LP, лидерборд, достижения
 
-**Обновлено:** 2026-12-10 · **Исходники:** `backend/app/ladder.py`, `backend/app/lp.py`, `backend/app/permissions.py`,
+**Обновлено:** 2026-12-11 · **Исходники:** `backend/app/ladder.py`, `backend/app/lp.py`, `backend/app/permissions.py`,
 `backend/app/api.py`, `backend/app/jobs.py`, `backend/app/notify.py`, `backend/app/bot.py`, миграции 58, 64 (`db.py`)
 **ТЗ:** `docs/tz-ladder.md` (утверждено владельцем 01.12). Этап 1 (данные и ядро) выложен; UI сотрудника/админа,
 лидерборд, достижения и теги групп — этапы 2–5 (впереди, помечены ниже).
@@ -101,7 +101,8 @@ LADDER — система профессионального роста: ста�
 Админ: `GET /api/admin/ladder`, `/admin/ladder/recommendations`, `POST …/recommendations/{id}/decide`,
 `POST …/{uid}/exception`, `POST …/{uid}/status|lp` (owner), `POST …/{uid}/lp-op`, `POST /api/admin/lp/{tx}/annul`,
 `GET /api/admin/lp`, `/admin/lp-recommendations`, `GET/POST/PATCH/DELETE /api/admin/lp-templates`,
-`GET /api/admin/ladder/{uid}/status-history`, `POST …/{uid}/hide-history/{hid}`.
+`GET /api/admin/ladder/{uid}/status-history`, `POST …/{uid}/hide-history/{hid}`,
+`POST …/{uid}/delete-history/{hid}` (удаление записи истории — только владелец, 11.12).
 Достижения: `GET /api/ladder/me/achievements`; `GET/POST/PATCH/DELETE /api/admin/achievements(/{id})` (owner),
 `GET /api/admin/achievement-claims?status=`, `POST /api/admin/achievement-claims` (ручная заявка),
 `POST /api/admin/achievement-claims/{id}/decide`. Счётчик `pending`: `achievement_claims`. `GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`.
@@ -123,7 +124,9 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
   (need `lp` ИЛИ грант `lp_manage`). `DECIDES` дополнен `ladder` (бейдж «Решений»).
   - `ladder-section.tsx`: карточки рекомендаций (подтвердить/отклонить с причиной; понижение — выбор целевого
     статуса), обзор людей (статус, баланс, неделя, предупреждения), шторка «Исключение» (неделя, вид, причина),
-    шторка «История статусов» (скрыть запись от сотрудника), тумблер **«Ручное управление»** (только владелец):
+    шторка «История статусов» (скрыть запись от сотрудника; **удалить запись** — только владелец, 11.12, с
+    подтверждением: запись убирается из истории и из расчёта достигнутого статуса, текущий статус человека не меняется),
+    тумблер **«Ручное управление»** (только владелец):
     назначение статуса и общего баланса LP без уведомлений.
   - `lp-section.tsx`: выбор сотрудника, баланс, `LpForm`, журнал с периодами неделя/месяц/всё время и статистикой,
     аннулирование (видимость кнопки по правам), шаблоны категорий (только владелец: создание, вкл/выкл, удаление).
@@ -221,8 +224,18 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
 - **Каталог условий [ТП]** (`CONDITIONS`): `lp_earned`, `lp_balance`, `week_volume`, `status_reached`,
   `weeks_at_status`, `mentoring` (завершённые стажировки как наставник — `applications.trainer_id` + status done),
   `help_count` (начисления LP за помощь), `quality_streak`, `manual` (только ручная выдача).
-- **Автоопределение** (`detect`, tick ~5 мин при `ladder_enabled`): выполненное условие без confirmed/pending-заявки
-  → pending-заявка (`ladder_achievement_claims`). **Подтверждение** (`decide_claim`, право `achievement_confirm` +
+- **`status_reached` и чистка истории (11.12):** условие «достигнут статус» считается по **высшему статусу за всё
+  время** — текущий `users.ladder_status` плюс все `new_status` из `ladder_status_history`. Поэтому ручное присвоение
+  статуса во время тестов (например, GRINDER) остаётся в истории и держит условие выполненным, даже если текущий
+  статус уже BROKE. Чтобы убрать тестовые присвоения, владелец **удаляет запись истории** (`ladder.delete_history`,
+  `POST /admin/ladder/{uid}/delete-history/{hid}`, право — только владелец; событие `LADDER_HISTORY_DELETED`):
+  запись исчезает из истории и из расчёта достигнутого статуса, **текущий статус человека не меняется**. В связке с
+  хотфиксом `detect` (отклонённое не перепредлагается) это прекращает повторные заявки «на решение».
+- **Автоопределение** (`detect`, tick ~5 мин при `ladder_enabled`): выполненное условие без confirmed/pending/**rejected**-заявки
+  → pending-заявка (`ladder_achievement_claims`). **Отклонение — окончательное решение: повторно не предлагается**
+  (11.12, хотфикс заказчика: иначе выполненное условие — например, статус GRINDER, оставшийся в истории от тестов —
+  снова создавало заявку каждый тик, и админу снова приходило «на решение» после отклонения). Отозванное (`revoked`)
+  достижение детектится заново — отзыв ошибочной выдачи не блокирует повторное предложение. **Подтверждение** (`decide_claim`, право `achievement_confirm` +
   manages): перепроверка условия (409 `condition_not_met`), confirmed (partial UNIQUE — одноразовость), награда LP
   проводится как ручная операция `lp._apply_op` (категория «Достижение»). Уведомление сотруднику после подтверждения.
 - **Ручная выдача** (`create_manual_claim`): только для `manual`-достижений, тренер/админ создаёт заявку;
@@ -289,6 +302,16 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
 `test_granular_grants.py` обновлён (lp_manage — особый грант). Лидерборд/достижения — этапы 3–4.
 
 ## История изменений
+
+- 2026-12-11 (хотфикс заказчика) — достижения больше не возвращаются после отклонения: `detect` пропускает условие,
+  по которому уже есть `rejected`-заявка (отклонение — окончательное решение; `revoked` по-прежнему детектится заново).
+  Причина спама: условие `status_reached` считается по всей истории статусов, и тестовые ручные GRINDER держали его
+  выполненным, а `detect` не учитывал отклонённые заявки — каждые ~5 мин создавалась новая. Добавлена **чистка истории
+  статусов владельцем**: `ladder.delete_history`, `POST /api/admin/ladder/{uid}/delete-history/{hid}` (только владелец,
+  событие `LADDER_HISTORY_DELETED`), кнопка «Удалить запись» в шторке «История статусов» с подтверждением; запись
+  убирается из истории и из расчёта достигнутого статуса, текущий статус человека не меняется. Тесты —
+  `test_achievements.py::test_rejected_claim_not_reproposed_and_history_cleanup`,
+  `test_ladder_promotion.py::test_delete_history_owner_only_and_route`.
 
 - 2026-12-10 (вторая машина, упрощения) — рейтинг «Моя сеть»: чипы «Вся команда» / «Моя сеть», фильтр на сервере
   (`GET /api/ladder/leaderboard?network=true`), места внутри сети, без движения за неделю; тест — `test_conveniences.py`.
