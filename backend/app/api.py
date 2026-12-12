@@ -4346,7 +4346,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         # 18.11: the wizard's hand-entered amounts; JSON keys are strings → int user ids
         amounts = {int(uid): rub for uid, rub in body.amounts.items()} if body.manual else None
         included = set(body.included) if body.manual else None
-        rows = payouts.calculate(conn, d_from, d_to, rates, body.network_id, amounts, included, body.show_blocked)
+        # 12.12: the wizard lists the whole active team — also the people with nothing in the period
+        rows = payouts.calculate(conn, d_from, d_to, rates, body.network_id, amounts, included, body.show_blocked,
+                                 everyone=True)
         return {"rows": [{k: v for k, v in r.items() if k != "tx_ids"} for r in rows], "rates": rates.as_dict(),
                 "summary": payouts.summary(conn, rows, d_from, d_to, body.network_id)}
 

@@ -188,11 +188,17 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   }
 
   /** recalculate with what is entered now: the commissions and the settling come back from the server */
+  const reqSeq = useRef(0);
   const recalc = useCallback(async (keepTicks = true, blocked = showBlocked) => {
+    const seq = ++reqSeq.current;  // 12.12: a slow earlier answer never overwrites a newer one
     try {
+      // 12.12: в расчёт идут все отмеченные галочкой, а не только те, кто уже есть в списке, — иначе первый живой
+      // пересчёт после «Подставить» не видел человека без работы в периоде, и тренерские отставали до «Пересчитать»
       const res = await api.admin.previewPayout({ date_from: from, date_to: to, network_id: network, rates,
-        manual: true, amounts: entered, included: rows.filter((r) => include[r.user_id]).map((r) => r.user_id),
+        manual: true, amounts: entered,
+        included: Object.keys(include).filter((id) => include[Number(id)]).map(Number),
         show_blocked: blocked });
+      if (seq !== reqSeq.current) return;
       setRows(res.rows);
       setSummary(res.summary);
       if (!keepTicks) {
@@ -202,7 +208,7 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
     } catch {
       /* the grid stays as it was */
     }
-  }, [from, to, network, rates, entered, rows, include, showBlocked]);
+  }, [from, to, network, rates, entered, include, showBlocked]);
 
   // 09.12: комиссии тренера/инструктора пересчитываются сами, пока владелец вводит суммы и отмечает
   // галочки — пауза 700 мс, считает сервер по тем же ступеням, что и «Пересчитать»

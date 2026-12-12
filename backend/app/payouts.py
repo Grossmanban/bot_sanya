@@ -328,14 +328,17 @@ def employee_view(conn: sqlite3.Connection, user_id: int, today: date) -> dict:
 
 def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: Rates,
               network_id: int | None = None, amounts: dict[int, int] | None = None,
-              included: set[int] | None = None, show_blocked: bool = False) -> list[dict]:
+              included: set[int] | None = None, show_blocked: bool = False, everyone: bool = False) -> list[dict]:
     """The wizard grid (18.11: the owner enters each person's amount by hand; the accountant's report rules).
     `amounts is None` — the legacy auto mode (pieces × the rates of the day); with `amounts` the manual one:
     entered rubles are the pay, the units for the trainers'/instructors' commission are amount / the person's rate,
     and only the checkbox-`included` people's units count. The period's plan/fact stay as a reference.
     `rates` are the common rates (the wizard may change them for one payout); personal rates still apply over them.
     30.11: `show_blocked` also lists the blocked (their open debts can be settled by a payout); commit/edit pass
-    it so a ticked blocked person is present — only the checkbox-`picked` people actually get paid."""
+    it so a ticked blocked person is present — only the checkbox-`picked` people actually get paid.
+    12.12: `everyone` (the wizard's own listing) keeps every active person in the grid — also the one with no work,
+    plan or money in the period: the owner sees the whole team, such a person sits below without the tick. Without
+    it (commit/edit) an empty person is still absent, so a ticked one is asked for a sum."""
     if date_to < date_from or (date_to - date_from).days > 92:
         raise ServiceError("Период от 1 дня до 3 месяцев", 422, "bad_range")
     manual = amounts is not None
@@ -442,7 +445,8 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         money = _open_money(conn, u["id"], date_to)
         staffish = perms.role_of(u) in (perms.TRAINER, perms.INSTRUCTOR)
         if not (personal or planned.get(u["id"]) or amount or team or money or staffish):
-            continue
+            if not (everyone and u["account_state"] != "blocked"):
+                continue  # the blocked stay as on 30.11: listed with the toggle only when there is something to pay
         profile = get_profile(conn, u["id"])
         rows.append({
             "user_id": u["id"],

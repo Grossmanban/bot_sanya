@@ -318,3 +318,39 @@ def test_preview_show_blocked_over_http(conn, make_user):
                           headers=headers(owner["telegram_id"]))
     rows = {x["user_id"]: x for x in r.json()["rows"]}
     assert r.status_code == 200 and rows[ivan["id"]]["blocked"] is True
+
+
+def test_wizard_lists_every_active_person(conn, make_user):
+    """12.12 (просьба владельца): в мастере всегда вся действующая команда — кто в периоде не работал, сидит ниже
+    без галочки. Раньше строки не было вовсе: сумму вписать некуда, а подставленная по фото сумма приходила в первый
+    живой пересчёт без галочки этого человека — тренерские отставали до «Пересчитать»."""
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    did(conn, petya, WEEK[0], 10)
+    idle = person(conn, make_user, "Лень", network=north["id"])  # «Не работаю», но доступ к боту есть
+    conn.execute("UPDATE users SET work_status = 'not_working' WHERE id = ?", (idle["id"],))
+    hidden = person(conn, make_user, "Тайнин", network=north["id"])
+    svc.set_user_hidden(conn, owner, hidden["id"], True, svc.new_key())
+    left = person(conn, make_user, "Ушёл", network=north["id"])
+    svc.set_account_state(conn, owner, left["id"], "blocked", "Ушёл", svc.new_key())
+    client = Http(conn)
+    body = {"date_from": WEEK[0].isoformat(), "date_to": WEEK[-1].isoformat(), "network_id": north["id"],
+            "manual": True, "amounts": {}, "included": []}
+
+    def preview(**extra):
+        r = client.inner.post("/api/admin/payouts/preview", json={**body, **extra}, headers=headers(owner["telegram_id"]))
+        assert r.status_code == 200, r.text
+        return {x["user_id"]: x for x in r.json()["rows"]}
+
+    rows = preview()
+    assert {ivan["id"], petya["id"], vera["id"], idle["id"]} <= set(rows)  # Иван в периоде не работал — всё равно в списке
+    assert hidden["id"] not in rows and left["id"] not in rows  # скрытый — никогда; заблокированный — только с галочкой
+    assert rows[ivan["id"]]["total"] == 0 and rows[ivan["id"]]["entered_amount"] == 0
+    assert left["id"] not in preview(show_blocked=True)  # и с галочкой: удерживать нечего
+    # сумма «по фото» человеку без работы в периоде сразу доходит до тренера, когда он отмечен
+    rows = preview(amounts={str(ivan["id"]): 1200}, included=[ivan["id"]])
+    assert rows[vera["id"]]["team_volume"] == 10 and rows[vera["id"]]["commission"] == 100
+    # фиксация — по-прежнему: отмеченный, у которого нет ничего, требует сумму
+    with pytest.raises(svc.ServiceError) as e:
+        payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                       [{"user_id": idle["id"], "amount": None}], [], [], svc.new_key())
+    assert e.value.code == "amount_required"
