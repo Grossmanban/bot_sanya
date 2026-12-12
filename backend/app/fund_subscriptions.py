@@ -196,6 +196,13 @@ def period_left(conn, p: dict) -> int:
     return max(0, p["price"] - period_paid(conn, p))
 
 
+def expected_total(conn) -> int:
+    """Аналитика фонда: сколько ещё ожидается по подпискам — остатки неоплаченных живых периодов."""
+    marks = ",".join("?" * len(LIVE_PERIOD))
+    return sum(period_left(conn, dict(r)) for r in conn.execute(
+        f"SELECT * FROM subscription_periods WHERE status IN ({marks})", LIVE_PERIOD))
+
+
 def service_works(conn, s: dict, m: dict, p: dict | None) -> bool:
     """Услуга работает: подключение не приостановлено, подписка не закрыта, период из списка раздела 5."""
     if p is None or m["paused"] or s["status"] == "closed" or p["status"] not in LIVE_PERIOD:

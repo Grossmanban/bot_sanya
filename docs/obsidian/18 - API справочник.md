@@ -239,7 +239,15 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 **Ключ идемпотентности, занятый другим действием** (фонда или чужого модуля), — 409 `idempotency_key_reused`.
 
 - `GET /api/admin/finance` — сводка (enabled, modules, split, balances, expected, reserve_target/progress,
-  big_expense, month, last_reconciliation, recent_ops, open_tasks).
+  big_expense, month `{in, out, refunds, in_year}` — refunds с этапа 5, last_reconciliation, recent_ops, open_tasks).
+- `GET /api/admin/finance/analytics?date_from=&date_to=` — аналитика за период одним ответом (этап 5,
+  [[28 - Финансы владельца]]): enabled, range `{from, to, days, step}` (day ≤ 92 дней / week ≤ 3 лет / month),
+  balances `{opening, closing, current}`, inflow `{total, count, by_source, by_category, series}`, expenses
+  `{total, count, refunds, net, planned, by_category, by_subcategory, series}`, dynamics, split `{current, actual}`,
+  reserve `{target, balance, progress, avg_monthly_expense}`, subscriptions/collections `[{id, title, amount}]`,
+  expected `{tasks, queued, total, by_source, not_yet_withheld}`, previous `{inflow, expenses, refunds}`,
+  reconciliation `{last, count, diff}`, corrections. Период включительный; конец раньше начала или разрыв
+  больше 10 лет — 422 `bad_range`; выключенный модуль/система — 200 `{"enabled": false}`.
 - `GET/PATCH …/settings` — 13 ключей `finance_*` (PATCH работает и при выключенной системе; модуль не включить
   при выключенной системе — 422 `finance_module_requires_system`). Режимы `finance_lazy_mode`
   (`withheld|full`) и `finance_referral_mode` (`each|after_both`) — с проверкой значения (422 `bad_value`).
@@ -267,8 +275,11 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
   только draft/planned), `DELETE …/expenses/{id}/media/{index}` (только draft/planned).
 - `GET/POST …/subcategories`, `PATCH/DELETE …/subcategories/{id}` — подкатегории (удаление — в архив).
 - `GET/POST …/reconciliations` — сверка (баланс не меняет); `GET …/audit?action=&entity=&entity_id=&limit=&offset=` — аудит.
-- `POST …/export` — Excel владельцу в Telegram (kind ops/expenses/tasks/audit, from/to) → `{"ok": true}`;
-  каждая выгрузка пишет строку аудита `export` с видом и периодом.
+- `POST …/export` — Excel владельцу в Telegram (kind ops/expenses/tasks/audit/report, from/to) → `{"ok": true}`;
+  каждая выгрузка пишет строку аудита `export` с видом и периодом. `report` (этап 5) — книга по данным
+  `fund.analytics` за тот же период (листы: Сводка, Поступления по источникам, Расходы, Динамика, Ожидаемое
+  и фактическое, Подписки и сборы); обе даты обязательны (иначе 422 `bad_range`), выключенный модуль —
+  409 `analytics_disabled`, выключенная система — 409 `finance_disabled`; имя файла `fund_report_…`.
 - Денежные поля тел — строгие целые (`StrictInt`): `true`, `"5"`, `1.0`, `1e3` → 422 до логики.
 - `GET /api/media/fund-expense/{id}/{index}?exp=&sig=` — фото чека: подписанная ссылка + только владелец.
 
@@ -474,6 +485,7 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-12 (этап 5 фонда) — `GET /api/admin/finance/analytics` (один ответ со всеми блоками, шаг ряда, честные null, 422 bad_range, выключенный модуль — enabled:false), вид выгрузки `report` (6 листов по тому же расчёту, 409 analytics_disabled), `month.refunds` в сводке — [[28 - Финансы владельца]].
 - 2026-12-12 (этап 4 фонда) — раздел «Подписки»: маршруты владельца `/api/admin/finance/subscriptions*`, выдачи `/api/admin/subscription-delivery*` (право `subscription_delivery`, без денег) и сотрудника `/api/subscriptions*`, медиа подписок, зацепка аннулирования обязательства и сверки — [[30 - Сборы и подписки]].
 - 2026-12-12 (этап 3 фонда) — раздел «Сборы»: маршруты владельца `/api/admin/finance/collections*` и сотрудника `/api/collections*`, медиа сборов, коды ошибок, зацепка аннулирования обязательства и сверка — [[30 - Сборы и подписки]].
 - 2026-12-12 (этап 2 фонда) — `POST …/tasks/{id}/check` (закрытие «требует проверки», 422 `not_check`), поля `excess` у начисления и задачи, `status=open` включает check, 13 ключей настроек с режимами `finance_lazy_mode`/`finance_referral_mode` (422 `bad_value`), `customer_amount` в `POST /api/admin/finances` (422 `bad_customer_amount`), зацепки сверки после выплат/погашения/этапов и догон при включении настроек — [[28 - Финансы владельца]].

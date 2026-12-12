@@ -4490,6 +4490,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def fund_summary(_: dict = Depends(finance_owner)):
         return fund.summary(conn)
 
+    @api.get("/admin/finance/analytics")
+    async def fund_analytics(date_from: str, date_to: str, _: dict = Depends(finance_owner)):
+        """Аналитика фонда за период — один ответ со всеми блоками для графиков (этап 5)."""
+        return fund.analytics(conn, svc.parse_date(date_from), svc.parse_date(date_to))
+
     @api.get("/admin/finance/settings")
     async def fund_settings_get(_: dict = Depends(finance_owner)):
         return fund.settings(conn)

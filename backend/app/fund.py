@@ -18,6 +18,8 @@ subscription:<период> (процент — индивидуальный, з
 import json
 import sqlite3
 import time
+from bisect import bisect_right
+from datetime import date, timedelta
 
 from . import app_settings
 from . import media
@@ -685,6 +687,9 @@ def pay_task(conn, actor, task_id: int, amount: int, comment: str | None, key: s
             paid = a["paid"] + cover
             status = "filled" if paid >= a["amount"] else "in_task"
             conn.execute("UPDATE fund_accruals SET paid = ?, status = ? WHERE id = ?", (paid, status, a["id"]))
+            # часть взноса: последующие изменения начисления историю поступлений не переписывают
+            conn.execute("INSERT INTO fund_payment_parts (payment_id, accrual_id, amount) VALUES (?, ?, ?)",
+                         (payment_id, a["id"], cover))
             remaining -= cover
             if remaining == 0:
                 break
@@ -1718,7 +1723,12 @@ def export_fund(conn, actor, kind: str, date_from, date_to, key: str) -> tuple[b
 
     _require_enabled(conn)
     if kind not in export.FUND_KINDS:
-        raise ServiceError("Вид выгрузки: ops, expenses, tasks или audit", 422, "bad_kind")
+        raise ServiceError("Вид выгрузки: ops, expenses, tasks, audit или report", 422, "bad_kind")
+    if kind == "report":
+        if not settings(conn)["finance_mod_analytics"]:
+            raise ServiceError("Аналитика выключена — включите модуль в настройках фонда", 409, "analytics_disabled")
+        if not date_from or not date_to:
+            raise ServiceError("Для отчёта нужны обе даты периода", 422, "bad_range")
     if date_from and date_to and date_to < date_from:
         raise ServiceError("Период: дата конца не раньше начала", 422, "bad_range")
     _check_key(key)
@@ -1732,6 +1742,223 @@ def export_fund(conn, actor, kind: str, date_from, date_to, key: str) -> tuple[b
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="FUND_EXPORTED", key=key,
                   new={"kind": kind})
     return data, False
+
+
+# ---------------------------------------------------------------- аналитика (этап 5): один ответ для графиков
+
+
+def _analytics_steps(date_from: date, date_to: date, step: str) -> list[dict]:
+    """Шаги ряда: по дням, по неделям (от начала периода) или по календарным месяцам; покрытие без пропусков."""
+    steps, d = [], date_from
+    while d <= date_to:
+        if step == "day":
+            end = d
+        elif step == "week":
+            end = min(d + timedelta(days=6), date_to)
+        else:
+            nxt = date(d.year + 1, 1, 1) if d.month == 12 else date(d.year, d.month + 1, 1)
+            end = min(nxt - timedelta(days=1), date_to)
+        steps.append({"from": d.isoformat(), "to": end.isoformat()})
+        d = end + timedelta(days=1)
+    return steps
+
+
+def _ops_between(conn, d1: str, d2: str) -> list[dict]:
+    return [_row(r) for r in conn.execute(
+        "SELECT * FROM fund_ops WHERE substr(created_at,1,10) >= ? AND substr(created_at,1,10) <= ? ORDER BY id",
+        (d1, d2))]
+
+
+def _bal_before(conn, day_exclusive: str) -> dict:
+    sums = {r["category"]: r["s"] for r in conn.execute(
+        "SELECT category, SUM(delta) AS s FROM fund_ops WHERE substr(created_at,1,10) < ? GROUP BY category",
+        (day_exclusive,))}
+    out = {c: int(sums.get(c) or 0) for c in CATEGORIES}
+    out["total"] = sum(out.values())
+    return out
+
+
+def _accrual_entity(conn, a: dict) -> tuple[int, str] | None:
+    """Сбор/подписка начисления: (id, название) по ссылкам, как в accrual_view."""
+    if a["kind"] == "collection":
+        c = _accrual_collection(conn, a)
+        return (c["id"], c["title"]) if c else None
+    if a["kind"] == "subscription":
+        s = _row(conn.execute("""SELECT s.id, s.title FROM subscriptions s JOIN subscription_members m
+                                 ON m.subscription_id = s.id JOIN subscription_periods p ON p.member_id = m.id
+                                 WHERE p.id = ?""", (int(a["event_key"].split(":")[1]),)).fetchone())
+        return (s["id"], s["title"]) if s else None
+    return None
+
+
+def _group_by_source(conn, items: list[tuple[dict, int]]) -> list[dict]:
+    """Суммы по источникам начислений; сборы и подписки — отдельными строками по каждому сбору/подписке.
+    items — пары (начисление, сумма). Строки по убыванию суммы."""
+    groups: dict[tuple, dict] = {}
+    for a, amount in items:
+        src = _source_of(conn, a)
+        entity = _accrual_entity(conn, a) if a["kind"] in ("collection", "subscription") else None
+        if entity:
+            key = (a["kind"], entity[0])
+            row = groups.setdefault(key, {"source_id": src["id"] if src else None, "kind": a["kind"],
+                                          "title": entity[1], f"{a['kind']}_id": entity[0], "amount": 0})
+        elif src:
+            key = ("source", src["id"])
+            row = groups.setdefault(key, {"source_id": src["id"], "kind": src["kind"], "title": src["title"],
+                                          "amount": 0})
+        else:
+            key = ("kind", a["kind"])
+            row = groups.setdefault(key, {"source_id": None, "kind": a["kind"],
+                                          "title": KIND_TITLES.get(a["kind"], a["kind"]), "amount": 0})
+        row["amount"] += amount
+    return sorted(groups.values(), key=lambda r: (-r["amount"], r["title"]))
+
+
+def _shares(rows: list[dict], total: int) -> None:
+    """Целые проценты от total; при нуле — null. Остаток деления — крупнейшей строке (сумма ровно 100)."""
+    if not total:
+        for r in rows:
+            r["share"] = None
+        return
+    for r in rows:
+        r["share"] = r["amount"] * 100 // total
+    if rows:
+        rows[0]["share"] += 100 - sum(r["share"] for r in rows)
+
+
+def analytics(conn, date_from: date, date_to: date) -> dict:
+    """Аналитика фонда за период (включительно, московские даты) — один ответ со всеми блоками для графиков.
+    Истина — журнал fund_ops.created_at; expense_date расхода справочная и на ряды не влияет. Части взносов
+    (fund_payment_parts) дают поступления по источникам; последующие изменения начислений их не переписывают."""
+    s = settings(conn)
+    if not s["finance_enabled"] or not s["finance_mod_analytics"]:
+        return {"enabled": False}
+    if date_to < date_from or (date_to - date_from).days > 3652:
+        raise ServiceError("Период: дата конца не раньше начала, разрыв не больше 10 лет", 422, "bad_range")
+    days = (date_to - date_from).days + 1
+    step = "day" if days <= 92 else "week" if days <= 1096 else "month"
+    steps = _analytics_steps(date_from, date_to, step)
+    starts = [x["from"] for x in steps]
+    ops = _ops_between(conn, date_from.isoformat(), date_to.isoformat())
+    buckets: list[list[dict]] = [[] for _ in steps]
+    for o in ops:
+        buckets[bisect_right(starts, o["created_at"][:10]) - 1].append(o)
+
+    opening = _bal_before(conn, date_from.isoformat())
+    closing = _bal_before(conn, (date_to + timedelta(days=1)).isoformat())
+    current = balances(conn)
+
+    inflow_ops = [o for o in ops if o["kind"] == "inflow"]
+    inflow_total = sum(o["delta"] for o in inflow_ops)
+    parts = [_row(r) for r in conn.execute(
+        """SELECT pp.amount AS part_amount, a.* FROM fund_payment_parts pp JOIN fund_payments p ON p.id = pp.payment_id
+           JOIN fund_accruals a ON a.id = pp.accrual_id
+           WHERE substr(p.created_at,1,10) >= ? AND substr(p.created_at,1,10) <= ? ORDER BY pp.id""",
+        (date_from.isoformat(), date_to.isoformat()))]
+    by_source = _group_by_source(conn, [(p, p["part_amount"]) for p in parts])
+    _shares(by_source, inflow_total)
+    inflow_cat = {c: sum(o["delta"] for o in inflow_ops if o["category"] == c) for c in CATEGORIES}
+    inflow_series = [{"from": x["from"], "to": x["to"],
+                      "amount": sum(o["delta"] for o in b if o["kind"] == "inflow")} for x, b in zip(steps, buckets)]
+
+    expense_ops = [o for o in ops if o["kind"] == "expense"]
+    refund_ops = [o for o in ops if o["kind"] == "refund"]
+    exp_total = -sum(o["delta"] for o in expense_ops)
+    refunds = sum(o["delta"] for o in refund_ops)
+    planned = int(conn.execute("SELECT COALESCE(SUM(amount), 0) FROM fund_expenses WHERE status IN ('draft','planned') "
+                               "AND expense_date <= ?", (date_to.isoformat(),)).fetchone()[0])
+    exp_cat = [{"category": c, "title": CATEGORY_TITLES[c],
+                "amount": -sum(o["delta"] for o in expense_ops if o["category"] == c)}
+               for c in CATEGORIES if any(o["category"] == c for o in expense_ops)]
+    sub_rows: dict[tuple, int] = {}
+    for o in expense_ops:
+        e = _row(conn.execute("SELECT e.category, sc.title FROM fund_expenses e LEFT JOIN fund_subcategories sc "
+                              "ON sc.id = e.subcategory_id WHERE e.id = ?", (o["expense_id"],)).fetchone())
+        key = (e["category"], e["title"] or "Прочее") if e else (o["category"], "Прочее")
+        sub_rows[key] = sub_rows.get(key, 0) - o["delta"]
+    by_subcategory = [{"category": c, "subcategory": t, "amount": a}
+                      for (c, t), a in sorted(sub_rows.items(), key=lambda kv: -kv[1])[:15]]
+    expense_series = [{"from": x["from"], "to": x["to"],
+                       "amount": -sum(o["delta"] for o in b if o["kind"] == "expense")} for x, b in zip(steps, buckets)]
+
+    running = {c: opening[c] for c in CATEGORIES}
+    dynamics = []
+    for x, b in zip(steps, buckets):
+        for o in b:
+            running[o["category"]] += o["delta"]
+        dynamics.append({"from": x["from"], "to": x["to"], **running, "total": sum(running.values())})
+
+    if inflow_total:
+        team_pct = inflow_cat["team"] * 100 // inflow_total
+        reserve_pct = inflow_cat["reserve"] * 100 // inflow_total
+        actual = {"ops": 100 - team_pct - reserve_pct, "team": team_pct, "reserve": reserve_pct}
+    else:
+        actual = {"ops": None, "team": None, "reserve": None}
+
+    now_day = date.fromisoformat(now_iso()[:10])
+    hist = _ops_between(conn, (now_day - timedelta(days=365)).isoformat(), now_day.isoformat())
+    hist_exp = [o for o in hist if o["kind"] == "expense"]
+    hist_net = -sum(o["delta"] for o in hist_exp) - sum(o["delta"] for o in hist if o["kind"] == "refund")
+    months = {o["created_at"][:7] for o in hist_exp}
+    if not months or (now_day - date.fromisoformat(min(o["created_at"][:10] for o in hist_exp))).days < 30:
+        avg_monthly = None  # данных меньше месяца — среднее не выдумываем
+    else:
+        avg_monthly = hist_net // len(months)
+    target = s["finance_reserve_target"]
+    reserve = {"target": target, "balance": current["reserve"],
+               "progress": current["reserve"] * 100 // target if target else None,
+               "avg_monthly_expense": avg_monthly}
+
+    subscriptions = [{"id": r["subscription_id"], "title": r["title"], "amount": r["amount"]}
+                     for r in by_source if r["kind"] == "subscription"]
+    collections = [{"id": r["collection_id"], "title": r["title"], "amount": r["amount"]}
+                   for r in by_source if r["kind"] == "collection"]
+
+    marks = ",".join("?" * len(TASK_OPEN))
+    tasks_left = int(conn.execute(f"SELECT COALESCE(SUM(amount - paid), 0) FROM fund_tasks WHERE status IN ({marks})",
+                                  TASK_OPEN).fetchone()[0])
+    queued_rows = [_row(r) for r in conn.execute("SELECT * FROM fund_accruals WHERE status = 'queued'")]
+    queued_left = sum(a["amount"] - a["paid"] for a in queued_rows)
+    open_accruals = [_row(r) for r in conn.execute(
+        f"SELECT a.* FROM fund_accruals a JOIN fund_tasks t ON t.id = a.task_id "
+        f"WHERE a.status = 'in_task' AND t.status IN ({marks})", TASK_OPEN)]
+    expected_items = [(a, a["amount"] - a["paid"]) for a in queued_rows + open_accruals if a["amount"] > a["paid"]]
+    expected_by_source = _group_by_source(conn, expected_items)
+    from . import fund_collections, fund_subscriptions
+    expected = {"tasks": tasks_left, "queued": queued_left, "total": tasks_left + queued_left,
+                "by_source": [{"kind": r["kind"], "title": r["title"], "amount": r["amount"]}
+                              for r in expected_by_source],
+                "not_yet_withheld": {"collections": fund_collections.expected_total(conn),
+                                     "subscriptions": fund_subscriptions.expected_total(conn)}}
+
+    prev_to = date_from - timedelta(days=1)
+    prev_from = prev_to - timedelta(days=days - 1)
+    prev_ops = _ops_between(conn, prev_from.isoformat(), prev_to.isoformat())
+    previous = {"inflow": sum(o["delta"] for o in prev_ops if o["kind"] == "inflow"),
+                "expenses": -sum(o["delta"] for o in prev_ops if o["kind"] == "expense"),
+                "refunds": sum(o["delta"] for o in prev_ops if o["kind"] == "refund")}
+
+    last_recon = _row(conn.execute("SELECT * FROM fund_reconciliations ORDER BY id DESC LIMIT 1").fetchone())
+    recon_count = int(conn.execute(
+        "SELECT COUNT(*) FROM fund_reconciliations WHERE substr(created_at,1,10) >= ? AND substr(created_at,1,10) <= ?",
+        (date_from.isoformat(), date_to.isoformat())).fetchone()[0])
+
+    return {"enabled": True,
+            "range": {"from": date_from.isoformat(), "to": date_to.isoformat(), "days": days, "step": step},
+            "balances": {"opening": opening, "closing": closing, "current": current},
+            "inflow": {"total": inflow_total,
+                       "count": len({o["payment_id"] for o in inflow_ops if o["payment_id"]}),
+                       "by_source": by_source, "by_category": inflow_cat, "series": inflow_series},
+            "expenses": {"total": exp_total, "count": len(expense_ops), "refunds": refunds,
+                         "net": exp_total - refunds, "planned": planned, "by_category": exp_cat,
+                         "by_subcategory": by_subcategory, "series": expense_series},
+            "dynamics": dynamics,
+            "split": {"current": _split(conn), "actual": actual},
+            "reserve": reserve, "subscriptions": subscriptions, "collections": collections,
+            "expected": expected, "previous": previous,
+            "reconciliation": {"last": last_recon, "count": recon_count,
+                               "diff": last_recon["difference"] if last_recon else None},
+            "corrections": sum(o["delta"] for o in ops if o["kind"] == "correction")}
 
 
 def summary(conn) -> dict:
@@ -1748,6 +1975,8 @@ def summary(conn) -> dict:
                             (month,)).fetchone()[0]
     month_out = conn.execute("SELECT COALESCE(-SUM(delta), 0) FROM fund_ops WHERE kind = 'expense' AND substr(created_at,1,7) = ?",
                              (month,)).fetchone()[0]
+    month_refunds = conn.execute("SELECT COALESCE(SUM(delta), 0) FROM fund_ops WHERE kind = 'refund' AND substr(created_at,1,7) = ?",
+                                 (month,)).fetchone()[0]
     year_in = conn.execute("SELECT COALESCE(SUM(delta), 0) FROM fund_ops WHERE kind = 'inflow' AND substr(created_at,1,4) = ?",
                            (year,)).fetchone()[0]
     names = _names(conn)
@@ -1758,6 +1987,7 @@ def summary(conn) -> dict:
             "reserve_target": s["finance_reserve_target"], "big_expense": s["finance_big_expense"],
             "balances": bal, "expected": {"queued": int(queued), "tasks": int(tasks_sum), "count": tasks_count},
             "reserve_progress": bal["reserve"] * 100 // s["finance_reserve_target"] if s["finance_reserve_target"] else 0,
-            "month": {"in": int(month_in), "out": int(month_out), "in_year": int(year_in)},
+            "month": {"in": int(month_in), "out": int(month_out), "refunds": int(month_refunds),
+                      "in_year": int(year_in)},
             "last_reconciliation": _row(conn.execute("SELECT * FROM fund_reconciliations ORDER BY id DESC LIMIT 1").fetchone()),
             "recent_ops": recent, "open_tasks": open_tasks}

@@ -2732,3 +2732,44 @@ def _fund_subscriptions(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_fund_subscriptions)
+
+
+def _fund_analytics(conn: sqlite3.Connection) -> None:
+    """85 (номер в документации; в этой ветке элемент встаёт 81-м — чужие 78–81 рабочей ветки отсутствуют,
+    при слиянии проверяющий поставит элемент после 84-й): аналитика фонда. Таблица распределения взносов
+    по начислениям fund_payment_parts — без неё «поступления по источникам» не посчитать (у строк inflow
+    нет source_id). Старые взносы заполняются пропорционально paid начислений задачи — это оценка для
+    взносов, сделанных до таблицы (на боевом сервере взносов ещё нет, система выключена по умолчанию)."""
+    _run_script(conn, """
+    CREATE TABLE fund_payment_parts (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        payment_id INTEGER NOT NULL REFERENCES fund_payments(id),
+        accrual_id INTEGER NOT NULL REFERENCES fund_accruals(id),
+        amount     INTEGER NOT NULL CHECK (amount > 0)
+    );
+    CREATE INDEX ix_fund_payment_parts_payment ON fund_payment_parts (payment_id);
+    CREATE INDEX ix_fund_payment_parts_accrual ON fund_payment_parts (accrual_id);
+    """)
+    for p in conn.execute("SELECT * FROM fund_payments ORDER BY id").fetchall():
+        if conn.execute("SELECT 1 FROM fund_payment_parts WHERE payment_id = ?", (p["id"],)).fetchone():
+            continue
+        task = conn.execute("SELECT * FROM fund_tasks WHERE id = ?", (p["task_id"],)).fetchone()
+        task_id = p["task_id"]
+        accruals = conn.execute("SELECT * FROM fund_accruals WHERE task_id = ? AND paid > 0 ORDER BY id",
+                                (task_id,)).fetchall()
+        if not accruals and task is not None and task["merged_into"]:
+            accruals = conn.execute("SELECT * FROM fund_accruals WHERE task_id = ? AND paid > 0 ORDER BY id",
+                                    (task["merged_into"],)).fetchall()
+        total_paid = sum(a["paid"] for a in accruals)
+        if not accruals or total_paid <= 0:
+            continue  # взнос без начислений остаётся без частей — код не падает
+        remaining = p["amount"]
+        for i, a in enumerate(accruals):
+            part = remaining if i == len(accruals) - 1 else p["amount"] * a["paid"] // total_paid
+            if part > 0:
+                conn.execute("INSERT INTO fund_payment_parts (payment_id, accrual_id, amount) VALUES (?, ?, ?)",
+                             (p["id"], a["id"], part))
+            remaining -= part
+
+
+MIGRATIONS.append(_fund_analytics)
