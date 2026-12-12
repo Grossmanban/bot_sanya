@@ -64,7 +64,7 @@ def participant(card, user_id):
 def run_async(coro, notifier):
     async def go():
         result = await coro
-        if notifier._tasks:
+        if notifier is not None and notifier._tasks:
             await asyncio.gather(*notifier._tasks)
         return result
     return asyncio.run(go())
@@ -721,7 +721,8 @@ def test_migration_83_rebuilds_sources_with_data(monkeypatch):
     from app import db
 
     full = list(db.MIGRATIONS)
-    monkeypatch.setattr(db, "MIGRATIONS", full[:-1])
+    idx = full.index(db._fund_collections)
+    monkeypatch.setattr(db, "MIGRATIONS", full[:idx])
     c = db.connect(":memory:")
     cur = c.execute("INSERT INTO fund_sources (kind, title, percent, builtin, created_at) "
                     "VALUES ('custom', 'Свой', NULL, 0, 't')")
@@ -731,7 +732,7 @@ def test_migration_83_rebuilds_sources_with_data(monkeypatch):
     c.execute("INSERT INTO financial_transactions (user_id, type, amount, status, reason, source, event_date, "
               "created_by, created_at) VALUES (?, 'deduction', 100, 'active', 'х', 'manual', '2026-12-01', 999, 't')",
               (user["id"],))
-    monkeypatch.setattr(db, "MIGRATIONS", full)
+    monkeypatch.setattr(db, "MIGRATIONS", full[:idx + 1])
     db.migrate(c)
     kinds = [r["kind"] for r in c.execute("SELECT kind FROM fund_sources ORDER BY id")]
     assert kinds == ["subscription", "referral", "lazy_tax", "company_fine", "manual", "custom", "collection"]

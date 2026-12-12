@@ -8,8 +8,8 @@
 аудит (только дополняется). Право finance — только владелец (permissions.py), грантом не выдаётся.
 Автоматические источники (этап 2): налог на лень, штрафы компании и рефералы начисляются сверкой
 sync_events — событие = сам факт, ключ вида lazy:<выплата>:<сотрудник> (версия выплаты — в колонке
-payout_version), fine:<штраф>:<выплата|manual>, referral:<заявка>:<этап>, collection:<обязательство>.
-Подписки — следующий этап.
+payout_version), fine:<штраф>:<выплата|manual>, referral:<заявка>:<этап>, collection:<обязательство>,
+subscription:<период> (процент — индивидуальный, записанный у периода).
 Каждое изменение — одна транзакция + строка аудита + event_logs с ключом идемпотентности (сверка в event_logs
 не пишет: её идемпотентность — уникальный event_key и сравнение с текущим состоянием).
 Чтение всегда возвращает настоящие данные владельцу (enabled в ответах показывает, включена ли система);
@@ -33,7 +33,7 @@ FINANCE_KEYS = ("finance_enabled", *MODULES, "finance_reserve_target", "finance_
 TASK_OPEN = ("pending", "partial", "check")
 TASK_LEFT_OPEN = ("pending", "partial", "check")  # остаток больше нуля только у открытых задач
 SYSTEM = {"id": 0, "telegram_id": 0}  # действия сверки — от «Системы» (created_by = 0)
-AUTO_KINDS = ("lazy_tax", "company_fine", "referral", "collection")  # начисления, которые ведёт сверка (не ручные)
+AUTO_KINDS = ("lazy_tax", "company_fine", "referral", "collection", "subscription")  # начисления сверки (не ручные)
 OP_KINDS = ("inflow", "expense", "refund", "correction", "annul")
 KIND_TITLES = {"inflow": "Поступление", "expense": "Расход", "refund": "Возврат", "correction": "Корректировка",
                "annul": "Аннулирование"}
@@ -439,6 +439,12 @@ def accrual_view(conn, a: dict, names: dict | None = None) -> dict:
         c = _accrual_collection(conn, a)
         out["collection_id"] = c["id"] if c else None
         out["collection_title"] = c["title"] if c else None
+    if a["kind"] == "subscription":
+        s = _row(conn.execute("""SELECT s.id, s.title FROM subscriptions s JOIN subscription_members m
+                                 ON m.subscription_id = s.id JOIN subscription_periods p ON p.member_id = m.id
+                                 WHERE p.id = ?""", (int(a["event_key"].split(":")[1]),)).fetchone())
+        out["subscription_id"] = s["id"] if s else None
+        out["subscription_title"] = s["title"] if s else None
     return out
 
 
@@ -802,9 +808,9 @@ def _auto_rule(conn, kind: str) -> dict | None:
 
 def _base_key(event_key: str) -> str:
     """Базовый ключ события: lazy:<выплата>:<сотрудник>, fine:<штраф>:<выплата|manual>, referral:<заявка>:<этап> —
-    три части; collection:<обязательство> — две. Суффиксы возрождения :2, :3 — следующая часть."""
+    три части; collection:<обязательство>, subscription:<период> — две. Суффиксы возрождения :2, :3 — следующая часть."""
     parts = event_key.split(":")
-    return ":".join(parts[:2 if parts[0] == "collection" else 3])
+    return ":".join(parts[:2 if parts[0] in ("collection", "subscription") else 3])
 
 
 def _accrual_collection(conn, a: dict) -> dict | None:
@@ -824,6 +830,7 @@ def _expected_events(conn, scope: dict | None, s: dict) -> dict[str, dict]:
     user = scope.get("user") if scope else None
     app_id = scope.get("application") if scope else None
     coll = scope.get("collection") if scope else None
+    sub = scope.get("subscription") if scope else None
     full = scope is None
     ev: dict[str, dict] = {}
     # налог на лень: действующие строки выплат с lazy_units > 0 (обычные и продуктовые — пишут оба мастера)
@@ -901,6 +908,32 @@ def _expected_events(conn, scope: dict | None, s: dict) -> dict[str, dict]:
                 "kind": "collection", "user_id": p["user_id"], "payout_id": pid, "payout_version": pver,
                 "source_amount": max(0, am["paid"] - am["refunded"]), "refunded": am["refunded"],
                 "tx_status": tx["status"]}
+    # подписки: оплаченная сумма периода минус возвраты; у ручной оплаты база — вся цена после подтверждения
+    if s["finance_mod_subscriptions"] and (full or batch is not None or user is not None or sub is not None):
+        from . import fund_collections, fund_subscriptions
+
+        cond, params = "", []
+        if sub is not None:
+            cond, params = "AND m.subscription_id = ?", [sub]
+        elif batch is not None:
+            cond, params = "AND m.user_id IN (SELECT user_id FROM payout_items WHERE batch_id = ?)", [batch]
+        elif user is not None:
+            cond, params = "AND m.user_id = ?", [user]
+        for p in conn.execute(f"""SELECT p.*, m.user_id FROM subscription_periods p JOIN subscription_members m
+                                  ON m.id = p.member_id WHERE 1 = 1 {cond}""", params):
+            p = dict(p)
+            paid = fund_subscriptions.period_paid(conn, p)
+            if p["pay_method"] == "payout" and not s["finance_mod_payouts"]:
+                continue
+            pid, pver = (None, None)
+            if p["tx_id"]:
+                tx = finance.get(conn, p["tx_id"])
+                if tx:
+                    pid, pver = fund_collections.tx_payout(conn, tx)
+            ev[f"subscription:{p['id']}"] = {
+                "kind": "subscription", "user_id": p["user_id"], "payout_id": pid, "payout_version": pver,
+                "source_amount": max(0, paid - p["refunded"]), "refunded": p["refunded"],
+                "pay_method": p["pay_method"], "percent": p["fund_percent"]}
     return ev
 
 
@@ -911,11 +944,12 @@ def _existing_auto(conn, scope: dict | None) -> dict[str, list[dict]]:
         rows = [_row(r) for r in conn.execute(
             f"SELECT * FROM fund_accruals WHERE kind IN ({marks}) AND payout_id = ?", (*AUTO_KINDS, scope["batch"]))]
         rows += [_row(r) for r in conn.execute(
-            f"""SELECT * FROM fund_accruals WHERE kind IN ('referral','collection') AND user_id IN
+            f"""SELECT * FROM fund_accruals WHERE kind IN ('referral','collection','subscription') AND user_id IN
                 (SELECT user_id FROM payout_items WHERE batch_id = ?)""", (scope["batch"],))]
     elif scope and "user" in scope:
         rows = [_row(r) for r in conn.execute(
-            "SELECT * FROM fund_accruals WHERE kind IN ('company_fine','collection') AND user_id = ?", (scope["user"],))]
+            "SELECT * FROM fund_accruals WHERE kind IN ('company_fine','collection','subscription') AND user_id = ?",
+            (scope["user"],))]
     elif scope and "application" in scope:
         rows = [_row(r) for r in conn.execute(
             "SELECT * FROM fund_accruals WHERE kind = 'referral' AND event_key LIKE ?", (f"referral:{scope['application']}:%",))]
@@ -925,6 +959,13 @@ def _existing_auto(conn, scope: dict | None) -> dict[str, list[dict]]:
                (SELECT 1 FROM collection_participants p WHERE p.collection_id = ?
                 AND (a.event_key = 'collection:' || p.tx_id OR a.event_key LIKE 'collection:' || p.tx_id || ':%'))""",
             (scope["collection"],))]
+    elif scope and "subscription" in scope:
+        rows = [_row(r) for r in conn.execute(
+            """SELECT a.* FROM fund_accruals a WHERE a.kind = 'subscription' AND EXISTS
+               (SELECT 1 FROM subscription_periods p JOIN subscription_members m ON m.id = p.member_id
+                WHERE m.subscription_id = ?
+                AND (a.event_key = 'subscription:' || p.id OR a.event_key LIKE 'subscription:' || p.id || ':%'))""",
+            (scope["subscription"],))]
     else:
         rows = [_row(r) for r in conn.execute(f"SELECT * FROM fund_accruals WHERE kind IN ({marks})", AUTO_KINDS)]
     groups: dict[str, list[dict]] = {}
@@ -940,7 +981,7 @@ def _create_auto(conn, key: str, ev: dict, rule: dict | None, changes: list[dict
         amount = ev.get("fixed") or 0
         percent = None
     else:
-        percent = rule["percent"] if rule else None
+        percent = ev.get("percent") if kind == "subscription" else (rule["percent"] if rule else None)
         amount = ev["source_amount"] * percent // 100 if percent else 0
     if amount <= 0:
         return None
@@ -1002,7 +1043,8 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
     touched: set[int] = set()
     module_on = {"lazy_tax": s["finance_mod_payouts"] and s["finance_mod_fines"],
                  "company_fine": s["finance_mod_fines"], "referral": s["finance_mod_referrals"],
-                 "collection": s["finance_mod_collections"] and s["finance_mod_payouts"]}
+                 "collection": s["finance_mod_collections"] and s["finance_mod_payouts"],
+                 "subscription": s["finance_mod_subscriptions"]}
     for base in sorted(set(events) | set(groups)):
         rows = sorted(groups.get(base, []), key=lambda a: a["id"])
         current = rows[-1] if rows else None
@@ -1010,6 +1052,9 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
         if not module_on[kind]:
             continue  # выключенный модуль — событие пропущено молча
         ev = events.get(base)
+        if kind == "subscription" and (ev or {}).get("pay_method", "payout") == "payout" \
+                and not s["finance_mod_payouts"]:
+            continue  # оплата из выплаты требует и модуль выплат
         if kind == "referral" and current is not None and current["status"] != "void" and ev is None:
             # режим after_both: начисление этапа 1, созданное в режиме each, не пересчитывается и не аннулируется,
             # пока этап подтверждён; аннулируется только отмена этапа (stage1_at = NULL)
@@ -1023,7 +1068,12 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
             expected = ev.get("fixed") or 0
         else:
             fresh = current is None or current["status"] == "void"
-            percent = (rules[kind]["percent"] if rules[kind] else None) if fresh else current["percent"]
+            if not fresh:
+                percent = current["percent"]
+            elif kind == "subscription":
+                percent = ev.get("percent")  # индивидуальный процент периода, не источника
+            else:
+                percent = rules[kind]["percent"] if rules[kind] else None
             expected = ev["source_amount"] * percent // 100 if percent else 0
         if current is None or current["status"] == "void":
             if expected > 0:
@@ -1038,7 +1088,9 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
             continue
         # живая строка
         if expected == 0:
-            if kind == "collection":
+            if kind == "subscription":
+                reason = "Возврат по подписке" if ev and ev.get("refunded") else "Выплата аннулирована"
+            elif kind == "collection":
                 reason = ("Взнос возвращён участнику" if ev and ev.get("refunded")
                           else "Условие отменено" if ev and ev.get("tx_status") == "cancelled" else "Выплата аннулирована")
             elif ev is None and kind in ("lazy_tax", "company_fine") and current["payout_id"]:
@@ -1056,12 +1108,17 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
             continue
         if kind == "referral":
             continue  # рефералы создаются один раз и суммой не пересчитываются
-        if kind == "collection":
-            # у сборов событие изменилось, когда текущая база не равна source_amount строки
+        if kind in ("collection", "subscription"):
+            # у сборов и подписок событие изменилось, когда текущая база не равна source_amount строки
             if ev is None or ev["source_amount"] == current["source_amount"]:
                 continue
-            reason = ("Выплата удержала взнос" if ev["source_amount"] > current["source_amount"]
-                      else "Взнос возвращён участнику" if ev.get("refunded") else "Выплата аннулирована")
+            if ev["source_amount"] > current["source_amount"]:
+                reason = ("Выплата удержала взнос" if kind == "collection" else
+                          "Оплата подтверждена владельцем" if ev.get("pay_method") == "manual" else
+                          "Выплата удержала оплату")
+            else:
+                reason = ("Взнос возвращён участнику" if kind == "collection" else "Возврат по подписке") \
+                    if ev.get("refunded") else "Выплата аннулирована"
             _recalc_auto(conn, current, expected, ev, reason, changes)
             if current["task_id"]:
                 touched.add(current["task_id"])

@@ -103,6 +103,28 @@ def set_access(conn: sqlite3.Connection, actor: dict, user_id: int, product: str
     return user, True
 
 
+def access_by_system(conn: sqlite3.Connection, user_id: int, product: str, allow: bool, reason: str) -> bool:
+    """11.12 (фонд, этап 4): доступ к продукту открывает/закрывает система (подписка) — та же запись
+    в product_access и тот же журнал событий, но без проверки права и с granted_by = 0. Вызывать только при
+    PRODUCTS_ENABLED и внутри транзакции вызывающего модуля. Возвращает, изменилось ли."""
+    if not PRODUCTS_ENABLED:
+        return False
+    check_product(product)
+    live = conn.execute("SELECT id FROM product_access WHERE user_id = ? AND product = ? AND revoked_at IS NULL",
+                        (user_id, product)).fetchone()
+    if bool(live) == allow:
+        return False
+    if allow:
+        conn.execute("INSERT INTO product_access (user_id, product, granted_at, granted_by) VALUES (?, ?, ?, 0)",
+                     (user_id, product, now_iso()))
+    else:
+        conn.execute("UPDATE product_access SET revoked_at = ?, revoked_by = 0 WHERE id = ?", (now_iso(), live["id"]))
+    log_event(conn, user_id=user_id, actor_id=0, key=svc.new_key(),
+              event_type="PRODUCT_GRANTED" if allow else "PRODUCT_REVOKED",
+              new={"product": product, "by": "subscription"}, description=reason)
+    return True
+
+
 def history(conn: sqlite3.Connection, user_id: int) -> list[dict]:
     names = {r["telegram_id"]: svc.full_name(dict(r)) for r in conn.execute("SELECT telegram_id, first_name, last_name FROM users")}
     out = []
