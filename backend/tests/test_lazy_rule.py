@@ -69,7 +69,9 @@ def test_receipt_shows_the_math(conn, make_user):
     rec = Rec()
     asyncio.run(Notifier(rec, conn).payout_committed(batch, owner))
     msg = next(t for c, t in rec.sent if c == ivan["telegram_id"])
-    assert "Налог на лень: 9 шт. × 100 ₽ = 900 ₽" in msg
+    # 12.12 (просьба владельца): по-человечески — сколько штук, по какой ставке и что она вместо полной
+    assert "9 шт. × 100 ₽ = 900 ₽ — налог на лень (вместо 120 ₽)" in msg
+    assert "Остальные" not in msg and "Оплачено штук" not in msg
     assert "Итого к выплате: 900 ₽" in msg
 
 

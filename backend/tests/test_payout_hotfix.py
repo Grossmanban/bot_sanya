@@ -1,8 +1,11 @@
 """12.12, хотфикс мастера выплат: «Не учитывать в выплатах» (тумблер в «Команде», себе — можно),
 авто-галочка тренера/инструктора с работавшей командой (team_active), стажёру налог на лень не начисляется
 (закрылась стажировка — сразу работает), миграция payout_exempt; штуки в зачёт и оплаченное — одно округление
-вниз; «Расчёт выплаты» владельцу + архив; стажёры — прогресс по оплаченному, без комиссии и уведомления;
-редактируемое сообщение сотруднику (предпросмотр + шаблон); три показателя в строке мастера."""
+вниз; «Расчёт выплаты» — только в архив (12.12 вечером: в личку владельцу не уходит); стажёры — прогресс
+по оплаченному, без комиссии и уведомления; редактируемое сообщение сотруднику (предпросмотр + шаблон;
+12.12 вечером — по-человечески: штуки × ставка, налог на лень с полной ставкой рядом, тренеру — команда
+в штуках и ставке); копилка налога на лень — на сегодня (ленивый день после конца периода берётся ближайшей
+выплатой); три показателя в строке мастера."""
 
 from datetime import timedelta
 
@@ -205,7 +208,8 @@ def test_paid_pieces_floor_once(conn, make_user):
     assert row["fact_volume"] == 10 and row["paid_volume"] == 8
 
 
-def test_payout_math_to_owner_and_archive(conn, make_user):
+def test_payout_math_only_to_archive(conn, make_user):
+    """12.12 (просьба владельца): подробный расчёт — только в архив, в личку владельцу не уходит."""
     import asyncio
 
     from app.notify import Notifier
@@ -231,12 +235,12 @@ def test_payout_math_to_owner_and_archive(conn, make_user):
     n = Capture(conn)
     asyncio.run(n.payout_committed(batch, owner))
     to_owner = [t for chat, t in n.bot.sent if chat == 999]
-    math = [t for t in to_owner if "РАСЧЁТ ВЫПЛАТЫ" in t]
+    assert to_owner and all("РАСЧЁТ ВЫПЛАТЫ" not in t for t in to_owner)  # реестр и список для банка остаются
+    math = [t for tags, t in n.archived if tags == ["выплата", "расчёт"]]
     assert math and "Период 12.10–18.10" in math[0]
     assert "Вписано 1000 ₽ ÷ ставка 120 ₽" in math[0]
     assert "Штрафы: −25 ₽" in math[0]
     assert "В зачёт тренеру: 8 шт." in math[0]
-    assert any(tags == ["выплата", "расчёт"] for tags, _ in n.archived)
     assert conn.execute("SELECT 1 FROM archive_log WHERE tags = 'выплата,расчёт'").fetchone()
 
 
@@ -271,7 +275,76 @@ def test_intern_progress_paid_and_no_notification(conn, make_user):
     n = Capture(conn)
     asyncio.run(n.payout_committed(batch, owner))
     assert all(chat != trainee["telegram_id"] for chat, _ in n.bot.sent)  # стажёру уведомления нет
-    assert any(chat == 999 and "РАСЧЁТ ВЫПЛАТЫ" in t for chat, t in n.bot.sent)
+    assert all("РАСЧЁТ ВЫПЛАТЫ" not in t for _, t in n.bot.sent)  # 12.12: расчёт — только в архив
+    assert conn.execute("SELECT 1 FROM archive_log WHERE tags = 'выплата,расчёт'").fetchone()
+
+
+# ---------------------------------------------------------------- 12.12 (просьба голосом): копилка на сегодня, понятные сообщения
+
+
+def test_lazy_day_after_the_period_is_taken_by_the_nearest_payout(conn, make_user):
+    """Смирнов Кирилл: выплата за прошлую неделю, а ленивый день — после её конца. Копилка считалась на конец
+    периода, налог не выходил; теперь выплата берёт копилку на сегодня, какой бы период она ни закрывала."""
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    did_issued(conn, ivan, WEEK[0], 9)  # ленивый день в периоде: копилка 9
+    did_issued(conn, ivan, WEEK[-1] + timedelta(days=5), 15, plan=35)  # после конца периода: всего 24
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200}, {ivan["id"]})
+    r = rows[ivan["id"]]
+    # 1200 ₽ → 10 шт.; копилка на сегодня 24, а не 9 на конец периода, — все 10 по ставке лени
+    assert (r["lazy_before"], r["lazy_units"], r["full_units"]) == (24, 10, 0)
+    assert r["pieces_pay"] == 1000 and r["total"] == 1000
+    batch = payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                           [{"user_id": ivan["id"], "amount": 1200}], [], [], svc.new_key())
+    item = next(i for i in batch["items"] if i["user_id"] == ivan["id"])
+    assert (item["lazy_units"], item["lazy_before"], item["total"]) == (10, 24, 1000)
+    # списано 10, осталось 14 — их возьмёт следующая выплата
+    assert payouts.lazy_pool(conn, ivan["id"], 20, now_local().date()) == 14
+    # выпуск за более ранний период тоже берёт накопленное — как штрафы и вычеты: 20 шт., 14 из них ленивые
+    rows = rows_of(conn, WEEK[0], WEEK[0], {ivan["id"]: 2400}, {ivan["id"]})
+    assert rows[ivan["id"]]["lazy_units"] == 14 and rows[ivan["id"]]["pieces_pay"] == 14 * 100 + 6 * 120
+
+
+def test_receipt_is_plain_words(conn, make_user):
+    """12.12 (просьба владельца): без «Оплачено штук» и «остальные» — сколько штук, по какой ставке, сколько
+    вышло; тренеру — команда в штуках, ставке и сумме."""
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    finance.create(conn, owner, ivan["id"], "fine", None, "Штраф", key(), units=1)  # 120 ₽
+    batch = payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                           [{"user_id": ivan["id"], "amount": 4200}, {"user_id": petya["id"], "amount": 4800},
+                            {"user_id": vera["id"], "amount": 0}], [], [], key())
+
+    def item(uid):
+        return next(i for i in batch["items"] if i["user_id"] == uid)
+
+    # сотрудник: 35 шт. × 120, минус штраф
+    assert payouts.payout_paid_text(conn, item(ivan["id"]), "12.10–18.10") == (
+        "💸 Выплата за 12.10–18.10\n35 шт. × 120 ₽ = 4200 ₽\nШтрафы: −120 ₽\nИтого к выплате: 4080 ₽")
+    # тренер: 34 штуки Ивана (после штрафа) + 40 Пети по ставке командных 10
+    assert payouts.payout_paid_text(conn, item(vera["id"]), "12.10–18.10") == (
+        "💸 Выплата за 12.10–18.10\nКоманда: 74 шт. × 10 ₽ = 740 ₽\nИтого к выплате: 740 ₽")
+
+
+def test_receipt_shows_the_lazy_tax_and_what_it_costs(conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    did_issued(conn, ivan, WEEK[-1] + timedelta(days=5), 15, plan=35)  # ленивый день после периода: копилка 15
+    batch = payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                           [{"user_id": ivan["id"], "amount": 11880}], [], [], svc.new_key())  # 99 шт.
+    item = next(i for i in batch["items"] if i["user_id"] == ivan["id"])
+    assert (item["lazy_units"], item["total"]) == (15, 1500 + 84 * 120)
+    assert payouts.payout_paid_text(conn, item, "12.10–18.10") == (
+        "💸 Выплата за 12.10–18.10\n"
+        "Оплачено 99 шт., из них:\n"
+        "• 84 шт. × 120 ₽ = 10080 ₽\n"
+        "• 15 шт. × 100 ₽ = 1500 ₽ — налог на лень (вместо 120 ₽)\n"
+        "Итого к выплате: 11580 ₽")
+
+
+def test_team_line_needs_a_rate_that_adds_up():
+    """Ставки в строке выплаты нет — она выводится из суммы и штук и печатается, только когда сходится."""
+    assert payouts._team_line({"team_volume": 791, "commission": 15820}) == "Команда: 791 шт. × 20 ₽ = 15820 ₽"
+    assert payouts._team_line({"team_volume": 0, "commission": 500}) == "Командные: +500 ₽"
+    assert payouts._team_line({"team_volume": 0.4, "commission": 4}) == "Командные: +4 ₽"  # меньше штуки
+    assert payouts._team_line({"team_volume": 20, "commission": 503}) == "Командные: +503 ₽"  # целой ставки нет
 
 
 def test_notice_preview_and_editable_template(client, conn, make_user):
@@ -283,6 +356,7 @@ def test_notice_preview_and_editable_template(client, conn, make_user):
     r = client.post("/api/admin/payouts/notice-preview", json=body, headers=oh)
     assert r.status_code == 200, r.text
     assert r.json()["name"] == svc.full_name(ivan)
+    assert "10 шт. × 120 ₽ = 1200 ₽" in r.json()["text"]  # 12.12: без «Оплачено штук» и «остальные»
     assert "Итого к выплате: 1200 ₽" in r.json()["text"]
     # правка шаблона — предпросмотр и отправка в новом виде
     r = client.put("/api/admin/texts/payout_paid",

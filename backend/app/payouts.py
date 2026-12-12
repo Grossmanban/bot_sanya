@@ -342,6 +342,10 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
     if date_to < date_from or (date_to - date_from).days > 92:
         raise ServiceError("Период от 1 дня до 3 месяцев", 422, "bad_range")
     manual = amounts is not None
+    # 12.12 (просьба владельца): копилка налога на лень выплата берёт всю, на сегодня — как штрафы и вычеты: всё
+    # активное гасит ближайшая выплата, какой бы период она ни закрывала. Считалась на конец периода, и ленивый
+    # день после его конца (11.12 при выплате за 30.11–06.12) оставался ждать следующей выплаты.
+    pool_upto = max(date_to, today_local())
     book = Book.load(conn, rates.as_dict())
     # 01.12: hidden members are out of the team — never in the wizard, even with show_blocked (debts stay in the journal)
     # 12.12: «Не учитывать в выплатах» — человек вообще не появляется в мастере (долги и история остаются)
@@ -361,7 +365,7 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             if units:
                 # 09.12: сначала налог на лень, потом штрафы/вычеты; в зачёт тренеру — штуки после долгов
                 # 12.12: стажёру налог на лень не начисляется — только штрафы/вычеты уменьшают штуки
-                pool = lazy_pool(conn, u["id"], own["lazy_threshold"], date_to)
+                pool = lazy_pool(conn, u["id"], own["lazy_threshold"], pool_upto)
                 intern = recruiting.open_internship(conn, u["id"]) is not None
                 lazy_units = 0 if intern else (min(units, pool) if own["lazy_threshold"] > 0 else 0)
                 pay = lazy_units * own["rate_lazy"] + (units - lazy_units) * own["rate_base"]
@@ -383,7 +387,7 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         mine = [a for a in approved if a["user_id"] == u["id"]]
         personal = sum(a["fact_volume"] for a in mine)
         own = book.user_rates(u["id"])
-        pool = lazy_pool(conn, u["id"], own["lazy_threshold"], date_to)
+        pool = lazy_pool(conn, u["id"], own["lazy_threshold"], pool_upto)
         amount = int(amounts.get(u["id"]) or 0) if manual else 0
         units = units_of.get(u["id"], 0.0)
         # 18.11: a trainee's payout advances the internship's goal — as much of the payout's units as the
@@ -999,9 +1003,9 @@ def bank_text(b: dict) -> str:
 
 
 def payout_math(b: dict) -> list[str]:
-    """12.12: «Расчёт выплаты» — вторым сообщением владельцу и дублем в архив: по каждому человеку вся
-    математика (вписано ÷ ставка, налог на лень, командные, бонусы/штрафы/вычеты, итог, остаток долга,
-    штуки в зачёт тренеру, стажировка). Длинные простыни режутся на сообщения до 3500 знаков."""
+    """12.12: «Расчёт выплаты» — по каждому человеку вся математика (вписано ÷ ставка, налог на лень, командные,
+    бонусы/штрафы/вычеты, итог, остаток долга, штуки в зачёт тренеру, стажировка). Длинные простыни режутся на
+    сообщения до 3500 знаков. 12.12 (просьба владельца): уходит только в архив, в личку владельцу — нет."""
     from html import escape
 
     from .export import ROLE_RU
@@ -1054,22 +1058,47 @@ def payout_math(b: dict) -> list[str]:
     return messages
 
 
+def _team_line(it: dict) -> str:
+    """12.12 (просьба владельца): тренеру — «Команда: 791 шт. × 20 ₽ = 15820 ₽», а не одна сумма. Ставка
+    в строке выплаты не хранится, поэтому выводится из суммы и штук и печатается, только когда сходится
+    (объём от 1 шт.); иначе — как раньше, просто сумма."""
+    volume, money = it.get("team_volume") or 0, round(it.get("commission") or 0)
+    if volume >= 1:
+        rate = round(money / volume)
+        if int(round(volume * rate)) == money:
+            return f"Команда: {volume:g} шт. × {rate} ₽ = {money} ₽"
+    return f"Командные: +{money} ₽"
+
+
 def payout_paid_text(conn, it: dict, period: str) -> str:
     """12.12: сообщение сотруднику о выплате — редактируемый шаблон «payout_paid» («Настройки → Тексты
-    сообщений», предпросмотр в мастере). Математика подставляется блоком {math}, итог и долг — значениями."""
+    сообщений», предпросмотр в мастере). Математика подставляется блоком {math}, итог и долг — значениями.
+    12.12 (просьба владельца): по-человечески — «35 шт. × 120 ₽ = 4200 ₽» без «Оплачено штук» и «остальные»;
+    с налогом на лень — сколько штук и по какой ставке и что эта ставка вместо полной; тренеру — команда
+    в штуках, ставке и сумме (_team_line), а не одна строка «Командные»."""
     from . import templates
 
     lines = []
-    u = it.get("entered_units") or 0
-    lz = it.get("lazy_units") or 0
-    if u:
-        lines.append(f"Оплачено штук: {u:g}")
-        if lz and it.get("rate_lazy") is not None:
-            lines.append(f"Налог на лень: {lz:g} шт. × {it['rate_lazy']} ₽ = {lz * it['rate_lazy']} ₽")
-        if u - lz and it.get("rate_base") is not None:
-            lines.append(f"Остальные {u - lz:g} шт. × {it['rate_base']} ₽ = {(u - lz) * it['rate_base']} ₽")
+    # 12.12: в строке выплаты штуки лежат дробными (99.0) — в сообщении они целые, иначе выйдет «10080.0 ₽»
+    u = round(it.get("entered_units") or 0)
+    lz = round(it.get("lazy_units") or 0)
+    full, base = u - lz, it.get("rate_base")
+    parts = []
+    if full and base is not None:
+        parts.append(f"• {full} шт. × {base} ₽ = {full * base} ₽")
+    if lz and it.get("rate_lazy") is not None:
+        lower = base is not None and it["rate_lazy"] < base
+        parts.append(f"• {lz} шт. × {it['rate_lazy']} ₽ = {lz * it['rate_lazy']} ₽ — налог на лень"
+                     + (f" (вместо {base} ₽)" if lower else ""))
+    if len(parts) == 1:
+        lines.append(parts[0][2:])  # одна ставка — без «из них»
+    elif parts:
+        lines.append(f"Оплачено {u} шт., из них:")
+        lines += parts
+    elif u:
+        lines.append(f"Оплачено {u} шт.")
     if it.get("commission"):
-        lines.append(f"Командные: +{it['commission']} ₽")
+        lines.append(_team_line(it))
     if it["bonuses"]:
         lines.append(f"Бонусы: +{it['bonuses']} ₽")
     if it["fines"]:

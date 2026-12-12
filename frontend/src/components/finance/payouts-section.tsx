@@ -866,17 +866,25 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
         <Money label="Штрафы" value={live.fines} sign="−" tone="text-cancel" />
         <Money label="Вычеты" value={live.deductions} sign="−" tone="text-final" />
         {live.lazyUnits > 0 && (
+          // 12.12 (просьба владельца): как в сообщении сотруднику — без «остальные», со сниженной ставкой рядом с полной
           <p className="col-span-4 text-wait">
-            Налог на лень: {live.lazyUnits} шт. × {row.rate_lazy} ₽ = {rub(live.lazyUnits * (row.rate_lazy ?? 0))},
-            остальные {live.units - live.lazyUnits} шт. × {rate} ₽ → по штукам {rub(live.pay)}. Копилка спишется при фиксации.
+            Оплачено {live.units} шт., из них: {live.units - live.lazyUnits > 0
+              ? <>{live.units - live.lazyUnits} шт. × {rate} ₽ = {rub((live.units - live.lazyUnits) * rate)}; </> : null}
+            {live.lazyUnits} шт. × {row.rate_lazy} ₽ = {rub(live.lazyUnits * (row.rate_lazy ?? 0))} — налог на лень
+            {(row.rate_lazy ?? 0) < rate ? ` (вместо ${rate} ₽)` : ""}. По штукам {rub(live.pay)}.
+            {" "}Копилка спишется при фиксации.
           </p>
         )}
         {!!units && <p className="col-span-4 text-muted-foreground">{units} шт. по {rate} ₽ — уйдёт в «команду» тренера{live.fines + live.deductions > 0 ? " (после вычета долгов)" : ""}.</p>}
       </div>
       {!!pool && (
+        // 12.12: подпись была неверной с 09.12 («на выплату не влияет») и копилка считалась на конец периода,
+        // а не на сегодня — ленивый день после конца периода не попадал в ближайшую выплату
         <p className="mt-2 pl-9 text-xs text-muted-foreground">
-          Копилка налога на лень: <span className="font-semibold text-foreground tabular">{pool} шт.</span>
-          {" "}— справка; на ручную выплату не влияет, платит ваша сумма.
+          Копилка налога на лень: <span className="font-semibold text-foreground tabular">{pool} шт.</span> на сегодня
+          {row.internship
+            ? " — пока идёт стажировка, не списывается."
+            : <> — при выплате до {pool} шт. пройдут по {row.rate_lazy} ₽ вместо {rate} ₽.</>}
         </p>
       )}
       {!!row.internship && (
