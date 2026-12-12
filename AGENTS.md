@@ -50,6 +50,9 @@
 python3 -m venv .venv && .venv/bin/pip install -q -r backend/requirements-dev.txt
 # тесты:
 cd backend && ../.venv/bin/pytest -q
+# те же тесты параллельно — там, где есть запас ядер и памяти (ПК: 838 тестов за 2,5 мин на 8 потоках,
+# по одному ~10 мин; 12.12). На сервере рядом с живым ботом не надо: там 2 ядра и мало памяти — по одному.
+cd backend && ../.venv/bin/pytest -q -n 8
 # фронтенд (нужен Node 22):
 cd frontend && npm ci && npm run lint && npm run build
 ```
@@ -59,6 +62,9 @@ cd frontend && npm ci && npm run lint && npm run build
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/backend python:3.13-slim sh -c \
   "pip install -q -r requirements.txt pytest httpx; python -m pytest tests -q"
+# параллельно (ПК, 12.12 — 838 тестов за 2,5 мин вместо ~10 мин):
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/backend python:3.13-slim sh -c \
+  "pip install -q -r requirements-dev.txt; python -m pytest tests -q -n 8"
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/frontend node:22-alpine sh -c "npm ci && npm run lint && npm run build"
 ```
 Docker — только для проверок в рабочей копии: `docker build -t bot_sanya-dev .` и одноразовые контейнеры
