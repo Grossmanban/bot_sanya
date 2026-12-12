@@ -90,12 +90,11 @@ def test_full_path_with_referrer_bonuses(conn, make_user):
     assert "стажёр" in svc.raspred(conn, today + timedelta(days=1))["text"]
     conn.execute("UPDATE shifts SET status = 'active', report_state = 'approved', fact_volume = 21 WHERE id = ?", (s["id"],))
     p = recruiting.progress(conn, app)
-    # 18.11: the goal shows the approved fact before the first payout, capped at the target
-    assert (p["stage"], p["units"], p["review"]) == (1, 20, True) and p["fact"] == 21 and p["paid"] == 0
+    # 12.12: стажировка считается оплаченными штуками — отчёт «21 сделано» не в счёт, пока не оплачено
+    assert (p["stage"], p["units"], p["review"]) == (1, 0, False) and p["fact"] == 21 and p["paid"] == 0
     rows = payouts.calculate(conn, today, today + timedelta(days=3), payouts.Rates.from_dict(None))
     assert all(r["user_id"] != trainee["id"] or r["base_calc"] == 0 for r in rows)  # training units aren't paid
-    reached = recruiting.reached(conn)
-    assert [r["stage"] for r in reached] == [1] and recruiting.reached(conn) == []  # staff told once
+    assert recruiting.reached(conn) == []  # оплаченного нет — персоналу не сообщаем
 
     # staff count 15 of 21 and give the referrer 500 ₽; the trainee is a regular employee from now on
     app, tx, changed = recruiting.confirm_stage(conn, owner, app["id"], 1, 15, 500, svc.new_key())

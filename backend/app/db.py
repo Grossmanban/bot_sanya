@@ -2036,8 +2036,10 @@ def _paid_facts_backfill(conn: sqlite3.Connection) -> None:
             if rate <= 0:
                 continue
             paid = max(0, (it["entered_amount"] - (it["fines"] or 0) - (it["deductions"] or 0)) // rate)
-            payouts.apply_paid_facts(conn, it["user_id"], date.fromisoformat(b["period_from"]),
-                                     date.fromisoformat(b["period_to"]), paid, b["id"], b["created_by"] or 0)
+            # 12.12: миграция 65 historically lowered fact_volume; on a fresh DB there are no payouts yet,
+            # and the current rule records the paid pieces separately (paid_volume), keeping the reported fact
+            payouts.apply_paid_volumes(conn, it["user_id"], date.fromisoformat(b["period_from"]),
+                                       date.fromisoformat(b["period_to"]), paid, b["id"], b["created_by"] or 0)
 
 
 MIGRATIONS.append(_paid_facts_backfill)
@@ -2608,3 +2610,34 @@ def _payout_exempt(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_payout_exempt)
+
+
+def _paid_volume(conn: sqlite3.Connection) -> None:
+    """83 (12.12, просьба заказчика): три показателя раздельно — план (shifts.volume), сделанные
+    (fact_volume из отчёта, выплатой больше НЕ перезаписывается) и оплаченные (shifts.paid_volume —
+    штуки, реально оплаченные выплатой за период). Заполнение для прошлых выплат: оплаченные штуки
+    распределяются пропорционально текущему факту смен периода (оценка для уже выплаченных периодов)."""
+    conn.execute("ALTER TABLE shifts ADD COLUMN paid_volume INTEGER CHECK (paid_volume IS NULL OR paid_volume >= 0)")
+    _paid_volume_backfill(conn)
+
+
+def _paid_volume_backfill(conn: sqlite3.Connection) -> None:
+    """Оплаченные штуки прошлых выплат — пропорционально текущему факту смен периода (оценка)."""
+    from datetime import date
+
+    from . import payouts
+    for b in conn.execute(
+            "SELECT id, period_from, period_to, created_by FROM payout_batches "
+            "WHERE status != 'annulled' AND product IS NULL ORDER BY id").fetchall():
+        for it in conn.execute(
+                "SELECT user_id, entered_amount, fines, deductions, rate_base FROM payout_items "
+                "WHERE batch_id = ? AND voided = 0 AND entered_amount > 0", (b["id"],)).fetchall():
+            rate = it["rate_base"] or 0
+            if rate <= 0:
+                continue
+            paid = max(0, (it["entered_amount"] - (it["fines"] or 0) - (it["deductions"] or 0)) // rate)
+            payouts.apply_paid_volumes(conn, it["user_id"], date.fromisoformat(b["period_from"]),
+                                       date.fromisoformat(b["period_to"]), paid, b["id"], b["created_by"] or 0)
+
+
+MIGRATIONS.append(_paid_volume)

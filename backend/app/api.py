@@ -4350,6 +4350,23 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"rows": [{k: v for k, v in r.items() if k != "tx_ids"} for r in rows], "rates": rates.as_dict(),
                 "summary": payouts.summary(conn, rows, d_from, d_to, body.network_id)}
 
+    @api.post("/admin/payouts/notice-preview")
+    async def admin_payout_notice_preview(body: PayoutPreview, _: dict = Depends(staff("money"))):
+        """12.12: предпросмотр сообщения сотруднику о выплате — тот же текст, что уйдёт после фиксации
+        (редактируемый шаблон «payout_paid»). Показываем на первом включённом человеке с суммой."""
+        rates = payouts.Rates.from_dict(body.rates.model_dump())
+        d_from, d_to = svc.parse_date(body.date_from), svc.parse_date(body.date_to)
+        amounts = {int(uid): rub for uid, rub in body.amounts.items()} if body.manual else None
+        included = set(body.included) if body.manual else None
+        rows = payouts.calculate(conn, d_from, d_to, rates, body.network_id, amounts, included, body.show_blocked)
+        if included is not None:
+            rows = [r for r in rows if r["user_id"] in included]
+        if not rows:
+            raise svc.ServiceError("Нет людей для предпросмотра — включите кого-нибудь в выплату", 422, "nobody")
+        r = next((x for x in rows if x["total"] > 0), rows[0])
+        period = f"{d_from:%d.%m}–{d_to:%d.%m}"
+        return {"name": r["name"], "text": payouts.payout_paid_text(conn, r, period)}
+
     @api.post("/admin/lazy-pool/reset")
     async def admin_lazy_pool_reset(body: ResetBody, owner: dict = Depends(staff("money"))):
         """18.11: wipe everyone's accumulated «налог на лень» pools and count from today on."""

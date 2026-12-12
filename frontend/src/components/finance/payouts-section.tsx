@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, ImagePlus, ListOrdered, LoaderCircle, Pencil, Plus, ScanLine, X } from "lucide-react";
+import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, ImagePlus, LoaderCircle, Pencil, Plus, ScanLine, X } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
+import { api, newKey, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
 import { addDays, dayMonth, ddmm, parseDay, plural, rub } from "@/lib/format";
@@ -151,6 +151,12 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   const [photoPicks, setPhotoPicks] = useState<Record<number, number | null> | null>(null);
   const [photoOrder, setPhotoOrder] = useState<number[] | null>(null);
   const [sortByPhoto, setSortByPhoto] = useState(false);
+  // 12.12: сообщение сотрудникам о выплате — предпросмотр и правка шаблона (как в онбординге)
+  const [noticeOpen, setNoticeOpen] = useState(false);
+  const [noticePreview, setNoticePreview] = useState<{ name: string; text: string } | null>(null);
+  const [noticeTemplate, setNoticeTemplate] = useState<string | null>(null);
+  const [noticeEditing, setNoticeEditing] = useState(false);
+  const [noticeDraft, setNoticeDraft] = useState("");
   const [photoOpen, setPhotoOpen] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const [proof, setProof] = useState<string[]>([]);
@@ -242,7 +248,6 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
         setReport(res);
         setPhotoPicks(null);
         setPhotoOrder(null);
-        setSortByPhoto(false);
         setPhotoOpen(true);
       }
     } catch {
@@ -263,6 +268,35 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
     setPhotoOrder(order);
     setPhotoOpen(false); // the report stays — it can be reopened without paying for a new recognition
     toast.success(`Подставлено ${picked.length} — проверьте суммы и «Пересчитайте»`);
+  }
+
+  /** 12.12: сообщение сотрудникам — предпросмотр на реальном человеке и правка шаблона (как в онбординге) */
+  async function refreshNotice() {
+    try {
+      const [prev, texts] = await Promise.all([
+        api.admin.payoutNoticePreview({ date_from: from, date_to: to, network_id: network, rates, manual: true,
+          amounts: entered, included: rows.filter((r) => include[r.user_id]).map((r) => r.user_id),
+          show_blocked: showBlocked }),
+        api.admin.texts(),
+      ]);
+      setNoticePreview(prev);
+      const t = texts.items.find((x) => x.key === "payout_paid");
+      setNoticeTemplate(t?.text ?? null);
+      setNoticeDraft(t?.text ?? "");
+    } catch {
+      /* toast shown */
+    }
+  }
+
+  async function saveNotice(reset: boolean) {
+    try {
+      await api.admin.saveText("payout_paid", reset ? null : noticeDraft, newKey());
+      setNoticeEditing(false);
+      await refreshNotice();
+      toast.success(reset ? "Вернут исходный текст" : "Текст сохранён — сообщение уйдёт в этом виде");
+    } catch {
+      /* toast shown */
+    }
   }
 
   return (
@@ -360,13 +394,6 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void parsePhoto(f); }} />
                   </>
                 )}
-                {!!photoOrder?.length && (
-                  <button className={cn("flex items-center gap-1.5 text-sm underline-offset-2 hover:underline",
-                            sortByPhoto ? "font-semibold text-primary" : "font-semibold text-muted-foreground")}
-                          onClick={() => setSortByPhoto((v) => !v)}>
-                    <ListOrdered className="size-4" /> По фото
-                  </button>
-                )}
                 <button className="text-sm font-semibold text-primary underline-offset-2 hover:underline" onClick={() => recalc()}>
                   {busy === "calc" ? "Считаю…" : "Пересчитать"}
                 </button>
@@ -380,6 +407,11 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
               <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={showBlocked}
                      onChange={(e) => { setShowBlocked(e.target.checked); void recalc(true, e.target.checked); }} />
               <span className="text-muted-foreground">Показывать заблокированных</span>
+            </label>
+            <label className="flex items-center gap-2 px-5 pb-3 text-sm md:px-6">
+              <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={sortByPhoto}
+                     onChange={(e) => setSortByPhoto(e.target.checked)} />
+              <span className="text-muted-foreground">Сортировка по фото — порядок строк ведомости после «Заполнить по фото»</span>
             </label>
             {rows.length === 0 ? (
               <p className="px-5 pb-5 text-sm text-muted-foreground md:px-6">За период нет людей: ни планов, ни начислений.</p>
@@ -428,6 +460,59 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                      onNewPhoto={() => { setPhotoOpen(false); photoInput.current?.click(); }} />
       )}
 
+      {noticeOpen && (
+        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+             onClick={() => setNoticeOpen(false)}>
+          <section className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-card p-5 pb-24 shadow-lift sm:rounded-3xl"
+                   onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-display text-lg font-semibold">Сообщение сотрудникам</h3>
+              <button aria-label="Закрыть" onClick={() => setNoticeOpen(false)}
+                      className="press grid size-9 shrink-0 place-items-center rounded-full bg-muted">
+                <X className="size-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Такое сообщение получит каждый участник выплаты после фиксации{noticePreview ? ` (пример: ${noticePreview.name})` : ""}.
+              Стажёрам сообщение не уходит — их штуки идут в зачёт стажировки.
+            </p>
+            {noticePreview ? (
+              <div className="mt-3 rounded-xl bg-muted/50 p-3 text-sm whitespace-pre-wrap break-words [&_a]:font-semibold [&_a]:underline"
+                   dangerouslySetInnerHTML={{ __html: noticePreview.text }} />
+            ) : (
+              <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                <LoaderCircle className="size-4 animate-spin" /> Считаю пример…
+              </p>
+            )}
+            {!noticeEditing ? (
+              <Button variant="secondary" className="press mt-3 h-11 w-full rounded-xl"
+                      onClick={() => { setNoticeEditing(true); setNoticeDraft(noticeTemplate ?? ""); }}>
+                <Pencil /> Изменить текст
+              </Button>
+            ) : (
+              <div className="mt-3 space-y-2">
+                <textarea className={cn(field, "min-h-40 w-full font-mono text-xs")} value={noticeDraft}
+                          onChange={(e) => setNoticeDraft(e.target.value)} />
+                <p className="text-xs text-muted-foreground">
+                  Подстановки — их нужно оставить: {"{period}"} — период, {"{math}"} — расчёт (штуки, налог на лень,
+                  командные, бонусы/штрафы/вычеты), {"{total}"} — итог, {"{debt}"} — остаток долга. Слова и формат вокруг них — ваши.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button className="press h-11 flex-1 rounded-xl" onClick={() => void saveNotice(false)}>
+                    <Check /> Сохранить
+                  </Button>
+                  <Button variant="secondary" className="press h-11 rounded-xl" onClick={() => void saveNotice(true)}>
+                    Вернуть исходный
+                  </Button>
+                  <Button variant="ghost" className="h-11 rounded-xl" onClick={() => setNoticeEditing(false)}>Отмена</Button>
+                </div>
+              </div>
+            )}
+            <Button variant="ghost" className="mt-2 h-11 w-full rounded-xl" onClick={() => setNoticeOpen(false)}>Закрыть</Button>
+          </section>
+        </div>
+      )}
+
       {step === 3 && (
         <section className="space-y-5 rounded-3xl bg-card p-5 shadow-lift md:p-6">
           <h2 className="font-display text-lg font-semibold">3. Документы и фиксация</h2>
@@ -465,6 +550,10 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                 <Switch checked={notifyAll} onCheckedChange={setNotifyAll} />
               </label>
             )}
+            <Button variant="secondary" className="press h-11 w-full rounded-xl"
+                    onClick={() => { setNoticeOpen(true); setNoticeEditing(false); void refreshNotice(); }}>
+              <Pencil /> Посмотреть и изменить сообщение сотрудникам
+            </Button>
           </div>
           <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy} onClick={commit}>
             {busy === "commit" ? <LoaderCircle className="animate-spin" /> : <Check />} Зафиксировать выплату
@@ -676,7 +765,7 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
           </p>
           <p className="text-xs text-muted-foreground">
             {ROLE_TITLES[row.role]}{row.network ? ` · ${row.network}` : ""}
-            {(row.plan_volume || row.personal_volume) ? ` · за период: план ${row.plan_volume ?? 0} / факт ${row.personal_volume} шт.` : ""}
+            {(row.plan_volume || row.personal_volume || row.paid_volume) ? ` · за период: план ${row.plan_volume ?? 0} / сделано ${row.personal_volume} / оплачено ${row.paid_volume ?? 0} шт.` : ""}
           </p>
           <p className={cn("text-xs", row.bank ? "text-muted-foreground" : "font-semibold text-wait")}>
             {row.bank ? `${row.bank}, ${row.phone}` : "Реквизиты не заполнены"}

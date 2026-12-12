@@ -37,6 +37,10 @@ MAX_REASON = 500
 
 # key -> (title, default text, placeholders). Placeholders are written as {ФИО_тренера} and filled by the code.
 TEXTS: dict[str, tuple[str, str, list[str]]] = {
+    "payout_paid": (
+        "Выплата: сообщение сотруднику",
+        "💸 Выплата за {period}\n{math}\nИтого к выплате: {total}{debt}",
+        ["period", "math", "total", "debt"]),
     "candidate_trainer": (
         "Кандидату: назначен тренер",
         "🎉 Хорошие новости!\nМы готовы рассмотреть вашу кандидатуру для дальнейшего сотрудничества.\n"

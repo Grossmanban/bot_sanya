@@ -1976,6 +1976,8 @@ export interface PayoutRow {
   internship?: { app_id: number; target: number; left: number; take: number } | null;
   /** 12.12: команда тренера/инструктора работала в периоде — галочка включается сама, даже если он не работал */
   team_active?: boolean;
+  /** 12.12: оплаченные прошлыми выплатами штуки за период (три показателя: план / сделано / оплачено) */
+  paid_volume?: number;
   /** 18.11: the manual commission aggregate {volume, step_rate, rate, amount} of the included people's units */
   commission_detail?: { volume: number; step_rate: number; rate: number; amount: number } | null;
 }
@@ -2763,6 +2765,10 @@ export const api = {
       /** 30.11: also list the blocked so their open debts can be settled (off by default) */
       show_blocked?: boolean }) =>
       post<{ rows: PayoutRow[]; rates: PayoutRates; summary: PayoutSummary }>("/api/admin/payouts/preview", body),
+    /** 12.12: предпросмотр сообщения сотруднику о выплате (редактируемый шаблон payout_paid) */
+    payoutNoticePreview: (body: { date_from: string; date_to: string; network_id: number | null; rates: PayoutRates;
+      manual?: boolean; amounts?: Record<number, number>; included?: number[]; show_blocked?: boolean }) =>
+      post<{ name: string; text: string }>("/api/admin/payouts/notice-preview", body),
     resetLazyPool: (key: string) =>
       post<{ since: string }>("/api/admin/lazy-pool/reset", { idempotency_key: key }),
     resetLazyPoolUser: (userId: number, key: string) =>

@@ -348,6 +348,7 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         people = [u for u in people if u["network_id"] == network_id]
     # first pass — everyone's units at once: a trainer's row may come before his people's (name order)
     units_of = {}
+    internship_take_of: dict[int, float] = {}
     if manual:
         for u in people:
             own = book.user_rates(u["id"])
@@ -365,7 +366,11 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
                 # 12.12 (правило владельца): штуки в зачёт = (сумма − взятые штрафы − взятые вычеты) ÷ ставка,
                 # ОДНО округление вниз в конце (не «штуки минус округлённые вверх долги» — так терялись штуки)
                 paid_units = max(0, (amount - s["deductions"] - s["fines"]) // own["rate_base"])
-            units_of[u["id"]] = float(paid_units)
+            # 12.12: штуки, уходящие в зачёт стажировки, НЕ идут в комиссию тренеру/инструктору
+            app = recruiting.open_internship(conn, u["id"])
+            take = recruiting.internship_take(conn, app, paid_units) if app is not None else 0.0
+            internship_take_of[u["id"]] = take
+            units_of[u["id"]] = float(max(0.0, paid_units - take))
     nets = networks.names(conn)
     led = {n["trainer_id"]: nid for nid, n in book.nets.items() if n["trainer_id"] and not n["owner_led"]}
     rows = []
@@ -404,11 +409,13 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         kind = None
         internship = None
         if application is not None:
-            goal_units = units if manual else (round(pieces_pay / own["rate_base"], 2) if own["rate_base"] else 0.0)
+            # 12.12: в ручном режиме зачёт уже посчитан в первом проходе (и вычтен из комиссии)
+            take = internship_take_of.get(u["id"], 0.0) if manual else recruiting.internship_take(
+                conn, application, round(pieces_pay / own["rate_base"], 2) if own["rate_base"] else 0.0)
             internship = {"app_id": application["id"], "target": recruiting.internship_target(conn),
                           "left": round(max(0.0, recruiting.internship_target(conn)
                                             - recruiting.paid_total(conn, application)), 2),
-                          "take": recruiting.internship_take(conn, application, goal_units)}
+                          "take": take}
         if manual:
             if u["id"] in led:
                 detail, kind = book.trainer_share_manual(led[u["id"]], units_of, included or set()), "trainer"
@@ -462,6 +469,11 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             "rates": own,
             "internship": internship,
             "team_active": team_active,
+            # 12.12: три показателя — план, сделанные (отчёт) и оплаченные прошлыми выплатами за период
+            "paid_volume": int(conn.execute(
+                f"""SELECT COALESCE(SUM(paid_volume), 0) FROM shifts WHERE user_id = ? AND shift_date BETWEEN ? AND ?
+                    AND {svc.LIVE} AND training = 0 AND report_state = 'approved'""",
+                (u["id"], date_from.isoformat(), date_to.isoformat())).fetchone()[0]),
             **lazy,
             "base_calc": base,
             # 24.11: the open deductions and fines (oldest first) — the wizard subtracts them from the
@@ -653,21 +665,19 @@ def _close_internships(conn, actor: dict, rows: list[dict], batch_id: int) -> li
     return closed
 
 
-def apply_paid_facts(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date,
-                     paid: int, batch_id: int | None, actor_tg: int) -> list[dict]:
-    """09.12: факт выплаченного периода — реально оплаченные штуки (сумма после вычета долгов ÷ ставка,
-    округление вниз). Только вниз: если оплачено меньше, чем в отчётах, факт проверенных смен периода
-    уменьшается пропорционально (целые штуки, остаток — крупнейшим дробям); если больше — отчёты не трогаем.
-    Исходный факт остаётся в отчётах и в событии FACT_CORRECTED_BY_PAYOUT; недели LADDER пересчитываются."""
-    from . import ladder
-
+def apply_paid_volumes(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date,
+                       paid: int, batch_id: int | None, actor_tg: int) -> list[dict]:
+    """12.12 (заменяет правило 09.12 «факт = оплаченное»): три показателя раздельно — план (volume),
+    сделанные (fact_volume из отчёта, НЕ перезаписывается) и оплаченные (paid_volume). Оплаченные штуки
+    выплаты ((сумма − штрафы − вычеты) ÷ ставка, вниз) распределяются пропорционально сделанному по сменам
+    периода (целые, остаток — крупнейшим дробям) и пишутся в paid_volume. Сделанное и недели LADDER не трогаются."""
     shifts = [dict(r) for r in conn.execute(
-        f"""SELECT id, shift_date, fact_volume FROM shifts
+        f"""SELECT id, shift_date, fact_volume, paid_volume FROM shifts
             WHERE user_id = ? AND shift_date BETWEEN ? AND ? AND {svc.LIVE} AND training = 0
               AND report_state = 'approved' AND fact_volume IS NOT NULL
             ORDER BY id""", (user_id, date_from.isoformat(), date_to.isoformat()))]
     total = sum(s["fact_volume"] for s in shifts)
-    if not shifts or total <= 0 or paid >= total:
+    if not shifts or total <= 0 or paid <= 0:
         return []
     base = [(s, int(s["fact_volume"] * paid / total)) for s in shifts]
     rem = paid - sum(f for _, f in base)
@@ -675,57 +685,53 @@ def apply_paid_facts(conn: sqlite3.Connection, user_id: int, date_from: date, da
     changes = []
     for i, (s, f) in enumerate(order):
         new = f + (1 if i < rem else 0)
-        if new != s["fact_volume"]:
-            conn.execute("UPDATE shifts SET fact_volume = ?, updated_at = ? WHERE id = ?", (new, now_iso(), s["id"]))
-            changes.append({"shift": s["id"], "date": s["shift_date"], "was": s["fact_volume"], "now": new})
-            ladder.touch_shift_week(conn, {**s, "user_id": user_id})
+        if new != s["paid_volume"]:
+            conn.execute("UPDATE shifts SET paid_volume = ?, updated_at = ? WHERE id = ?", (new, now_iso(), s["id"]))
+            changes.append({"shift": s["id"], "date": s["shift_date"], "was": s["paid_volume"], "paid": new})
     if changes:
-        log_event(conn, user_id=user_id, actor_id=actor_tg, event_type="FACT_CORRECTED_BY_PAYOUT", key=svc.new_key(),
+        log_event(conn, user_id=user_id, actor_id=actor_tg, event_type="PAID_RECORDED_BY_PAYOUT", key=svc.new_key(),
                   new={"batch": batch_id, "period": [date_from.isoformat(), date_to.isoformat()],
                        "reported": total, "paid": paid, "shifts": changes})
     return changes
 
 
-def _apply_paid_facts(conn: sqlite3.Connection, items: list[dict], date_from: date, date_to: date, batch_id: int,
-                      actor: dict) -> None:
-    """09.12: the facts of the paid period are brought down to the really paid pieces — by the committed items
-    (the units of the entered amount minus the debts, in pieces by the person's rate). Called for a new payout
-    and (10.12) for each new version of an edited one: before, the corrected figure of the first version stayed
-    even when the second paid less."""
+def _apply_paid_volumes(conn: sqlite3.Connection, items: list[dict], date_from: date, date_to: date, batch_id: int,
+                        actor: dict) -> None:
+    """12.12: the paid pieces of the period are recorded per shift (paid_volume) — by the committed items
+    (the entered amount minus the debts, ÷ the person's rate, one floor). Called for a new payout and for
+    each new version of an edited one (the previous version's paid_volume is cleared first)."""
     for it in items:
         if it["entered_amount"] and it["entered_units"]:
             rate = it["rate_base"] or 0
             debts = (it["fines"] or 0) + (it["deductions"] or 0)
-            # 12.12: то же правило, что в зачёт тренеру — (сумма − долги) ÷ ставка, одно округление вниз
             paid = max(0, (int(it["entered_amount"]) - debts) // rate) if rate else 0
-            apply_paid_facts(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
+            apply_paid_volumes(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
 
 
-def restore_paid_facts(conn: sqlite3.Connection, batch_id: int, actor_tg: int) -> list[dict]:
-    """10.12: the payout is annulled (or a person leaves it in a new version) — what it lowered comes back:
-    a fact lowered to the paid pieces returns to the reported figure. Only a fact that still has the lowered
-    value: one changed again since (by hand, by another payout) is left alone. Newest change first, so the
-    versions of one payout unfold in reverse order. Returns what was returned; the original stays in the
-    event FACT_CORRECTED_BY_PAYOUT, the return is FACT_RESTORED_BY_PAYOUT."""
-    from . import ladder
-
+def restore_paid_volumes(conn: sqlite3.Connection, batch_id: int, actor_tg: int) -> list[dict]:
+    """12.12: the payout is annulled (or a new version is counted) — its paid_volume is cleared for the
+    people and days it covered; the reported fact was never touched. Periods of one person never overlap,
+    so the batch's people+period identify exactly its shifts. The clearing is PAID_CLEARED_BY_PAYOUT."""
+    r = conn.execute("SELECT period_from, period_to FROM payout_batches WHERE id = ?", (batch_id,)).fetchone()
+    if r is None:
+        return []
+    b = dict(r)
     done = []
-    for r in conn.execute("SELECT new_value FROM event_logs WHERE event_type = 'FACT_CORRECTED_BY_PAYOUT' "
-                          "ORDER BY id DESC"):
-        data = json.loads(r[0] or "{}")
-        if data.get("batch") != batch_id:
-            continue
-        for ch in reversed(data.get("shifts") or []):
-            shift = svc.get_shift(conn, ch["shift"])
-            if shift is None or shift["fact_volume"] != ch["now"]:
-                continue
-            conn.execute("UPDATE shifts SET fact_volume = ?, updated_at = ? WHERE id = ?", (ch["was"], now_iso(), shift["id"]))
-            done.append({"user": shift["user_id"], "shift": shift["id"], "date": ch["date"], "was": ch["now"], "now": ch["was"]})
-            ladder.touch_shift_week(conn, shift)
-    for uid in sorted({d["user"] for d in done}):
-        mine = [{k: v for k, v in d.items() if k != "user"} for d in done if d["user"] == uid]
-        log_event(conn, user_id=uid, actor_id=actor_tg, event_type="FACT_RESTORED_BY_PAYOUT", key=svc.new_key(),
-                  new={"batch": batch_id, "shifts": mine})
+    users = [r["user_id"] for r in conn.execute("SELECT DISTINCT user_id FROM payout_items WHERE batch_id = ?",
+                                                (batch_id,))]
+    for uid in users:
+        shifts = [dict(r) for r in conn.execute(
+            f"""SELECT id, shift_date, paid_volume FROM shifts
+                WHERE user_id = ? AND shift_date BETWEEN ? AND ? AND {svc.LIVE} AND training = 0
+                  AND paid_volume IS NOT NULL ORDER BY id""",
+            (uid, b["period_from"], b["period_to"]))]
+        for s in shifts:
+            conn.execute("UPDATE shifts SET paid_volume = NULL, updated_at = ? WHERE id = ?", (now_iso(), s["id"]))
+            done.append({"user": uid, "shift": s["id"], "date": s["shift_date"], "was": s["paid_volume"]})
+        if shifts:
+            log_event(conn, user_id=uid, actor_id=actor_tg, event_type="PAID_CLEARED_BY_PAYOUT", key=svc.new_key(),
+                      new={"batch": batch_id, "shifts": [{k: v for k, v in d.items() if k != "user"} for d in done
+                                                         if d["user"] == uid]})
     return done
 
 
@@ -770,7 +776,7 @@ def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, d
         grand = _write_regular(conn, actor, batch_id, rows, picked, date_from, date_to)
         closed = _close_internships(conn, actor, rows, batch_id)
         committed = [dict(i) for i in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
-        _apply_paid_facts(conn, committed, date_from, date_to, batch_id, actor)
+        _apply_paid_volumes(conn, committed, date_from, date_to, batch_id, actor)
         conn.execute("UPDATE payout_batches SET total = ?, summary = ? WHERE id = ?",
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, network_id)), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_COMMITTED", key=key,
@@ -862,9 +868,9 @@ def edit(conn: sqlite3.Connection, actor: dict, batch_id: int, choices: list[dic
         revert(conn, b, 1)
         # the new version is counted from here: the journal lines of what it takes belong to it
         conn.execute("UPDATE payout_batches SET version = version + 1 WHERE id = ?", (batch_id,))
-        # 10.12: the facts the previous version lowered are returned first — a person who leaves the payout
-        # keeps the reported figure, the rest are lowered again by what the new version really pays
-        restore_paid_facts(conn, batch_id, actor["telegram_id"])
+        # 12.12: the previous version's paid_volume is cleared first — a person who leaves the payout keeps
+        # no paid mark, the rest are recorded again by what the new version really pays
+        restore_paid_volumes(conn, batch_id, actor["telegram_id"])
         date_from, date_to = date.fromisoformat(b["period_from"]), date.fromisoformat(b["period_to"])
         rows = [r for r in calculate(conn, date_from, date_to, Rates.from_dict(json.loads(b["rates"])), b["network_id"],
                                      amounts, included, show_blocked=True)
@@ -880,7 +886,7 @@ def edit(conn: sqlite3.Connection, actor: dict, batch_id: int, choices: list[dic
         grand = _write_regular(conn, actor, batch_id, rows, picked, date_from, date_to)
         closed = _close_internships(conn, actor, rows, batch_id)
         committed = [dict(i) for i in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
-        _apply_paid_facts(conn, committed, date_from, date_to, batch_id, actor)
+        _apply_paid_volumes(conn, committed, date_from, date_to, batch_id, actor)
         conn.execute("""UPDATE payout_batches SET total = ?, summary = ?, updated_at = ?, updated_by = ?
                         WHERE id = ?""",
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, b["network_id"])), now_iso(),
@@ -915,9 +921,9 @@ def annul(conn: sqlite3.Connection, actor: dict, batch_id: int, reason: str | No
             raise ServiceError("Сначала аннулируйте более позднюю выплату: " + ", ".join(later), 409, "not_latest")
         items = [dict(r) for r in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
         revert(conn, b, 2)
-        # 10.12: the facts the payout lowered to the paid pieces are the reported ones again — the payout is gone,
-        # the next one for these days lowers them by what it really pays
-        restore_paid_facts(conn, batch_id, actor["telegram_id"])
+        # 12.12: the payout's paid_volume marks are cleared — the reported fact was never touched;
+        # the next payout for these days records its own paid pieces
+        restore_paid_volumes(conn, batch_id, actor["telegram_id"])
         conn.execute("""UPDATE payout_batches SET status = 'annulled', annulled_at = ?, annulled_by = ?, annul_reason = ?,
                         money_sent = ? WHERE id = ?""", (now_iso(), actor["telegram_id"], reason, int(money_sent), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_ANNULLED", key=key,
@@ -1042,6 +1048,33 @@ def payout_math(b: dict) -> list[str]:
         cur += "\n\n" + block
     messages.append(cur)
     return messages
+
+
+def payout_paid_text(conn, it: dict, period: str) -> str:
+    """12.12: сообщение сотруднику о выплате — редактируемый шаблон «payout_paid» («Настройки → Тексты
+    сообщений», предпросмотр в мастере). Математика подставляется блоком {math}, итог и долг — значениями."""
+    from . import templates
+
+    lines = []
+    u = it.get("entered_units") or 0
+    lz = it.get("lazy_units") or 0
+    if u:
+        lines.append(f"Оплачено штук: {u:g}")
+        if lz and it.get("rate_lazy") is not None:
+            lines.append(f"Налог на лень: {lz:g} шт. × {it['rate_lazy']} ₽ = {lz * it['rate_lazy']} ₽")
+        if u - lz and it.get("rate_base") is not None:
+            lines.append(f"Остальные {u - lz:g} шт. × {it['rate_base']} ₽ = {(u - lz) * it['rate_base']} ₽")
+    if it.get("commission"):
+        lines.append(f"Командные: +{it['commission']} ₽")
+    if it["bonuses"]:
+        lines.append(f"Бонусы: +{it['bonuses']} ₽")
+    if it["fines"]:
+        lines.append(f"Штрафы: −{it['fines']} ₽")
+    if it["deductions"]:
+        lines.append(f"Вычеты: −{it['deductions']} ₽")
+    debt = f"\nОстаток долга на следующую выплату: {it['carried_debt']} ₽" if it["carried_debt"] else ""
+    return templates.render(conn, "payout_paid", period=period, math="\n".join(lines),
+                            total=f"{it['total']} ₽", debt=debt)
 
 
 def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):

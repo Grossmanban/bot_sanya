@@ -659,5 +659,5 @@ def test_receipts_window_and_recipients(conn, team):
 
 def test_migration_counter():
     c = connect(":memory:")
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 82
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 83
     c.close()

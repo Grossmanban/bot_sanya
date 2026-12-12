@@ -1,6 +1,8 @@
 """12.12, хотфикс мастера выплат: «Не учитывать в выплатах» (тумблер в «Команде», себе — можно),
 авто-галочка тренера/инструктора с работавшей командой (team_active), стажёру налог на лень не начисляется
-(закрылась стажировка — сразу работает), миграция payout_exempt."""
+(закрылась стажировка — сразу работает), миграция payout_exempt; штуки в зачёт и оплаченное — одно округление
+вниз; «Расчёт выплаты» владельцу + архив; стажёры — прогресс по оплаченному, без комиссии и уведомления;
+редактируемое сообщение сотруднику (предпросмотр + шаблон); три показателя в строке мастера."""
 
 from datetime import timedelta
 
@@ -149,15 +151,16 @@ def test_intern_has_no_lazy_tax_until_done(conn, make_user):
     assert r["internship"] is None
 
 
-def test_intern_units_feed_trainer_without_lazy(conn, make_user):
+def test_intern_pieces_do_not_feed_trainer(conn, make_user):
     owner, north, vera, ivan, petya = world(conn, make_user)
     trainee, app = intern(conn, make_user, owner)
     conn.execute("UPDATE users SET network_id = ? WHERE id = ?", (north["id"], trainee["id"]))
     did_issued(conn, trainee, WEEK[0], 10)  # копилка 10
-    # 1200 ₽ → 10 штук; у стажёра налог не режет штуки — в зачёт тренеру все 10
+    # 1200 ₽ → 10 штук стажёра: налог не режет, но все 10 уходят в стажировку — тренеру 0
     rows = rows_of(conn, WEEK[0], WEEK[-1], {trainee["id"]: 1200}, {trainee["id"], vera["id"]})
-    assert rows[vera["id"]]["team_volume"] == 10 and rows[vera["id"]]["commission"] == 100
+    assert rows[vera["id"]]["team_volume"] == 0 and rows[vera["id"]]["commission"] == 0
     assert rows[trainee["id"]]["lazy_units"] == 0
+    assert rows[trainee["id"]]["internship"]["take"] == 10
 
 
 # ---------------------------------------------------------------- миграция
@@ -191,14 +194,15 @@ def test_trainer_pieces_floor_once(conn, make_user):
     assert rows[vera["id"]]["team_volume"] == 10  # 1250 ÷ 120 = 10.4 → 10
 
 
-def test_fact_correction_floor_once(conn, make_user):
+def test_paid_pieces_floor_once(conn, make_user):
     owner, north, vera, ivan, petya = world(conn, make_user)
     did(conn, ivan, WEEK[0], 10)
     finance.record(conn, user_id=ivan["id"], type="fine", amount=25, reason="Штраф", actor_tg=999)
     payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 1000}], [], [], svc.new_key())
-    # факт приводится к оплаченным штукам: (1000 − 25) ÷ 120 = 8 (не 7)
-    assert conn.execute("SELECT fact_volume FROM shifts WHERE user_id = ?", (ivan["id"],)).fetchone()[0] == 8
+    # оплаченное = (1000 − 25) ÷ 120 = 8 (не 7); сделанное остаётся 10
+    row = conn.execute("SELECT fact_volume, paid_volume FROM shifts WHERE user_id = ?", (ivan["id"],)).fetchone()
+    assert row["fact_volume"] == 10 and row["paid_volume"] == 8
 
 
 def test_payout_math_to_owner_and_archive(conn, make_user):
@@ -234,3 +238,71 @@ def test_payout_math_to_owner_and_archive(conn, make_user):
     assert "В зачёт тренеру: 8 шт." in math[0]
     assert any(tags == ["выплата", "расчёт"] for tags, _ in n.archived)
     assert conn.execute("SELECT 1 FROM archive_log WHERE tags = 'выплата,расчёт'").fetchone()
+
+
+
+def test_intern_progress_paid_and_no_notification(conn, make_user):
+    import asyncio
+
+    from app import recruiting
+    from app.notify import Notifier
+
+    from .test_tz2810_access import Recorder
+
+    class Capture(Notifier):
+        def __init__(self, conn):
+            super().__init__(Recorder(), conn)
+
+        async def send_document(self, chat_id, data, filename, caption=None):
+            return True
+
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    trainee, app = intern(conn, make_user, owner)
+    conn.execute("UPDATE users SET network_id = ? WHERE id = ?", (north["id"], trainee["id"]))
+    did(conn, trainee, WEEK[0], 20)  # по отчёту сделано 20 — но это не оплачено
+    conn.execute("UPDATE shifts SET training = 1 WHERE user_id = ?", (trainee["id"],))  # учебная смена стажёра
+    p = recruiting.progress(conn, recruiting.get(conn, app["id"]))
+    assert p["units"] == 0 and p["fact"] == 20  # стажировка считается оплаченным, не отчётом
+    batch = payouts.commit(conn, owner, "Стажёру", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                           [{"user_id": trainee["id"], "amount": 1800}], [], [], svc.new_key())
+    # 1800 ÷ 120 = 15 оплачено — стажировка сама стала 15 из 20
+    p = recruiting.progress(conn, recruiting.get(conn, app["id"]))
+    assert p["units"] == 15 and p["paid"] == 15 and p["target"] == 20
+    n = Capture(conn)
+    asyncio.run(n.payout_committed(batch, owner))
+    assert all(chat != trainee["telegram_id"] for chat, _ in n.bot.sent)  # стажёру уведомления нет
+    assert any(chat == 999 and "РАСЧЁТ ВЫПЛАТЫ" in t for chat, t in n.bot.sent)
+
+
+def test_notice_preview_and_editable_template(client, conn, make_user):
+    oh = owner_h(client)
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    did_issued(conn, ivan, WEEK[0], 25)
+    body = {"date_from": WEEK[0].isoformat(), "date_to": WEEK[-1].isoformat(), "manual": True,
+            "amounts": {str(ivan["id"]): 1200}, "included": [ivan["id"]]}
+    r = client.post("/api/admin/payouts/notice-preview", json=body, headers=oh)
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == svc.full_name(ivan)
+    assert "Итого к выплате: 1200 ₽" in r.json()["text"]
+    # правка шаблона — предпросмотр и отправка в новом виде
+    r = client.put("/api/admin/texts/payout_paid",
+                   json={"text": "Привет! Выплата за {period}\n{math}\nК выплате: {total}{debt}",
+                         "idempotency_key": key()}, headers=oh)
+    assert r.status_code == 200, r.text
+    r2 = client.post("/api/admin/payouts/notice-preview", json=body, headers=oh)
+    assert "Привет!" in r2.json()["text"] and "К выплате: 1200 ₽" in r2.json()["text"]
+    # возврат исходного
+    r = client.put("/api/admin/texts/payout_paid", json={"text": None, "idempotency_key": key()}, headers=oh)
+    assert r.status_code == 200
+    r3 = client.post("/api/admin/payouts/notice-preview", json=body, headers=oh)
+    assert "💸 Выплата за" in r3.json()["text"]
+
+
+def test_rows_show_three_metrics(conn, make_user):
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    did(conn, ivan, WEEK[0], 40)  # план 20, сделано 40
+    payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                   [{"user_id": ivan["id"], "amount": 2400}], [], [], svc.new_key())  # оплачено 20
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {}, set())
+    r = rows[ivan["id"]]
+    assert r["plan_volume"] == 20 and r["personal_volume"] == 40 and r["paid_volume"] == 20

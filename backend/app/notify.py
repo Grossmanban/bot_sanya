@@ -2482,29 +2482,10 @@ class Notifier:
             await self.archive(["выплата", "расчёт"], chunk)
         for it in batch["items"]:
             user = svc.get_user(self.conn, it["user_id"])
-            if it["total"] > 0:
-                # 09.12: понятная математика — штуки, налог на лень, штрафы/вычеты, итог
-                lines = [f"💸 <b>Выплата за {period}</b>"]
-                u = it.get("entered_units") or 0
-                lz = it.get("lazy_units") or 0
-                if u:
-                    lines.append(f"Оплачено штук: {u:g}")
-                    if lz and it.get("rate_lazy") is not None:
-                        lines.append(f"Налог на лень: {lz:g} шт. × {it['rate_lazy']} ₽ = {lz * it['rate_lazy']} ₽")
-                    if u - lz and it.get("rate_base") is not None:
-                        lines.append(f"Остальные {u - lz:g} шт. × {it['rate_base']} ₽ = {(u - lz) * it['rate_base']} ₽")
-                if it.get("commission"):
-                    lines.append(f"Командные: +{it['commission']} ₽")
-                if it["bonuses"]:
-                    lines.append(f"Бонусы: +{it['bonuses']} ₽")
-                if it["fines"]:
-                    lines.append(f"Штрафы: −{it['fines']} ₽")
-                if it["deductions"]:
-                    lines.append(f"Вычеты: −{it['deductions']} ₽")
-                lines.append(f"<b>Итого к выплате: {it['total']} ₽</b>")
-                if it["carried_debt"]:
-                    lines.append(f"Остаток долга на следующую выплату: {it['carried_debt']} ₽")
-                await self.send(user["telegram_id"], "\n".join(lines))
+            # 12.12: стажёру уведомление о выплате не уходит — его штуки идут в зачёт стажировки;
+            # текст сотруднику — редактируемый шаблон «payout_paid» с полной математикой
+            if it["total"] > 0 and not it.get("internship_units"):
+                await self.send(user["telegram_id"], payouts.payout_paid_text(self.conn, it, period))
 
     # ------------------------------------------------------------ goals (ТЗ модуль 5)
 

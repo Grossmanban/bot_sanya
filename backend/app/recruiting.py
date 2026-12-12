@@ -162,9 +162,10 @@ def progress(conn: sqlite3.Connection, app: dict, user: dict | None = None) -> d
         fact, pending = units(conn, user["id"], True)
         target = cfg["internship_units"]
         paid = paid_total(conn, app)
-        done = paid if paid else min(fact, target)
-        return {"stage": 1, "units": done, "paid": paid, "fact": fact, "pending": pending, "target": target,
-                "review": fact >= target}
+        # 12.12 (правило владельца): стажировка считается ОПЛАЧЕННЫМИ штуками, не отчётом — «20 из 20
+        # по отчётам» не в счёт; выплата на 15 штук показывает 15 из 20. Сделанное — справка (fact).
+        return {"stage": 1, "units": paid, "paid": paid, "fact": fact, "pending": pending, "target": target,
+                "review": paid >= target}
     done, pending = units(conn, user["id"], False, user.get("trainee_done_at"))
     target = cfg["second_stage_units"]
     return {"stage": 2, "units": done, "pending": pending, "target": target,

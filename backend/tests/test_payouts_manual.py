@@ -144,10 +144,10 @@ def test_manual_payout_applies_the_lazy_tax(conn, make_user):
     assert r["lazy_units"] == 10 and r["full_units"] == 0 and r["pieces_pay"] == 1000 and r["total"] == 1000
     payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 1200}], [], [], svc.new_key())
-    # 10 шт списаны; факт периода приведён к оплаченным 10 шт — копилка 0
-    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 0
+    # 10 шт списаны; 12.12: сделанное не перезаписывается — копилка 30 − 10 = 20 (остаток ждёт оплаты)
+    assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE) == 20
     rows = rows_of(conn, FUTURE, FUTURE, {ivan["id"]: 2400}, {ivan["id"]})
-    assert rows[ivan["id"]]["lazy_units"] == 0 and rows[ivan["id"]]["pieces_pay"] == 2400
+    assert rows[ivan["id"]]["lazy_units"] == 20 and rows[ivan["id"]]["pieces_pay"] == 2000
     payouts.commit(conn, owner, "Зарплата 2", FUTURE, FUTURE, payouts.Rates.from_dict(None), north["id"],
                    [{"user_id": ivan["id"], "amount": 2400}], [], [], svc.new_key())
     assert payouts.lazy_pool(conn, ivan["id"], 20, FUTURE + timedelta(days=30)) == 0
