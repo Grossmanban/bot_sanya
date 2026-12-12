@@ -341,7 +341,9 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
     manual = amounts is not None
     book = Book.load(conn, rates.as_dict())
     # 01.12: hidden members are out of the team — never in the wizard, even with show_blocked (debts stay in the journal)
-    people = [u for u in svc.list_users(conn) if not u["hidden_at"] and (show_blocked or u["account_state"] != "blocked")]
+    # 12.12: «Не учитывать в выплатах» — человек вообще не появляется в мастере (долги и история остаются)
+    people = [u for u in svc.list_users(conn)
+              if not u["hidden_at"] and not u.get("payout_exempt") and (show_blocked or u["account_state"] != "blocked")]
     if network_id is not None:
         people = [u for u in people if u["network_id"] == network_id]
     # first pass — everyone's units at once: a trainer's row may come before his people's (name order)
@@ -354,12 +356,15 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             paid_units = units
             if units:
                 # 09.12: сначала налог на лень, потом штрафы/вычеты; в зачёт тренеру — штуки после долгов
+                # 12.12: стажёру налог на лень не начисляется — только штрафы/вычеты уменьшают штуки
                 pool = lazy_pool(conn, u["id"], own["lazy_threshold"], date_to)
-                lazy_units = min(units, pool) if own["lazy_threshold"] > 0 else 0
+                intern = recruiting.open_internship(conn, u["id"]) is not None
+                lazy_units = 0 if intern else (min(units, pool) if own["lazy_threshold"] > 0 else 0)
                 pay = lazy_units * own["rate_lazy"] + (units - lazy_units) * own["rate_base"]
                 s = settle(pay, _open_money(conn, u["id"], date_to))
-                debt_pieces = -(-(s["deductions"] + s["fines"]) // own["rate_base"])
-                paid_units = max(0, units - debt_pieces)
+                # 12.12 (правило владельца): штуки в зачёт = (сумма − взятые штрафы − взятые вычеты) ÷ ставка,
+                # ОДНО округление вниз в конце (не «штуки минус округлённые вверх долги» — так терялись штуки)
+                paid_units = max(0, (amount - s["deductions"] - s["fines"]) // own["rate_base"])
             units_of[u["id"]] = float(paid_units)
     nets = networks.names(conn)
     led = {n["trainer_id"]: nid for nid, n in book.nets.items() if n["trainer_id"] and not n["owner_led"]}
@@ -373,13 +378,17 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         pool = lazy_pool(conn, u["id"], own["lazy_threshold"], date_to)
         amount = int(amounts.get(u["id"]) or 0) if manual else 0
         units = units_of.get(u["id"], 0.0)
+        # 18.11: a trainee's payout advances the internship's goal — as much of the payout's units as the
+        # goal is still missing; the goal counts what was PAID, so the units are the payout's own
+        application = recruiting.open_internship(conn, u["id"])
         if manual:
             # 09.12 (решение владельца, заменяет 19.11): ручная выплата считается от целых штук
             # (сумма ÷ ставка, вниз); налог на лень применяется первым — min(штуки, копилка) по ставке лени,
             # остальные по ставке человека; копилка списывается фиксацией (lazy_units в payout_items).
             # Штрафы/вычеты гасятся уже с уменьшенной выплаты. Справка «по отчётам» остаётся под полем.
             gross_units = int(amount // own["rate_base"]) if amount and own["rate_base"] else 0
-            lazy_units = min(gross_units, pool) if own["lazy_threshold"] > 0 else 0
+            # 12.12: пока стажировка открыта, налог на лень не применяется; закрылась — сразу работает
+            lazy_units = 0 if application is not None else (min(gross_units, pool) if own["lazy_threshold"] > 0 else 0)
             full_units = gross_units - lazy_units
             pieces_pay = lazy_units * own["rate_lazy"] + full_units * own["rate_base"]
             lazy = {"lazy_units": lazy_units, "full_units": full_units, "lazy_before": pool,
@@ -387,13 +396,12 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
                     "pieces_pay": pieces_pay}
             lazy["auto_pay"] = split_lazy(personal, pool, own)["pieces_pay"]
         else:
-            lazy = split_lazy(personal, pool, own)
+            lazy = split_lazy(personal, 0 if application is not None else pool, own)
+            if application is not None:
+                lazy["lazy_before"], lazy["lazy_after"] = pool, pool  # копилка есть, но стажёру не применяется
             pieces_pay = lazy["pieces_pay"]
         team, commission, share, detail = 0, 0, [], None
         kind = None
-        # 18.11: a trainee's payout advances the internship's goal — as much of the payout's units as the
-        # goal is still missing; the goal counts what was PAID, so the units are the payout's own
-        application = recruiting.open_internship(conn, u["id"])
         internship = None
         if application is not None:
             goal_units = units if manual else (round(pieces_pay / own["rate_base"], 2) if own["rate_base"] else 0.0)
@@ -416,6 +424,13 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             if share:
                 team = sum(d["volume"] for d in share)
                 commission = sum(d["amount"] for d in share)
+        # 12.12: команда тренера/инструктора работала в периоде (принятые штуки) — галочка включается сама,
+        # даже если он сам не работал: комиссия появится, когда владелец впишет суммы его людям
+        team_active = False
+        if u["id"] in led:
+            team_active = any(d["volume"] > 0 for d in book.trainer_share(conn, led[u["id"]], date_from, date_to))
+        elif perms.role_of(u) == perms.INSTRUCTOR:
+            team_active = any(d["volume"] > 0 for d in book.instructor_share(conn, u["id"], date_from, date_to))
         base = pieces_pay + commission
         money = _open_money(conn, u["id"], date_to)
         staffish = perms.role_of(u) in (perms.TRAINER, perms.INSTRUCTOR)
@@ -446,6 +461,7 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             "delta": book.delta(),
             "rates": own,
             "internship": internship,
+            "team_active": team_active,
             **lazy,
             "base_calc": base,
             # 24.11: the open deductions and fines (oldest first) — the wizard subtracts them from the
@@ -680,7 +696,8 @@ def _apply_paid_facts(conn: sqlite3.Connection, items: list[dict], date_from: da
         if it["entered_amount"] and it["entered_units"]:
             rate = it["rate_base"] or 0
             debts = (it["fines"] or 0) + (it["deductions"] or 0)
-            paid = max(0, int(it["entered_units"]) - (-(-debts // rate) if rate else 0))
+            # 12.12: то же правило, что в зачёт тренеру — (сумма − долги) ÷ ставка, одно округление вниз
+            paid = max(0, (int(it["entered_amount"]) - debts) // rate) if rate else 0
             apply_paid_facts(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
 
 
@@ -969,6 +986,62 @@ def bank_text(b: dict) -> str:
             out += ["", it["recipient"] or it["name"], it["phone"] or "нет телефона", f"{it['total']} ₽"]
     out += ["", f"Всего к выплате: {b['total']} ₽"]
     return "\n".join(out)
+
+
+def payout_math(b: dict) -> list[str]:
+    """12.12: «Расчёт выплаты» — вторым сообщением владельцу и дублем в архив: по каждому человеку вся
+    математика (вписано ÷ ставка, налог на лень, командные, бонусы/штрафы/вычеты, итог, остаток долга,
+    штуки в зачёт тренеру, стажировка). Длинные простыни режутся на сообщения до 3500 знаков."""
+    from html import escape
+
+    from .export import ROLE_RU
+
+    period = f"{b['period_from'][8:10]}.{b['period_from'][5:7]}–{b['period_to'][8:10]}.{b['period_to'][5:7]}"
+    head = (f"🧮 <b>РАСЧЁТ ВЫПЛАТЫ: {escape(b['title'])}</b>\n"
+            f"Период {period} · {len(b['items'])} чел. · итого {b['total']} ₽\n"
+            f"Правило: штуки = (вписанная сумма − штрафы − вычеты) ÷ ставка человека, округление вниз; "
+            f"выплата считается от вписанных сумм, не от отчётов.")
+    blocks = []
+    for it in b["items"]:
+        role = ROLE_RU.get(it["role"], it["role"])
+        lines = [f"• <b>{escape(it['name'])}</b> ({role}{', ' + escape(it['network']) if it.get('network') else ''})"]
+        amount = it.get("entered_amount") or 0
+        rate = it.get("rate_base") or 0
+        if amount and rate:
+            lines.append(f"Вписано {amount} ₽ ÷ ставка {rate} ₽ = {it.get('entered_units') or 0:g} шт.")
+            lz = it.get("lazy_units") or 0
+            if lz and it.get("rate_lazy") is not None:
+                lines.append(f"Налог на лень: {lz:g} шт. × {it['rate_lazy']} ₽ = {lz * it['rate_lazy']} ₽ "
+                             f"(копилка {it.get('lazy_before') or 0:g} → {(it.get('lazy_before') or 0) - lz:g})")
+            if it.get("pieces_pay"):
+                lines.append(f"По штукам: {it['pieces_pay']} ₽")
+        if it.get("team_volume"):
+            lines.append(f"Команда: {it['team_volume']:g} шт. → командные +{it['commission']} ₽")
+        elif it.get("commission"):
+            lines.append(f"Командные: +{it['commission']} ₽")
+        if it["bonuses"]:
+            lines.append(f"Бонусы: +{it['bonuses']} ₽")
+        if it["fines"]:
+            lines.append(f"Штрафы: −{it['fines']} ₽")
+        if it["deductions"]:
+            lines.append(f"Вычеты: −{it['deductions']} ₽")
+        if amount and rate and it["role"] not in ("trainer", "instructor"):
+            net = max(0, (amount - (it["fines"] or 0) - (it["deductions"] or 0)) // rate)
+            lines.append(f"В зачёт тренеру: {net:g} шт. (({amount} − {it['fines'] or 0} − {it['deductions'] or 0}) ÷ {rate}, вниз)")
+        if it.get("internship_units"):
+            lines.append(f"В зачёт стажировки: +{it['internship_units']:g} шт.")
+        lines.append(f"<b>Итого к выплате: {it['total']} ₽</b>")
+        if it["carried_debt"]:
+            lines.append(f"Остаток долга на следующую выплату: {it['carried_debt']} ₽")
+        blocks.append("\n".join(lines))
+    messages, cur = [], head
+    for block in blocks:
+        if len(cur) + len(block) + 2 > 3500:
+            messages.append(cur)
+            cur = f"🧮 <b>РАСЧЁТ ВЫПЛАТЫ: {escape(b['title'])}</b> (продолжение, период {period})"
+        cur += "\n\n" + block
+    messages.append(cur)
+    return messages
 
 
 def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):

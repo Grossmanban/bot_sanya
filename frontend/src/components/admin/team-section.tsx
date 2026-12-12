@@ -364,6 +364,18 @@ export function MemberSheet({
     }
   }
 
+  /** 12.12: «Не учитывать в выплатах» — человек вообще не появляется в мастере выплат; долги и история остаются. */
+  async function setPayoutExempt(on: boolean) {
+    if (!user) return;
+    try {
+      const res = await run("payout-exempt", (k) => api.admin.setPayoutExempt(user.id, on, k),
+        on ? "Убран из выплат" : "Снова в выплатах");
+      if (res) onUpdated(res.user);
+    } catch {
+      /* toast shown */
+    }
+  }
+
   /** 11.12: «Показывать объём прошлых дней» — в «Графике» виден факт прошлых дней против лимита; запись не меняется. */
   async function setLimitsHistory(on: boolean) {
     if (!user) return;
@@ -541,6 +553,20 @@ export function MemberSheet({
                   </span>
                   {busy === "analytics-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
                   <Switch checked={!!user.analytics_exempt} disabled={!!busy} onCheckedChange={(v) => setAnalyticsExempt(v)} />
+                </label>
+              )}
+
+              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
+                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold">Не учитывать в выплатах</span>
+                    <span className="block text-xs text-muted-foreground">
+                      Человек вообще не появляется в мастере выплат — ни в списке, ни в «Заполнить по фото».
+                      Долги и история выплат остаются. Себе можно поставить самому.
+                    </span>
+                  </span>
+                  {busy === "payout-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                  <Switch checked={!!user.payout_exempt} disabled={!!busy} onCheckedChange={(v) => setPayoutExempt(v)} />
                 </label>
               )}
 

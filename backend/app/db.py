@@ -2597,3 +2597,14 @@ def _polls_lifecycle(conn):
 
 
 MIGRATIONS.append(_polls_lifecycle)
+
+
+def _payout_exempt(conn: sqlite3.Connection) -> None:
+    """82 (12.12, хотфикс заказчика): «Не учитывать в выплатах» — человек вообще не появляется в мастере
+    выплат (ни в списке, ни в «Заполнить по фото»); долги и история остаются. Тумблер в «Команде»,
+    себе можно поставить самому. Номер 82 — в этой ветке; миграции 82–85 ветки финансов при слиянии
+    проверяющий перенумерует после неё."""
+    conn.execute("ALTER TABLE users ADD COLUMN payout_exempt INTEGER NOT NULL DEFAULT 0")
+
+
+MIGRATIONS.append(_payout_exempt)

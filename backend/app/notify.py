@@ -2476,6 +2476,10 @@ class Notifier:
                                  f"Реестр выплаты «{escape(batch['title'])}»")
         # 18.11: plain text, every field on its own line — a long tap copies just the phone or just the amount
         await self.send(actor["telegram_id"], escape(payouts.bank_text(batch)))
+        # 12.12: вторым сообщением — подробный расчёт по каждому; тот же расчёт дублем в архив с периодом
+        for chunk in payouts.payout_math(batch):
+            await self.send(actor["telegram_id"], chunk)
+            await self.archive(["выплата", "расчёт"], chunk)
         for it in batch["items"]:
             user = svc.get_user(self.conn, it["user_id"])
             if it["total"] > 0:

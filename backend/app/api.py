@@ -1249,6 +1249,7 @@ def public_user(user: dict) -> dict:
         "assign_exempt": bool(user.get("assign_exempt")),
         "rating_exempt": bool(user.get("rating_exempt")),
         "analytics_exempt": bool(user.get("analytics_exempt")),
+        "payout_exempt": bool(user.get("payout_exempt")),
         "limits_history": bool(user.get("limits_history")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
@@ -2437,6 +2438,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_set_analytics_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
         """10.12: «Не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики."""
         user = svc.set_analytics_exempt(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user)}
+
+    @api.post("/admin/team/{user_id}/payout-exempt")
+    async def admin_set_payout_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
+        """12.12: «Не учитывать в выплатах» — человек вообще не появляется в мастере выплат; долги и история остаются."""
+        user = svc.set_payout_exempt(conn, admin, user_id, body.on, body.idempotency_key)
         return {"user": public_user(user)}
 
     @api.post("/admin/team/{user_id}/limits-history")

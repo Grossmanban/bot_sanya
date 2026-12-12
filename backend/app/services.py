@@ -499,6 +499,30 @@ def set_analytics_exempt(conn, actor: dict, user_id: int, on: bool, key: str) ->
     return get_user(conn, user_id)
 
 
+def set_payout_exempt(conn, actor: dict, user_id: int, on: bool, key: str) -> dict:
+    """12.12: «Не учитывать в выплатах» — человек вообще не появляется в мастере выплат (список, «Заполнить
+    по фото», фиксация); долги и история выплат остаются. Переключает руководитель (право work_status),
+    себе — можно (владелец убирает себя сам)."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        target = get_user(conn, user_id)
+        if target is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        if _seen(conn, key):
+            return target
+        if target["status"] != "approved":
+            raise ServiceError("Сначала примите заявку", 409, "not_approved")
+        scope = None if target["id"] == actor["id"] else target
+        if not perms.can(actor, "work_status", scope):
+            raise ServiceError("Убирает из выплат только тот, кто стоит над сотрудником", 403, "forbidden")
+        if bool(target["payout_exempt"]) != on:
+            conn.execute("UPDATE users SET payout_exempt = ? WHERE id = ?", (int(on), user_id))
+            log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="PAYOUT_EXEMPT_SET",
+                      key=key, old={"payout_exempt": bool(target["payout_exempt"])}, new={"payout_exempt": on})
+    return get_user(conn, user_id)
+
+
 def set_limits_history(conn, actor: dict, user_id: int, on: bool, key: str) -> dict:
     """11.12: «Показывать объём прошлых дней» — в «Графике» у этого человека прошедшие дни показывают принятый
     факт против лимита («Сделано 430 из 400»), а день «выполнено/заполнено» получает цифры. Только отображение:

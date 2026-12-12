@@ -58,6 +58,8 @@ export interface User {
   rating_exempt?: boolean;
   /** 10.12: «не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики */
   analytics_exempt?: boolean;
+  /** 12.12: «не учитывать в выплатах» — человек вообще не появляется в мастере выплат; долги и история остаются */
+  payout_exempt?: boolean;
   /** 11.12: «показывать объём прошлых дней» — в «Графике» виден факт прошлых дней против лимита («430 из 400») */
   limits_history?: boolean;
   /** owners only («Команда», 18.11): the accumulated «налог на лень» pool, pieces */
@@ -1972,6 +1974,8 @@ export interface PayoutRow {
   auto_pay?: number;
   /** 18.11: a trainee's internship — `take` of this payout's units goes to the goal, `left` is still missing */
   internship?: { app_id: number; target: number; left: number; take: number } | null;
+  /** 12.12: команда тренера/инструктора работала в периоде — галочка включается сама, даже если он не работал */
+  team_active?: boolean;
   /** 18.11: the manual commission aggregate {volume, step_rate, rate, amount} of the included people's units */
   commission_detail?: { volume: number; step_rate: number; rate: number; amount: number } | null;
 }
@@ -2579,6 +2583,8 @@ export const api = {
       post<{ user: User }>(`/api/admin/team/${userId}/rating-exempt`, { on, idempotency_key: key }),
     setAnalyticsExempt: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/analytics-exempt`, { on, idempotency_key: key }),
+    setPayoutExempt: (userId: number, on: boolean, key: string) =>
+      post<{ user: User }>(`/api/admin/team/${userId}/payout-exempt`, { on, idempotency_key: key }),
     setLimitsHistory: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/limits-history`, { on, idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
