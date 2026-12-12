@@ -418,7 +418,8 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
             ) : sortByPhoto && photoOrder?.length ? (
               <>
                 <p className="px-5 pb-2 text-xs text-muted-foreground md:px-6">
-                  Порядок — как в ведомости на фото (включая вручную подсказанных); кого нет на фото — ниже по имени.
+                  Порядок — как в ведомости на фото (включая вручную подсказанных); кого нет на фото, но включён
+                  в выплату — в конце списка; остальные — ниже по имени.
                 </p>
                 <ul className="divide-y">
                   {[...rows].sort((a, b) => {
@@ -426,6 +427,9 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                     if (ia !== -1 && ib !== -1) return ia - ib;
                     if (ia !== -1) return -1;
                     if (ib !== -1) return 1;
+                    // оба не на фото: включённые в выплату — в конец списка по фото, ниже — остальные
+                    const ca = include[a.user_id] ? 0 : 1, cb = include[b.user_id] ? 0 : 1;
+                    if (ca !== cb) return ca - cb;
                     return a.name.localeCompare(b.name, "ru");
                   }).map((r) => (
                     <PayoutRowCard key={r.user_id} row={r} on={!!include[r.user_id]} total={shown(r)}
