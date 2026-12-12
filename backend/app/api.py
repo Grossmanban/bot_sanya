@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 from . import app_settings, export, media, pricing
 from . import permissions as perms
-from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, fund_collections, goals, groups, invites, lifecycle, networks, payouts, rates
+from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, fund_collections, fund_subscriptions, goals, groups, invites, lifecycle, networks, payouts, rates
 from . import achievements, analytics, assign, duels, ladder, limits, lp, recruiting
 from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations
 from . import services as svc
@@ -1216,6 +1216,96 @@ class CollectionClose(BaseModel):
 class CollectionJoin(BaseModel):
     amount: StrictInt | None = None
     version: int
+    idempotency_key: str
+
+
+class SubscriptionCreate(BaseModel):
+    title: str
+    price: StrictInt
+    period_days: StrictInt
+    description: str | None = None
+    cover_file_id: str | None = None
+    cover_kind: str | None = None
+    currency: str = "RUB"
+    limit: StrictInt | None = None
+    self_subscribe: bool = True
+    auto_renew: bool = True
+    pay_payout: bool = True
+    pay_manual: bool = False
+    payment_note: str | None = None
+    grace_minutes: StrictInt | None = 60
+    grace_days: StrictInt = 3
+    refund_days: StrictInt = 0
+    refund_mode: str = "full"
+    delivery: str = "auto"
+    product: str | None = None
+    fund_percent: StrictInt | None = None
+    network_id: int | None = None
+    audience: list[int] | None = None
+    idempotency_key: str
+
+
+class SubscriptionPatch(BaseModel):
+    title: str | None = None
+    price: StrictInt | None = None
+    period_days: StrictInt | None = None
+    description: str | None = None
+    cover_file_id: str | None = None
+    cover_kind: str | None = None
+    currency: str | None = None
+    limit: StrictInt | None = None
+    self_subscribe: bool | None = None
+    auto_renew: bool | None = None
+    pay_payout: bool | None = None
+    pay_manual: bool | None = None
+    payment_note: str | None = None
+    grace_minutes: StrictInt | None = None
+    grace_days: StrictInt | None = None
+    refund_days: StrictInt | None = None
+    refund_mode: str | None = None
+    delivery: str | None = None
+    product: str | None = None
+    fund_percent: StrictInt | None = None
+    network_id: int | None = None
+    audience: list[int] | None = None
+    idempotency_key: str
+
+
+class SubscriptionInvite(BaseModel):
+    user_id: int
+    idempotency_key: str
+
+
+class SubscriptionDisconnect(BaseModel):
+    reason: str
+    refund: bool = True
+    idempotency_key: str
+
+
+class SubscriptionRefund(BaseModel):
+    amount: StrictInt
+    reason: str
+    idempotency_key: str
+
+
+class SubscriptionSubscribe(BaseModel):
+    pay_method: str | None = None
+    version: int
+    idempotency_key: str
+
+
+class SubscriptionAccept(BaseModel):
+    pay_method: str | None = None
+    idempotency_key: str
+
+
+class SubscriptionAutoRenew(BaseModel):
+    on: bool
+    idempotency_key: str
+
+
+class SubscriptionPause(BaseModel):
+    reason: str | None = None
     idempotency_key: str
 
 
@@ -4216,8 +4306,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     async def fund_sync(scope: dict | None) -> None:
         """Сверка фонда после действия (промпт №2, 6.5): отдельный вызов после основной транзакции;
-        ошибка обработчика не влияет на ответ маршрута и на само действие — только log.exception."""
+        ошибка обработчика не влияет на ответ маршрута и на само действие — только log.exception.
+        После выплаты сначала пересчитываются периоды подписок (этап 4), затем сверка охватывает и их."""
         try:
+            if scope and "batch" in scope:
+                await fund_subscriptions.after_payout(conn, notifier, scope["batch"])
             await fund.sync_events(conn, notifier, scope)
         except Exception:
             log.exception("fund sync failed")
@@ -4410,7 +4503,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         # включение системы или модулей начисления — догон сверки по всем данным (промпт №2, 6.5)
         if any(not old[k] and new[k] for k in ("finance_enabled", "finance_mod_calc", "finance_mod_payouts",
                                                "finance_mod_fines", "finance_mod_referrals",
-                                               "finance_mod_collections")):
+                                               "finance_mod_collections", "finance_mod_subscriptions")):
             await fund_sync(None)
         return new
 
@@ -4767,6 +4860,240 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if index == 0:
             return await media_response(c["cover_file_id"], c["cover_kind"])
         files = json.loads(c["media"]) if c["media"] else []
+        if not 1 <= index <= len(files):
+            raise svc.ServiceError("Файл не найден", 404, "not_found")
+        return await media_response(files[index - 1], "photo")
+
+    # ------------------------------------------------------------ подписки (фонд, этап 4): владелец
+
+    @api.get("/admin/finance/subscriptions")
+    async def fund_subscriptions_list(status: str | None = None, q: str | None = None, limit: int = 50, offset: int = 0,
+                                      _: dict = Depends(finance_owner)):
+        return fund_subscriptions.owner_list(conn, status, q, limit, offset)
+
+    @api.post("/admin/finance/subscriptions")
+    async def fund_subscription_create(body: SubscriptionCreate, owner: dict = Depends(finance_owner)):
+        return fund_subscriptions.create(conn, owner, body.model_dump(exclude={"idempotency_key"}), body.idempotency_key)
+
+    @api.get("/admin/finance/subscriptions/{subscription_id}")
+    async def fund_subscription_get(subscription_id: int, _: dict = Depends(finance_owner)):
+        return fund_subscriptions.owner_card(conn, subscription_id)
+
+    @api.patch("/admin/finance/subscriptions/{subscription_id}")
+    async def fund_subscription_patch(subscription_id: int, body: SubscriptionPatch, owner: dict = Depends(finance_owner)):
+        changes = body.model_dump(exclude_unset=True, exclude={"idempotency_key"})
+        return fund_subscriptions.patch(conn, owner, subscription_id, changes, body.idempotency_key)
+
+    @api.post("/admin/finance/subscriptions/{subscription_id}/media")
+    async def fund_subscription_media(subscription_id: int, request: Request, idempotency_key: str = Query(...),
+                                      owner: dict = Depends(finance_owner)):
+        fund_subscriptions.ensure_media(conn, subscription_id)
+        data, ext = await read_photo(request, required=True)
+        file_id = await notifier.store_photo(owner["telegram_id"], data, ext, "📷 Фото подписки")
+        return fund_subscriptions.add_media(conn, owner, subscription_id, file_id, idempotency_key)
+
+    @api.delete("/admin/finance/subscriptions/{subscription_id}/media/{index}")
+    async def fund_subscription_media_delete(subscription_id: int, index: int, idempotency_key: str = Query(...),
+                                             owner: dict = Depends(finance_owner)):
+        return fund_subscriptions.remove_media(conn, owner, subscription_id, index, idempotency_key)
+
+    @api.post("/admin/finance/subscriptions/{subscription_id}/pause")
+    async def fund_subscription_pause(subscription_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        return fund_subscriptions.set_status(conn, owner, subscription_id, "pause", body.idempotency_key)
+
+    @api.post("/admin/finance/subscriptions/{subscription_id}/resume")
+    async def fund_subscription_resume(subscription_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        return fund_subscriptions.set_status(conn, owner, subscription_id, "resume", body.idempotency_key)
+
+    @api.post("/admin/finance/subscriptions/{subscription_id}/close")
+    async def fund_subscription_close(subscription_id: int, body: FundReason, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        before = fund_subscriptions.owner_card(conn, subscription_id)
+        card = fund_subscriptions.set_status(conn, owner, subscription_id, "close", body.idempotency_key, body.reason)
+        if not was_seen:
+            for m in before["members"]:
+                if m["period"] and m["period"]["status"] in fund_subscriptions.LIVE_PERIOD:
+                    user = svc.get_user(conn, m["user_id"])
+                    refunded = conn.execute("SELECT refunded FROM subscription_periods WHERE id = ?",
+                                            (m["period"]["id"],)).fetchone()[0]
+                    if user is not None:
+                        notifier.spawn(notifier.subscription_cancelled(card, user, m["period"], refunded, body.reason))
+            await fund_sync({"subscription": subscription_id})
+        return card
+
+    @api.post("/admin/finance/subscriptions/{subscription_id}/members")
+    async def fund_subscription_invite(subscription_id: int, body: SubscriptionInvite, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_subscriptions.invite(conn, owner, subscription_id, body.user_id, body.idempotency_key)
+        if not was_seen:
+            user = svc.get_user(conn, body.user_id)
+            s = fund_subscriptions._get(conn, subscription_id)
+            notifier.spawn(notifier.subscription_invite(s, user, fund_subscriptions.rules(conn, s)))
+        return card
+
+    @api.post("/admin/finance/subscriptions/members/{member_id}/pause")
+    async def fund_subscription_member_pause(member_id: int, body: SubscriptionPause, owner: dict = Depends(finance_owner)):
+        m = fund_subscriptions.fund._get(conn, "subscription_members", member_id, "Подключение")
+        return fund_subscriptions.member_pause(conn, owner, m["subscription_id"], member_id, True,
+                                               body.idempotency_key, body.reason)
+
+    @api.post("/admin/finance/subscriptions/members/{member_id}/resume")
+    async def fund_subscription_member_resume(member_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        m = fund_subscriptions.fund._get(conn, "subscription_members", member_id, "Подключение")
+        return fund_subscriptions.member_pause(conn, owner, m["subscription_id"], member_id, False, body.idempotency_key)
+
+    @api.post("/admin/finance/subscriptions/members/{member_id}/disconnect")
+    async def fund_subscription_disconnect(member_id: int, body: SubscriptionDisconnect,
+                                           owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        m = fund_subscriptions.fund._get(conn, "subscription_members", member_id, "Подключение")
+        p_before = fund_subscriptions._current_period(conn, member_id)
+        card = fund_subscriptions.disconnect(conn, owner, m["subscription_id"], member_id, body.reason, body.refund,
+                                             body.idempotency_key)
+        if not was_seen:
+            user = svc.get_user(conn, m["user_id"])
+            refunded = conn.execute("SELECT refunded FROM subscription_periods WHERE id = ?",
+                                    (p_before["id"],)).fetchone()[0] if p_before else 0
+            if user is not None:
+                notifier.spawn(notifier.subscription_cancelled(card, user, p_before or {"n": 0}, refunded, body.reason))
+            await fund_sync({"subscription": m["subscription_id"]})
+        return card
+
+    @api.post("/admin/finance/subscriptions/periods/{period_id}/confirm-payment")
+    async def fund_subscription_confirm(period_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        p = fund_subscriptions._period(conn, period_id)
+        m = fund_subscriptions.fund._get(conn, "subscription_members", p["member_id"], "Подключение")
+        card = fund_subscriptions.confirm_payment(conn, owner, period_id, body.idempotency_key)
+        if not was_seen:
+            user = svc.get_user(conn, m["user_id"])
+            s = fund_subscriptions._get(conn, m["subscription_id"])
+            now_p = fund_subscriptions._period(conn, period_id)
+            notifier.spawn(notifier.subscription_paid(s, user, now_p, "manual"))
+            if now_p["status"] == "awaiting_activation":
+                fund_subscriptions._notify_delivery(conn, notifier, s, user, now_p)
+            await fund_sync({"subscription": m["subscription_id"]})
+        return card
+
+    @api.post("/admin/finance/subscriptions/periods/{period_id}/refund")
+    async def fund_subscription_refund(period_id: int, body: SubscriptionRefund, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        p = fund_subscriptions._period(conn, period_id)
+        m = fund_subscriptions.fund._get(conn, "subscription_members", p["member_id"], "Подключение")
+        card = fund_subscriptions.refund_period(conn, owner, period_id, body.amount, body.reason, body.idempotency_key)
+        if not was_seen:
+            await fund_sync({"subscription": m["subscription_id"]})
+        return card
+
+    @api.post("/admin/finance/subscriptions/periods/{period_id}/activate")
+    async def fund_subscription_activate_owner(period_id: int, body: KeyOnly, owner: dict = Depends(finance_owner)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        result = fund_subscriptions.activate(conn, owner, period_id, body.idempotency_key)
+        if not was_seen:
+            p = result["period"]
+            m = fund_subscriptions.fund._get(conn, "subscription_members", p["member_id"], "Подключение")
+            user = svc.get_user(conn, m["user_id"])
+            s = fund_subscriptions._get(conn, m["subscription_id"])
+            notifier.spawn(notifier.subscription_activated(s, user, p))
+        return result
+
+    # ------------------------------------------------------------ выдача услуги (право subscription_delivery)
+
+    @api.get("/admin/subscription-delivery")
+    async def subscription_delivery_queue(user: dict = Depends(current_user)):
+        if not perms.can(user, "subscription_delivery"):
+            raise svc.ServiceError("Недостаточно прав", 403, "forbidden")
+        return fund_subscriptions.delivery_queue(conn)
+
+    @api.post("/admin/subscription-delivery/periods/{period_id}/activate")
+    async def subscription_delivery_activate(period_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        result = fund_subscriptions.activate(conn, user, period_id, body.idempotency_key)
+        if not was_seen:
+            p = result["period"]
+            m = fund_subscriptions.fund._get(conn, "subscription_members", p["member_id"], "Подключение")
+            person = svc.get_user(conn, m["user_id"])
+            s = fund_subscriptions._get(conn, m["subscription_id"])
+            notifier.spawn(notifier.subscription_activated(s, person, p))
+        return result
+
+    # ------------------------------------------------------------ подписки: сотрудник
+
+    @api.get("/subscriptions")
+    async def my_subscriptions(user: dict = Depends(current_user)):
+        return fund_subscriptions.my_list(conn, user)
+
+    @api.get("/subscriptions/{subscription_id}")
+    async def my_subscription(subscription_id: int, user: dict = Depends(current_user)):
+        return fund_subscriptions.my_card(conn, user, subscription_id)
+
+    @api.post("/subscriptions/{subscription_id}/subscribe")
+    async def my_subscription_subscribe(subscription_id: int, body: SubscriptionSubscribe,
+                                        user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_subscriptions.subscribe(conn, user, subscription_id, body.pay_method, body.version,
+                                            body.idempotency_key)
+        if not was_seen and card["me"] and card["me"]["period"]:
+            s = fund_subscriptions._get(conn, subscription_id)
+            p = card["me"]["period"]
+            notifier.spawn(notifier.subscription_subscribed(s, user, p, p["grace_until"]))
+        return card
+
+    @api.post("/subscriptions/members/{member_id}/accept")
+    async def my_subscription_accept(member_id: int, body: SubscriptionAccept, user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_subscriptions.accept(conn, user, member_id, body.pay_method, body.idempotency_key)
+        if not was_seen and card["me"] and card["me"]["period"]:
+            s = fund_subscriptions._get(conn, card["me"]["subscription_id"])
+            p = card["me"]["period"]
+            notifier.spawn(notifier.subscription_subscribed(s, user, p, p["grace_until"]))
+        return card
+
+    @api.post("/subscriptions/members/{member_id}/decline")
+    async def my_subscription_decline(member_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        return fund_subscriptions.decline(conn, user, member_id, body.idempotency_key)
+
+    @api.post("/subscriptions/members/{member_id}/auto-renew")
+    async def my_subscription_auto_renew(member_id: int, body: SubscriptionAutoRenew, user: dict = Depends(current_user)):
+        return fund_subscriptions.set_auto_renew(conn, user, member_id, body.on, body.idempotency_key)
+
+    @api.post("/subscriptions/periods/{period_id}/mark-paid")
+    async def my_subscription_mark_paid(period_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        card = fund_subscriptions.mark_paid(conn, user, period_id, body.idempotency_key)
+        if not was_seen:
+            p = fund_subscriptions._period(conn, period_id)
+            m = fund_subscriptions.fund._get(conn, "subscription_members", p["member_id"], "Подключение")
+            s = fund_subscriptions._get(conn, m["subscription_id"])
+            fund_subscriptions._notify_owners(conn, notifier,
+                                              f"{svc.full_name(user)} сообщило об оплате подписки «{s['title']}» — "
+                                              f"проверьте счёт и подтвердите.", s)
+        return card
+
+    @api.post("/subscriptions/periods/{period_id}/cancel")
+    async def my_subscription_cancel(period_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        p = fund_subscriptions._period(conn, period_id)
+        m = fund_subscriptions.fund._get(conn, "subscription_members", p["member_id"], "Подключение")
+        card = fund_subscriptions.cancel_period(conn, user, period_id, body.idempotency_key)
+        if not was_seen:
+            s = fund_subscriptions._get(conn, m["subscription_id"])
+            now_p = fund_subscriptions._period(conn, period_id)
+            notifier.spawn(notifier.subscription_cancelled(s, user, now_p, now_p["refunded"], None))
+            await fund_sync({"subscription": m["subscription_id"]})
+        return card
+
+    @api.get("/media/subscription/{subscription_id}/{index}")
+    async def subscription_media(subscription_id: int, index: int, exp: int, sig: str,
+                                 user: dict = Depends(current_user)):
+        if not media.verify(subscription_id, exp, sig, kind=f"subscription{index}"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        s = fund_subscriptions._get(conn, subscription_id)
+        if not fund_subscriptions.can_view(conn, user, s):
+            raise svc.ServiceError("Подписка не найдена", 404, "not_found")
+        if index == 0:
+            return await media_response(s["cover_file_id"], s["cover_kind"])
+        files = json.loads(s["media"]) if s["media"] else []
         if not 1 <= index <= len(files):
             raise svc.ServiceError("Файл не найден", 404, "not_found")
         return await media_response(files[index - 1], "photo")

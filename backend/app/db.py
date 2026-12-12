@@ -2625,3 +2625,110 @@ def _fund_collections(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_fund_collections)
+
+
+def _fund_subscriptions(conn: sqlite3.Connection) -> None:
+    """84 (номер в документации; в этой ветке элемент встаёт 80-м — чужие 78–81 рабочей ветки отсутствуют,
+    при слиянии проверяющий поставит элемент после 83-й): подписки (fund_subscriptions.py). Только новые
+    таблицы, без пересборок: подписки, версии условий, подключения людей, периоды, история. Обязательство
+    периода — вычет журнала денег со ссылкой link_kind='subscription'/link_id=период (колонки с этапа 3)."""
+    _run_script(conn, """
+    CREATE TABLE subscriptions (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','closed')),
+        title            TEXT NOT NULL,
+        description      TEXT,
+        description_html TEXT,
+        cover_file_id    TEXT,
+        cover_kind       TEXT CHECK (cover_kind IS NULL OR cover_kind IN ('photo','video')),
+        media            TEXT,
+        price            INTEGER NOT NULL CHECK (price > 0),
+        currency         TEXT NOT NULL DEFAULT 'RUB',
+        period_days      INTEGER NOT NULL CHECK (period_days BETWEEN 1 AND 365),
+        "limit"          INTEGER CHECK ("limit" IS NULL OR "limit" > 0),
+        self_subscribe   INTEGER NOT NULL DEFAULT 1,
+        auto_renew       INTEGER NOT NULL DEFAULT 1,
+        pay_payout       INTEGER NOT NULL DEFAULT 1,
+        pay_manual       INTEGER NOT NULL DEFAULT 0,
+        payment_note     TEXT,
+        grace_minutes    INTEGER CHECK (grace_minutes IS NULL OR grace_minutes > 0),
+        grace_days       INTEGER NOT NULL DEFAULT 3 CHECK (grace_days >= 0),
+        refund_days      INTEGER NOT NULL DEFAULT 0 CHECK (refund_days >= 0),
+        refund_mode      TEXT NOT NULL DEFAULT 'full' CHECK (refund_mode IN ('full','prorated')),
+        delivery         TEXT NOT NULL DEFAULT 'auto' CHECK (delivery IN ('auto','manual')),
+        product          TEXT CHECK (product IS NULL OR product IN ('alice','plus')),
+        fund_percent     INTEGER NOT NULL DEFAULT 20 CHECK (fund_percent BETWEEN 0 AND 100),
+        network_id       INTEGER REFERENCES networks(id),
+        audience         TEXT,
+        version          INTEGER NOT NULL DEFAULT 1,
+        created_by       INTEGER NOT NULL,
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL,
+        closed_at        TEXT,
+        close_reason     TEXT,
+        CHECK (pay_payout = 1 OR pay_manual = 1)
+    );
+    CREATE TABLE subscription_terms (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+        version         INTEGER NOT NULL,
+        terms           TEXT NOT NULL,
+        created_by      INTEGER NOT NULL,
+        created_at      TEXT NOT NULL,
+        UNIQUE (subscription_id, version)
+    );
+    CREATE TABLE subscription_members (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+        user_id         INTEGER NOT NULL REFERENCES users(id),
+        status          TEXT NOT NULL DEFAULT 'invited' CHECK (status IN ('invited','active','declined','disconnected')),
+        auto_renew      INTEGER NOT NULL DEFAULT 1,
+        pay_method      TEXT NOT NULL DEFAULT 'payout' CHECK (pay_method IN ('payout','manual')),
+        paused          INTEGER NOT NULL DEFAULT 0,
+        pause_reason    TEXT,
+        window_used     INTEGER NOT NULL DEFAULT 0,
+        invited_at      TEXT,
+        accepted_at     TEXT,
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL,
+        UNIQUE (subscription_id, user_id)
+    );
+    CREATE TABLE subscription_periods (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        member_id     INTEGER NOT NULL REFERENCES subscription_members(id),
+        n             INTEGER NOT NULL,
+        status        TEXT NOT NULL DEFAULT 'awaiting_payment'
+                      CHECK (status IN ('awaiting_payment','unpaid','awaiting_activation','active','cancelled','completed')),
+        starts_at     TEXT NOT NULL,
+        ends_at       TEXT NOT NULL,
+        price         INTEGER NOT NULL CHECK (price > 0),
+        fund_percent  INTEGER NOT NULL CHECK (fund_percent BETWEEN 0 AND 100),
+        terms_version INTEGER NOT NULL,
+        pay_method    TEXT NOT NULL CHECK (pay_method IN ('payout','manual')),
+        tx_id         INTEGER REFERENCES financial_transactions(id),
+        paid_at       TEXT,
+        paid_by       TEXT CHECK (paid_by IS NULL OR paid_by IN ('payout','manual')),
+        grace_until   TEXT,
+        claimed_paid_at TEXT,
+        activated_at  TEXT,
+        activated_by  INTEGER,
+        refunded      INTEGER NOT NULL DEFAULT 0 CHECK (refunded >= 0),
+        closed_at     TEXT,
+        close_reason  TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+    );
+    CREATE INDEX ix_subscription_periods_member ON subscription_periods (member_id, n);
+    CREATE INDEX ix_subscription_periods_status ON subscription_periods (status, ends_at);
+    CREATE TABLE subscription_history (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+        text            TEXT NOT NULL,
+        created_by      INTEGER NOT NULL,
+        created_at      TEXT NOT NULL
+    );
+    CREATE INDEX ix_subscription_history_sub ON subscription_history (subscription_id, id);
+    """)
+
+
+MIGRATIONS.append(_fund_subscriptions)

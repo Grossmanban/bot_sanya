@@ -206,7 +206,7 @@ def fines_total(conn: sqlite3.Connection, user_id: int, date_from: date, date_to
 # ---------------------------------------------------------------- internal (callers hold the transaction)
 
 
-LINK_KINDS = ("collection",)  # 11.12 (фонд): обязательства со ссылкой; следующий этап добавит subscription
+LINK_KINDS = ("collection", "subscription")  # 11.12 (фонд): обязательства со ссылкой — сборы и подписки
 
 
 def record(conn: sqlite3.Connection, *, user_id: int, type: str, amount: int | None, reason: str, actor_tg: int,
@@ -743,6 +743,10 @@ def cancel(conn: sqlite3.Connection, actor: dict, tx_id: int, reason: str, key: 
             from . import fund_collections
 
             fund_collections.on_tx_cancelled(conn, tx, actor, reason)
+        elif tx.get("link_kind") == "subscription":
+            from . import fund_subscriptions
+
+            fund_subscriptions.on_tx_cancelled(conn, tx, actor, reason)
         log_event(conn, user_id=tx["user_id"], actor_id=actor["telegram_id"], event_type="TX_CANCELLED", key=key,
                   shift_id=tx["shift_id"], old={"status": tx["status"]}, new={"tx": tx_id, "status": "cancelled"},
                   description=reason)

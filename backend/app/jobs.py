@@ -180,6 +180,19 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
 
         for c in await safe("fund_collection_closed", fund_collections.close_due, conn, notifier, now) or []:
             ran.append(f"fund_collection_closed:{c['id']}")
+    # 11.12 (фонд, этап 4): подписки — продление/завершение периодов и льготные сроки (раз в минуту),
+    # приостановка за неработающих и снятие при возвращении (раз в 5 минут)
+    if cfg["finance_enabled"] and cfg["finance_mod_subscriptions"]:
+        from . import fund_subscriptions
+
+        if _every(conn, "fund_subscriptions_due", now, minutes=1):
+            for d in await safe("subscription_renew", fund_subscriptions.renew_due, conn, notifier, now) or []:
+                ran.append(f"subscription_{d['action']}")
+            for d in await safe("subscription_grace", fund_subscriptions.grace_due, conn, notifier, now) or []:
+                ran.append(f"subscription_{d['action']}")
+        if _every(conn, "fund_subscriptions_work", now, minutes=5):
+            for d in await safe("subscription_work", fund_subscriptions.sync_work_status, conn, notifier, now) or []:
+                ran.append(f"subscription_{d['action']}")
     # 19.11: grouped staff notifications — each chat's queued notices go as one digest at most once per the
     # configured interval; during the quiet hours they only accumulate and come right after they end
     if not digest.quiet_now(conn, now) and _every(conn, "digest_flush", now, minutes=int(cfg["staff_digest_every_min"])):

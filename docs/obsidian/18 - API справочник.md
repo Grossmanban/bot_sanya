@@ -305,6 +305,42 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `link_kind`/`link_id`. Начисления фонда сборов — ключ `collection:<tx_id>`, задача целевого сбора несёт
 `category` (взнос одной строкой в этот бюджет); объединение задач с разными бюджетами — 422 `category_mismatch`.
 
+## Подписки (фонд, этап 4 — [[30 - Сборы и подписки]])
+
+**Владелец** — префикс `/api/admin/finance/subscriptions`, право `finance`; изменяющие — `idempotency_key`;
+выключенная система/модуль: чтение 200, изменения 409 `finance_disabled`/`subscriptions_disabled`:
+`GET ?status=&q=&limit=&offset=` (список со `stats`) · `POST` (создать: поля подписки + обложка; `fund_percent`
+по умолчанию — процент источника «Подписки») · `GET/PATCH /{id}` (карточка: условия, версии, подключения
+с текущим периодом `paid`/`left`, история; правка условий поднимает версию) · `POST /{id}/media`,
+`DELETE /{id}/media/{index}` · `POST /{id}/pause|resume|close` (close — `reason`, живые периоды отменяются
+с возвратами) · `POST /{id}/members` (`{user_id}` — приглашение без периода) ·
+`POST /members/{id}/pause|resume` (pause — `reason` необязательна) · `POST /members/{id}/disconnect`
+(`{reason, refund}`) · `POST /periods/{id}/confirm-payment` (только ручная оплата, ждущий период; оплатой
+считается только подтверждение владельца) · `POST /periods/{id}/refund` (`{amount, reason}`, не больше
+оплаченного минус возвращённого — 422 `too_much`) · `POST /periods/{id}/activate` (выдача услуги).
+
+**Выдача услуги** — право `subscription_delivery` (`perms.can`, иначе 403 `forbidden`):
+`GET /api/admin/subscription-delivery` (очередь `awaiting_activation`: `period_id`, `n`, `starts_at`, `ends_at`,
+`user_id`, `name`, `subscription_title` — без денег) · `POST /api/admin/subscription-delivery/periods/{id}/activate`
+(не зависит от выключателя модуля).
+
+**Сотрудник** — вход `current_user`: `GET /api/subscriptions` (доступные + свои подключения, у каждой `me`) ·
+`GET /api/subscriptions/{id}` (условия, `rules`, `me`, `can`; чужая не из состава — 404) ·
+`POST /api/subscriptions/{id}/subscribe` (`{pay_method, version, idempotency_key}` — согласие создаёт подключение
+и первый период; 409 `subscription_closed`/`already_subscribed`/`subscription_full`/`terms_changed`,
+422 `bad_pay_method`) · `POST /api/subscriptions/members/{id}/accept` (`{pay_method}` — принять приглашение) ·
+`POST /api/subscriptions/members/{id}/decline` · `POST /api/subscriptions/members/{id}/auto-renew` (`{on}`) ·
+`POST /api/subscriptions/periods/{id}/mark-paid` (только отметка `claimed_paid_at`, не оплата) ·
+`POST /api/subscriptions/periods/{id}/cancel` (отказ, возврат по условиям версии) ·
+`GET /api/media/subscription/{id}/{index}?exp=&sig=` (обложка 0, фото 1…). В ответах сотрудника нет `fund_percent`,
+статистики, версий и чужих подключений.
+
+`POST /api/admin/finances/{tx}/cancel` на обязательстве подписки возвращает живой период в `awaiting_payment`
+с льготным периодом `grace_days` (зацепка `fund_subscriptions.on_tx_cancelled`) и запускает сверку `{"user": id}`.
+Зацепки сверки `{"subscription": id}` — после отказа, отключения, закрытия, возврата, подтверждения ручной оплаты;
+после выплаты — `fund_subscriptions.after_payout`, затем сверка по выплате. Начисления фонда — ключ
+`subscription:<period_id>`, процент периода; задачи обычные, без бюджета.
+
 ## Админ: цели, события, сети
 
 `GET/POST /api/admin/events` возвращает ещё `pending` (заявки на проверку — с `elapsed_min` и `pace` результата) и
@@ -438,6 +474,7 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
+- 2026-12-12 (этап 4 фонда) — раздел «Подписки»: маршруты владельца `/api/admin/finance/subscriptions*`, выдачи `/api/admin/subscription-delivery*` (право `subscription_delivery`, без денег) и сотрудника `/api/subscriptions*`, медиа подписок, зацепка аннулирования обязательства и сверки — [[30 - Сборы и подписки]].
 - 2026-12-12 (этап 3 фонда) — раздел «Сборы»: маршруты владельца `/api/admin/finance/collections*` и сотрудника `/api/collections*`, медиа сборов, коды ошибок, зацепка аннулирования обязательства и сверка — [[30 - Сборы и подписки]].
 - 2026-12-12 (этап 2 фонда) — `POST …/tasks/{id}/check` (закрытие «требует проверки», 422 `not_check`), поля `excess` у начисления и задачи, `status=open` включает check, 13 ключей настроек с режимами `finance_lazy_mode`/`finance_referral_mode` (422 `bad_value`), `customer_amount` в `POST /api/admin/finances` (422 `bad_customer_amount`), зацепки сверки после выплат/погашения/этапов и догон при включении настроек — [[28 - Финансы владельца]].
 - 2026-12-11 (правки после проверки, «Финансы владельца») — контракт списков (limit 50/макс 200, offset, total,

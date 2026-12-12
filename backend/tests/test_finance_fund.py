@@ -1690,7 +1690,8 @@ def test_migration_82_on_existing_db(monkeypatch):
     from app import db
 
     full = list(db.MIGRATIONS)
-    monkeypatch.setattr(db, "MIGRATIONS", full[:-1])
+    idx = full.index(db._fund_auto_sources)
+    monkeypatch.setattr(db, "MIGRATIONS", full[:idx])
     c = db.connect(":memory:")
     user, _ = svc.create_registration(c, 777, "old", "Иван", "Петров")
     c.execute("""INSERT INTO financial_transactions (user_id, type, amount, status, reason, source, event_date,
@@ -1698,7 +1699,7 @@ def test_migration_82_on_existing_db(monkeypatch):
               (user["id"],))
     c.execute("INSERT INTO fund_accruals (event_key, kind, amount, status, created_at) "
               "VALUES ('manual:x', 'manual', 100, 'queued', 't')")
-    monkeypatch.setattr(db, "MIGRATIONS", full)
+    monkeypatch.setattr(db, "MIGRATIONS", full[:idx + 1])
     db.migrate(c)
     assert c.execute("SELECT customer_amount FROM financial_transactions").fetchone()[0] is None
     assert c.execute("SELECT excess FROM fund_accruals").fetchone()[0] == 0
