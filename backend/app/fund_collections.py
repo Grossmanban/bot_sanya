@@ -247,6 +247,16 @@ def totals(conn, c: dict) -> dict:
             "free_count": free_count, "progress": min(1.0, received / goal) if goal else None}
 
 
+def expected_total(conn) -> int:
+    """Аналитика фонда: сколько ещё ожидается по открытым сборам — сумма остатков обязательств участников."""
+    total = 0
+    for c in conn.execute("SELECT * FROM collections WHERE status IN ('open','paused')"):
+        for p in conn.execute("SELECT * FROM collection_participants WHERE collection_id = ? AND status = 'joined'",
+                              (c["id"],)):
+            total += tx_amounts(conn, dict(p))["left"]
+    return total
+
+
 def rules(conn, c: dict, terms: dict | None = None) -> list[str]:
     """Короткие строки для человека — одни и те же в сообщении бота и в карточке приложения."""
     t = terms or _terms_of(conn, c)
