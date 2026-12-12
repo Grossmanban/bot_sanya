@@ -15,6 +15,7 @@ The demo data (seed) is counted from today, so the picture is the same on any we
 it working after changes to the schedule rules.
 """
 
+import asyncio
 import json
 import os
 import sys
@@ -39,7 +40,8 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, duels, events, fund, limits, lp, media, networks, reports, training, violations  # noqa: E402
+from app import (achievements, app_settings, calllist, contacts, duels, events, finance, fund, limits, lp, media,  # noqa: E402
+                 networks, payouts, recruiting, reports, training, violations)
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -332,6 +334,7 @@ def seed(conn, admin: bool = False) -> dict:
         duels.accept(conn, who, by_report["id"], svc.new_key(), now)
     duels.accept(conn, maria, race["id"], svc.new_key(), now)               # the employee hasn't answered yet
     fund_demo(conn, owner, day)                                              # «Фонд»: the owner's finance section
+    fund_auto_demo(conn, owner, {"pyotr": pyotr, "dmitry": dmitry, "nikita": piters[0]}, day)  # its automatic sources
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)
     people = {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}
@@ -548,6 +551,83 @@ def fund_demo(conn, owner: dict, day) -> None:
         turns[(moment, entity, entity_id)] = turn + 1
         conn.execute("UPDATE fund_audit SET created_at = ? WHERE id = ?",
                      ((moment + timedelta(minutes=turn)).isoformat(timespec="seconds"), row_id))
+
+
+def fund_auto_demo(conn, owner: dict, who: dict, day) -> None:
+    """11.12 (этап 2 «Фонда»): the automatic sources on the stand. A real payout of a past week (the fund's
+    reconciliation takes the laziness tax of a lazy day, the company's part of a fine closed by the payout and a
+    confirmed referral stage — from what has already happened), its task paid in full, then the payout annulled —
+    the task needs a check; the second payout of the same week already waits for its top-up, and the referral
+    accrual waits in the queue. Everything is made by the real logic (payouts, finance, recruiting,
+    fund.sync_events), so the accruals and the audit are true. The fund's events are today's: their stamps are not
+    moved back (they follow the manual story of `fund_demo`). `who` — Пётр and Дмитрий (the payout), Никита (the
+    invited)."""
+    key = svc.new_key
+
+    def sync(scope: dict) -> None:
+        asyncio.run(fund.sync_events(conn, None, scope))
+
+    fund.update_settings(conn, owner, {"finance_mod_calc": True, "finance_mod_payouts": True,
+                                       "finance_mod_fines": True, "finance_mod_referrals": True,
+                                       "finance_mod_notify": True}, key())
+    pyotr, dmitry, nikita = who["pyotr"], who["dmitry"], who["nikita"]
+    for u in (pyotr, dmitry):  # approved payment details — the payout goes only to them
+        conn.execute("""INSERT OR IGNORE INTO payment_profiles (user_id, phone, bank, recipient, updated_at, updated_by)
+                        VALUES (?, '+79000000000', 'Сбербанк', ?, datetime('now'), 999)""",
+                     (u["id"], f"{u['last_name']} {u['first_name']}"))
+    # three months ago at the warehouse — an empty week of the seed (its outings end with the tenth week back),
+    # so the schedule's own picture (this week, the past one, the points' statistics) stays as it is; «Склад» is
+    # not a point, so the points do not count it. Tuesday was a lazy day for both: the team was given the whole
+    # plan, they made less
+    monday = week_start(day(0)) - timedelta(weeks=12)
+    week_end = monday + timedelta(days=6)
+
+    def went(user: dict, offset: int, fact: int) -> None:
+        stamp = datetime(monday.year, monday.month, monday.day, 10, 0, tzinfo=settings.tz) + timedelta(days=offset)
+        conn.execute("INSERT INTO shifts (user_id, shift_date, start_time, end_time, volume, location, status, "
+                     "created_at, updated_at, fact_volume, report_state) "
+                     "VALUES (?, ?, '10:00', '16:00', 20, 'Склад', 'active', ?, ?, ?, 'approved')",
+                     (user["id"], (monday + timedelta(days=offset)).isoformat(), stamp.isoformat(timespec="seconds"),
+                      stamp.isoformat(timespec="seconds"), fact))
+
+    for user, days in ((pyotr, ((1, 10), (2, 22), (3, 20), (5, 25))), (dmitry, ((1, 8), (2, 24), (4, 21)))):
+        for offset, fact in days:
+            went(user, offset, fact)
+    lazy_day = (monday + timedelta(days=1)).isoformat()
+    issued = conn.execute("SELECT COALESCE(SUM(volume), 0) FROM shifts WHERE shift_date = ? "
+                          "AND status NOT IN ('withdrawn','removed') AND start_time IS NOT NULL", (lazy_day,)).fetchone()[0]
+    conn.execute("INSERT INTO day_actuals (day, actual, plan, met, set_by, set_at) VALUES (?, ?, ?, 1, 999, ?) "
+                 "ON CONFLICT(day) DO UPDATE SET actual = excluded.actual, plan = excluded.plan",
+                 (lazy_day, issued, issued, datetime(monday.year, monday.month, monday.day, 20, 0, tzinfo=settings.tz)
+                  .isoformat(timespec="seconds")))
+    # the fine the payout will close: 3 units, 100 ₽ of it is the customer's fine (not for the fund)
+    finance.create(conn, owner, pyotr["id"], "fine", None, "Опоздание на смену", key(), units=3,
+                   customer_amount=100, event_date=date.fromisoformat(lazy_day))
+    # the referral: Пётр invited Никита; the first stage of the internship is confirmed (no bonus to the referrer)
+    invited_at = datetime(monday.year, monday.month, monday.day, 12, 0, tzinfo=settings.tz) - timedelta(days=20)
+    cur = conn.execute("""INSERT INTO applications (user_id, status, full_name, age, metro, min_days, training_days,
+                         communication, referrer_id, consent_at, created_at)
+                         VALUES (?, 'internship', ?, 25, 'Пионерская', 3, '[1, 3]', 8, ?, ?, ?)""",
+                        (nikita["id"], svc.full_name(nikita), pyotr["id"], invited_at.isoformat(timespec="seconds"),
+                         invited_at.isoformat(timespec="seconds")))
+    conn.execute("UPDATE users SET referrer_id = ? WHERE id = ?", (pyotr["id"], nikita["id"]))
+    recruiting.confirm_stage(conn, owner, cur.lastrowid, 1, 40, 0, key())
+    sync({"application": cur.lastrowid})
+
+    title = f"Зарплата {monday:%d.%m}–{week_end:%d.%m}"
+    choices = lambda amounts: [{"user_id": u["id"], "include": True, "amount": a} for u, a in amounts]  # noqa: E731
+    first = payouts.commit(conn, owner, title, monday, week_end, payouts.Rates.from_dict(None), None,
+                           choices(((pyotr, 11_000), (dmitry, 11_500))), [], [], key())
+    sync({"batch": first["id"]})
+    task = next(t for t in fund.tasks_view(conn, "open")["items"] if first["id"] in (t["payout_ids"] or []))
+    fund.pay_task(conn, owner, task["id"], task["left"], "Налог на лень и штраф за прошлую неделю", key())
+    # the payout is annulled after the money came in: its accruals expect nothing now — the task needs a check
+    payouts.annul(conn, owner, first["id"], "Сумма введена неверно — зафиксирую выплату заново", False, key())
+    sync({"batch": first["id"]})
+    # the same week again, with the right sums: new accruals and a new task waiting for the top-up
+    second = payouts.commit(conn, owner, title, monday, week_end, payouts.Rates.from_dict(None), None,
+                            choices(((pyotr, 12_000), (dmitry, 11_500))), [], [], key())
+    sync({"batch": second["id"]})
 
 
 def init_data() -> dict[str, str]:

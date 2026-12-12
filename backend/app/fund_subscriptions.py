@@ -270,7 +270,7 @@ def can_view(conn, user: dict, s: dict) -> bool:
 
 def rules(conn, s: dict, terms: dict | None = None) -> list[str]:
     t = terms or _terms_of(conn, s)
-    lines = [f"{t['price']} ₽ за {t['period_days']} дней"]
+    lines = [f"{t['price']} ₽ за {t['period_days']} {events._plural(t['period_days'], 'день', 'дня', 'дней')}"]
     pay = []
     if t["pay_payout"]:
         pay.append("удержанием из ближайшей выплаты")
@@ -286,7 +286,8 @@ def rules(conn, s: dict, terms: dict | None = None) -> list[str]:
     lines.append("Выдача услуги — сразу после оплаты" if t["delivery"] == "auto"
                  else "Выдача услуги — после подтверждения сотрудником")
     lines.append(f"При нехватке заработка остаток удержится следующей выплатой; если оплаты не будет "
-                 f"{t['grace_days']} дня, услуга приостановится до оплаты")
+                 f"{t['grace_days']} {events._plural(t['grace_days'], 'день', 'дня', 'дней')}, "
+                 f"услуга приостановится до оплаты")
     lines.append("Если вы не согласитесь, ничего не произойдёт")
     return lines
 

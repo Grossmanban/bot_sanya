@@ -1036,6 +1036,15 @@ def _recalc_auto(conn, a: dict, expected: int, ev: dict | None, reason: str, cha
         changes.append({"action": "accrual_recalc", "accrual": a["id"], "old": a["amount"], "new": amount})
 
 
+def _gone_reason(conn, ev: dict | None) -> str:
+    """Удержанное выплатой исчезло или уменьшилось без возврата: «Выплата аннулирована» — живой версии у
+    обязательства больше нет; «Выплата изменена» — выплата действует, но удержала меньше (правка суммы)."""
+    if ev and ev.get("payout_id"):
+        b = conn.execute("SELECT status FROM payout_batches WHERE id = ?", (ev["payout_id"],)).fetchone()
+        return "Выплата аннулирована" if b is None or b["status"] == "annulled" else "Выплата изменена"
+    return "Выплата аннулирована"
+
+
 def _sync_worker(conn, scope: dict | None) -> list[dict]:
     """Сверка фонда с фактами базы — одна транзакция (вызывается внутри transaction). Возвращает изменения."""
     s = settings(conn)
@@ -1094,10 +1103,10 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
         # живая строка
         if expected == 0:
             if kind == "subscription":
-                reason = "Возврат по подписке" if ev and ev.get("refunded") else "Выплата аннулирована"
+                reason = "Возврат по подписке" if ev and ev.get("refunded") else _gone_reason(conn, ev)
             elif kind == "collection":
                 reason = ("Взнос возвращён участнику" if ev and ev.get("refunded")
-                          else "Условие отменено" if ev and ev.get("tx_status") == "cancelled" else "Выплата аннулирована")
+                          else "Условие отменено" if ev and ev.get("tx_status") == "cancelled" else _gone_reason(conn, ev))
             elif ev is None and kind in ("lazy_tax", "company_fine") and current["payout_id"]:
                 b = _row(conn.execute("SELECT status FROM payout_batches WHERE id = ?",
                                       (current["payout_id"],)).fetchone())
@@ -1123,7 +1132,7 @@ def _sync_worker(conn, scope: dict | None) -> list[dict]:
                           "Выплата удержала оплату")
             else:
                 reason = ("Взнос возвращён участнику" if kind == "collection" else "Возврат по подписке") \
-                    if ev.get("refunded") else "Выплата аннулирована"
+                    if ev.get("refunded") else _gone_reason(conn, ev)
             _recalc_auto(conn, current, expected, ev, reason, changes)
             if current["task_id"]:
                 touched.add(current["task_id"])

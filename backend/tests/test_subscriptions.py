@@ -283,7 +283,7 @@ def test_manual_payment_needs_owner_confirmation(client, conn, notifier):
     r = client.post(f"/api/subscriptions/periods/{pid}/mark-paid", json={"idempotency_key": key()}, headers=h)
     assert r.status_code == 200
     flush(client, h)
-    assert any(chat == 999 and "сообщило об оплате" in t and "проверьте счёт" in t for chat, t, _ in notifier.sent)
+    assert any(chat == 999 and "Сообщение об оплате подписки" in t and "проверьте счёт" in t for chat, t, _ in notifier.sent)
     assert fund_subscriptions._period(conn, pid)["paid_at"] is None  # заявление — не оплата
     r = client.post(f"/api/admin/finance/subscriptions/periods/{pid}/confirm-payment",
                     json={"idempotency_key": key()}, headers=OWNER)
@@ -726,8 +726,8 @@ def test_notifications_texts_and_links(client, conn, notifier):
     client.post(f"/api/subscriptions/periods/{pid}/mark-paid", json={"idempotency_key": key()}, headers=h)
     flush(client, h)
     new = notifier.sent[before:]
-    assert any(chat == 999 and "сообщило об оплате" in t for chat, t, _ in new)
-    assert all(chat == 999 for chat, t, _ in new if "сообщило об оплате" in t)
+    assert any(chat == 999 and "Сообщение об оплате подписки" in t for chat, t, _ in new)
+    assert all(chat == 999 for chat, t, _ in new if "Сообщение об оплате подписки" in t)
     # подтверждение и выдача
     client.post(f"/api/admin/finance/subscriptions/periods/{pid}/confirm-payment",
                 json={"idempotency_key": key()}, headers=OWNER)

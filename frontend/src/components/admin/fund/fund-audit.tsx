@@ -15,8 +15,12 @@ const ENTITIES: { id: Entity; label: string }[] = [
   { id: "all", label: "Всё" }, { id: "task", label: "Пополнения" }, { id: "accrual", label: "Начисления" }, { id: "expense", label: "Расходы" },
   { id: "op", label: "Корректировки" }, { id: "reconciliation", label: "Сверки" }, { id: "settings", label: "Переключатели" },
   { id: "source", label: "Источники" }, { id: "split", label: "Распределение" }, { id: "subcategory", label: "Подкатегории" },
+  { id: "collection", label: "Сборы" }, { id: "collection_participant", label: "Участники сборов" },
+  { id: "subscription", label: "Подписки" }, { id: "subscription_member", label: "Подключения" },
+  { id: "subscription_period", label: "Периоды" },
 ];
-type Entity = "all" | "task" | "accrual" | "expense" | "op" | "reconciliation" | "settings" | "source" | "split" | "subcategory";
+type Entity = "all" | "task" | "accrual" | "expense" | "op" | "reconciliation" | "settings" | "source" | "split" | "subcategory"
+  | "collection" | "collection_participant" | "subscription" | "subscription_member" | "subscription_period";
 
 const ACTION: Record<string, string> = {
   settings: "Изменение переключателей", split: "Новое распределение", source_created: "Новый источник", source_patched: "Источник изменён",
@@ -28,11 +32,35 @@ const ACTION: Record<string, string> = {
   expense_restored: "Расход восстановлен", expense_refunded: "Возврат по расходу", expense_hidden: "Расход скрыт или показан снова",
   expense_media_added: "Фото чека добавлено", expense_media_removed: "Фото чека убрано", subcategory_created: "Новая подкатегория",
   subcategory_patched: "Подкатегория переименована", subcategory_archived: "Подкатегория в архиве", export: "Выгрузка в Excel",
+  // the fund's own work (the reconciliation) and the owner's answer to it
+  accrual_auto: "Автоматическое начисление", accrual_auto_voided: "Автоматическое начисление аннулировано",
+  accrual_recalc: "Сумма начисления пересчитана", task_check: "Задача требует проверки",
+  task_checked: "Проверено: внесённое остаётся в фонде", task_auto_closed: "Задача закрылась сама — начислений не осталось",
+  // collections
+  collection_created: "Сбор создан", collection_terms: "Условия сбора изменены", collection_updated: "Сбор изменён",
+  collection_paused: "Сбор приостановлен", collection_resumed: "Сбор возобновлён", collection_closed: "Сбор закрыт",
+  collection_annulled: "Сбор отменён", collection_media_added: "Фото сбора добавлено", collection_media_removed: "Фото сбора убрано",
+  collection_participant_invited: "Приглашение в сбор", collection_participant_joined: "Сотрудник присоединился к сбору",
+  collection_participant_approved: "Заявка на сбор одобрена", collection_participant_declined: "Заявка или приглашение отклонены",
+  collection_participant_left: "Выход из сбора", collection_participant_removed: "Участник исключён",
+  // subscriptions
+  subscription_created: "Подписка создана", subscription_terms: "Условия подписки изменены", subscription_updated: "Подписка изменена",
+  subscription_paused: "Подписка приостановлена", subscription_resumed: "Подписка возобновлена", subscription_closed: "Подписка закрыта",
+  subscription_media_added: "Фото подписки добавлено", subscription_media_removed: "Фото подписки убрано",
+  subscription_member_invited: "Приглашение к подписке", subscription_member_joined: "Сотрудник подключился",
+  subscription_member_declined: "Сотрудник отклонил подписку", subscription_member_paused: "Подключение приостановлено",
+  subscription_member_resumed: "Подключение возобновлено", subscription_member_disconnected: "Подключение отключено",
+  subscription_auto_renew: "Автопродление переключено", subscription_period_created: "Период создан",
+  subscription_period_paid: "Оплата подтверждена", subscription_period_refunded: "Возврат по подписке",
+  subscription_period_activated: "Услуга выдана", subscription_period_unpaid: "Период остался неоплаченным",
+  subscription_period_cancelled: "Отказ от периода",
 };
 const ENTITY_TITLE: Record<string, (id: number | null) => string> = {
   task: (id) => `Задача №${id}`, accrual: (id) => `Начисление №${id}`, expense: (id) => `Расход №${id}`, op: (id) => `Операция №${id}`,
   reconciliation: (id) => `Сверка №${id}`, source: (id) => `Источник №${id}`, subcategory: (id) => `Подкатегория №${id}`,
   settings: () => "Переключатели", split: () => "Распределение", export: () => "Выгрузка",
+  collection: (id) => `Сбор №${id}`, collection_participant: (id) => `Участник №${id}`,
+  subscription: (id) => `Подписка №${id}`, subscription_member: (id) => `Подключение №${id}`, subscription_period: (id) => `Период №${id}`,
 };
 /** What a field is called in a row. A key without a title (ids, lists, long texts) is not shown in a row. */
 const FIELD_TITLE: Record<string, string> = {
@@ -45,22 +73,54 @@ const FIELD_TITLE: Record<string, string> = {
   finance_mod_fines: "Модуль: налог на лень и штрафы", finance_mod_collections: "Модуль: командные сборы",
   finance_mod_notify: "Модуль: финансовые уведомления", finance_mod_analytics: "Модуль: финансовая аналитика",
   finance_reserve_target: "Целевой размер резерва", finance_big_expense: "Порог крупных расходов",
+  finance_lazy_mode: "Налог на лень — от какой суммы", finance_referral_mode: "Реферальные начисления",
+  // the reconciliation's sums
+  source_amount: "База расчёта", excess: "Внесено сверх ожидаемого", count: "Начислений", payout: "Выплата", batch: "Выплата",
+  // collections: terms and organisational fields
+  mode: "Режим", goal: "Цель", min_amount: "Минимальный взнос", max_amount: "Максимальный взнос", recommended: "Рекомендуемый",
+  allow_more: "Можно больше", deadline_at: "Срок", free_cancel_until: "Бесплатная отмена до", late_cancel: "Отмена после срока",
+  late_refund: "Возврат при поздней отмене", cancel_refund: "Возврат при отмене сбора", organizer_id: "Организатор",
+  description: "Описание", limit: "Лимит", approval: "Одобрение заявок", anonymous: "Анонимность",
+  show_participants: "Показывать участников", network_id: "Сеть",
+  // subscriptions
+  price: "Цена", period_days: "Дней в периоде", pay_payout: "Оплата из выплаты", pay_manual: "Оплата вручную",
+  payment_note: "Как оплатить вручную", grace_minutes: "Льготное окно, минут", grace_days: "Льготные дни", refund_days: "Дни на возврат",
+  refund_mode: "Режим возврата", delivery: "Выдача услуги", self_subscribe: "Самостоятельное подключение", auto_renew: "Автопродление",
+  on: "Автопродление", product: "Продукт", fund_percent: "Процент в фонд", currency: "Валюта", version: "Версия условий",
+  period: "Период", member: "Подключение", subscription: "Подписка", collection: "Сбор", participant: "Участник", user: "Человек",
+  pay_method: "Оплата", paid_by: "Подтвердил", n: "Период по счёту",
 };
 /** The order the fields are read in: first what the thing is and for how much. */
-const FIELD_ORDER = ["title", "amount", "calculated", "entered", "difference", "delta", "paid", "refunded", "fixed_amount", "percent",
-  "ops", "team", "reserve", "category", "status", "expense_date", "from", "to", "kind", "place", "media_count", "voided", "hidden", "archived",
+const FIELD_ORDER = ["title", "amount", "source_amount", "excess", "calculated", "entered", "difference", "delta", "paid", "refunded", "fixed_amount",
+  "percent", "goal", "min_amount", "max_amount", "price", "ops", "team", "reserve", "category", "status", "kind", "mode", "pay_method",
+  "paid_by", "expense_date", "from", "to", "deadline_at", "free_cancel_until", "place", "media_count", "voided", "count", "payout", "batch",
+  "period", "member", "subscription", "collection", "participant", "user", "n", "hidden", "archived",
   ...Object.keys(FIELD_TITLE).filter((k) => k.startsWith("finance_"))];
 /** Values that are words in one field and other words in another. */
 const VALUE_TITLE: Record<string, Record<string, string>> = {
-  kind: { ops: "журнал", expenses: "расходы", tasks: "задачи", audit: "аудит", custom: "свой источник", manual: "ручное пополнение" },
+  kind: {
+    ops: "журнал", expenses: "расходы", tasks: "задачи", audit: "аудит", report: "отчёт", custom: "свой источник", manual: "ручное пополнение",
+    lazy_tax: "налог на лень", company_fine: "штраф компании", referral: "реферальные начисления", collection: "сбор",
+    subscription: "подписка", target: "целевой", fixed: "фиксированный", free: "свободный",
+  },
+  mode: { voluntary: "добровольный", paid_event: "платное мероприятие" },
+  finance_lazy_mode: { withheld: "сколько недополучил", full: "по полной ставке" },
+  finance_referral_mode: { each: "за каждый этап", after_both: "одно за оба" },
+  pay_method: { payout: "из выплаты", manual: "вручную" }, paid_by: { payout: "выплата", manual: "владелец" },
+  refund_mode: { full: "вся сумма", prorated: "за неиспользованные дни" },
+  delivery: { auto: "сразу после оплаты", manual: "после подтверждения" },
+  product: { alice: "Яндекс Алиса", plus: "Яндекс Плюс" },
   place: { queue: "в очередь", task: "в задачу" },
   category: CATEGORY_TITLE,
 };
-const DATE_KEYS = new Set(["expense_date", "from", "to"]);
+const DATE_KEYS = new Set(["expense_date", "from", "to", "deadline_at", "free_cancel_until"]);
 const FLAG_KEYS = new Set(["hidden", "archived"]);
-const PCT_KEYS = new Set(["percent", "ops", "team", "reserve"]);
+/** Numbers that are the number of a thing: «Выплата: №12» */
+const ID_KEYS = new Set(["payout", "batch", "period", "member", "subscription", "collection", "participant", "user", "organizer_id", "network_id"]);
+const PCT_KEYS = new Set(["percent", "ops", "team", "reserve", "fund_percent"]);
 const SUMS = new Set(["amount", "paid", "refunded", "fixed_amount", "calculated", "entered", "difference", "delta",
-  "finance_reserve_target", "finance_big_expense", "old_amount", "new_amount"]);
+  "finance_reserve_target", "finance_big_expense", "old_amount", "new_amount", "source_amount", "excess", "goal", "min_amount",
+  "max_amount", "price"]);
 const STATUS_TITLE: Record<string, string> = { ...TASK_TITLE, ...EXPENSE_TITLE, queued: "В очереди", in_task: "В задаче", filled: "Внесено",
   void: "Аннулировано" };
 /** The same status is «Аннулирована» about a task and «Аннулирован» about an expense. */
@@ -71,10 +131,11 @@ function show(key: string, v: unknown, entity: string): string {
   if (typeof v === "boolean") return v ? "вкл" : "выкл";
   if (typeof v === "number") {
     if (FLAG_KEYS.has(key)) return v ? "да" : "нет";
+    if (ID_KEYS.has(key)) return `№${v}`;
     return PCT_KEYS.has(key) ? `${v} %` : SUMS.has(key) ? rub(v) : String(v);
   }
   if (typeof v !== "string") return JSON.stringify(v);
-  if (DATE_KEYS.has(key) && /^\d{4}-\d{2}-\d{2}$/.test(v)) return when(v);
+  if (DATE_KEYS.has(key) && /^\d{4}-\d{2}-\d{2}/.test(v)) return when(v, v.includes("T"));
   return VALUE_TITLE[key]?.[v] ?? STATUS_WORDS[entity]?.[v] ?? STATUS_TITLE[v] ?? v;
 }
 

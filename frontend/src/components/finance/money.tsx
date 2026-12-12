@@ -12,6 +12,9 @@ import { moscowToday, useAction } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { PhotoPicker, PhotoThumb } from "../report/photo";
 
+/** «1 500» — the typed digits with a space every three (as in the fund's fields). */
+const grouped = (v: string) => v.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+
 export const TYPE_META: Record<TxType, { label: string; icon: typeof Gift; sign: "+" | "−"; tone: string }> = {
   fine: { label: "Штраф", icon: Receipt, sign: "−", tone: "text-cancel" },
   bonus: { label: "Бонус", icon: Gift, sign: "+", tone: "text-go" },
@@ -86,6 +89,7 @@ export function TxRow({ tx, showName, actions, onChanged }: { tx: Tx; showName?:
             {tx.created_by ? ` · ${tx.created_by}` : ""}
             {STATUS_LABEL[tx.status] && <span className={cn("font-semibold", tx.status === "pending_admin_approval" || tx.status === "draft" ? "text-wait" : "")}> · {STATUS_LABEL[tx.status]}</span>}
             {tx.decision_comment && ` · ${tx.decision_comment}`}
+            {tx.type === "fine" && !!tx.customer_amount && ` · в т.ч. заказчику ${rub(tx.customer_amount)}`}
           </p>
         </div>
         {tx.media_url && <PhotoThumb src={tx.media_url} className="size-10 rounded-lg" />}
@@ -271,12 +275,17 @@ const QUICK_REASONS: Record<"fine" | "bonus" | "deduction", string[]> = {
   deduction: ["Форма", "Аванс", "Материалы"],
 };
 
-/** Fine / bonus / deduction for one person (ТЗ 4.1 quick actions). Trainer fines go to an owner. */
-export function TxForm({ userId, initial = "fine", onDone }: { userId: number; initial?: "fine" | "bonus" | "deduction"; onDone?: () => void }) {
+/** Fine / bonus / deduction for one person (ТЗ 4.1 quick actions). Trainer fines go to an owner. `rate` — the
+ * person's rate per piece, when the caller knows it: the owner's «штраф заказчика» is limited by the fine's sum. */
+export function TxForm({ userId, initial = "fine", rate = null, onDone }: {
+  userId: number; initial?: "fine" | "bonus" | "deduction"; rate?: number | null; onDone?: () => void;
+}) {
   const canFine = useCan("fine_direct");
   const canRequest = useCan("fine_request");
   const canBonus = useCan("bonus");
   const canMoney = useCan("money");
+  // 11.12 (фонд): only the owner's fund counts the company's part of a fine — the customer's part is subtracted
+  const canFinance = useCan("finance");
   const types = ([
     (canFine || canRequest) && "fine",
     canBonus && "bonus",
@@ -299,8 +308,12 @@ export function TxForm({ userId, initial = "fine", onDone }: { userId: number; i
   // ТЗ «Яндекс Плюс» §9: the same fine for «Яндекс Плюс»; null — for the shifts
   const [alice, setAlice] = useState<Product | null>(null);
   const [taskNo, setTaskNo] = useState("");
+  const [customer, setCustomer] = useState("");
   const { busy, run } = useAction();
   const n = Number(amount);
+  const customerSum = Number(customer);
+  // the customer's part cannot be more than the fine; without the rate the server checks it
+  const customerTooMuch = !!customer && !!rate && customerSum > n * rate;
   if (types.length === 0) return null;
 
   async function submit() {
@@ -317,7 +330,8 @@ export function TxForm({ userId, initial = "fine", onDone }: { userId: number; i
           return { tx: out.items[0], trainer: out.items[1] };
         }
         const product = type === "fine" && alice ? { product: alice, alice_task_id: taskNo ? Number(taskNo) : null } : {};
-        return { ...(await api.admin.createTx(userId, type, type === "fine" ? { units: n, ...product } : { amount: n }, reason.trim(), k, media)),
+        const customerPart = type === "fine" && customer ? { customer_amount: customerSum } : {};
+        return { ...(await api.admin.createTx(userId, type, type === "fine" ? { units: n, ...product, ...customerPart } : { amount: n }, reason.trim(), k, media)),
           trainer: undefined };
       });
       if (res && pieceMode) {
@@ -332,6 +346,7 @@ export function TxForm({ userId, initial = "fine", onDone }: { userId: number; i
         setAmount("");
         setReason("");
         setPhoto(null);
+        setCustomer("");
         onDone?.();
       }
     } catch {
@@ -388,7 +403,7 @@ export function TxForm({ userId, initial = "fine", onDone }: { userId: number; i
           )}
         </div>
       )}
-      {type === "fine" ? <FineUnits value={amount} onChange={setAmount} /> : (
+      {type === "fine" ? <FineUnits value={amount} onChange={setAmount} rate={rate} /> : (
       <div className="flex flex-wrap items-center gap-2">
         {(pieceMode ? [1, 3, 5, 10] : type === "bonus" ? [300, 500, 1000] : PRESETS).map((p) => (
           <button key={p} onClick={() => setAmount(String(p))}
@@ -400,6 +415,21 @@ export function TxForm({ userId, initial = "fine", onDone }: { userId: number; i
         <input inputMode="numeric" className={cn(input, "w-28 flex-none")} placeholder={pieceMode ? "штук" : "своя сумма"} value={amount}
                onChange={(e) => setAmount(e.target.value.replace(/\D/g, "").slice(0, 7))} />
       </div>
+      )}
+      {type === "fine" && canFinance && n > 0 && (
+        <label className="block space-y-1.5">
+          <span className="text-sm font-semibold">Из них штраф заказчика</span>
+          <span className="relative block">
+            <input inputMode="numeric" className={cn(input, "pr-10 text-right tabular")} placeholder="0" value={grouped(customer)}
+                   onChange={(e) => setCustomer(e.target.value.replace(/\D/g, "").slice(0, 7))} />
+            <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-muted-foreground">₽</span>
+          </span>
+          <span className={cn("block text-xs", customerTooMuch ? "font-semibold text-cancel" : "text-muted-foreground")}>
+            {customerTooMuch
+              ? `Больше суммы штрафа (${rub(n * (rate ?? 0))}) — уменьшите.`
+              : `Часть штрафа в пользу заказчика: в фонд компании идёт процент только с остальной суммы. Не больше суммы штрафа${rate ? ` (${rub(n * rate)})` : ""}.`}
+          </span>
+        </label>
       )}
       <div className="flex flex-wrap gap-1.5">
         {quick.map((r) => (
@@ -415,7 +445,7 @@ export function TxForm({ userId, initial = "fine", onDone }: { userId: number; i
       {type === "fine" && !canFine && <p className="text-xs text-muted-foreground">Штраф от тренера вступит в силу после одобрения администратором.</p>}
       <Button className={cn("press h-12 w-full rounded-2xl text-[15px] font-semibold", type === "bonus" && "bg-go text-white hover:bg-go/90",
         type === "fine" && "bg-cancel text-white hover:bg-cancel/90")}
-              disabled={!!busy || !n || !reason.trim()} onClick={submit}>
+              disabled={!!busy || !n || !reason.trim() || customerTooMuch} onClick={submit}>
         {busy && <LoaderCircle className="animate-spin" />}
         {n
           ? pieceMode ? `Вычет ${n} шт.` : type === "fine" ? `${canFine ? "Штраф" : "Запросить штраф"}: ${n} ед.`

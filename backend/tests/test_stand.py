@@ -419,13 +419,28 @@ def test_demo_fund(conn):
     total = conn.execute("SELECT COALESCE(SUM(delta), 0) FROM fund_ops").fetchone()[0]
     assert total > 0 and s["balances"]["total"] == total
     assert sum(s["balances"][c] for c in ("ops", "team", "reserve")) == total
-    assert (s["expected"]["queued"], s["expected"]["tasks"], s["expected"]["count"]) == (2_300, 16_700, 3)
+    # the manual story: 2 300 in the queue and 16 700 in three open tasks; 11.12 (этап 2): the automatic sources
+    # add a referral of 1 500 to the queue and the second payout's task of 310 (the first payout's task of 310
+    # was paid before the payout was annulled — it waits for a check, nothing is left to bring in)
+    assert (s["expected"]["queued"], s["expected"]["tasks"], s["expected"]["count"]) == (3_800, 17_010, 5)
     assert s["reserve_target"] == 150_000 and s["big_expense"] == 30_000 and 0 < s["reserve_progress"] < 100
     tasks = client.get("/api/admin/finance/tasks", headers=header("owner")).json()["items"]
     by = {}
     for t in tasks:
         by[t["status"]] = by.get(t["status"], 0) + 1
-    assert by == {"full": 2, "pending": 2, "partial": 1, "annulled": 1}
+    assert by == {"full": 2, "pending": 3, "partial": 1, "check": 1, "annulled": 1}
+    # the fund's own work: the task of the annulled payout needs a check, the task of the new one waits for the
+    # money, the referral stage waits in the queue; the check is closed by the owner's confirmation
+    check = next(t for t in tasks if t["status"] == "check")
+    assert (check["paid"], check["excess"], check["left"]) == (310, 310, 0)
+    waiting = [t for t in tasks if t["status"] == "pending" and t["payout_ids"]]
+    assert len(waiting) == 1 and waiting[0]["left"] == 310
+    assert [d["title"] for d in waiting[0]["detail"]] == ["Дополнительные штрафы компании", "Налог на лень"]
+    queued = client.get("/api/admin/finance/accruals?status=queued", headers=header("owner")).json()["items"]
+    assert sorted(a["kind"] for a in queued) == ["manual", "referral"]
+    r = client.post(f"/api/admin/finance/tasks/{check['id']}/check", json={"idempotency_key": svc.new_key()},
+                    headers=header("owner"))
+    assert r.status_code == 200 and r.json()["task"]["status"] == "full" and r.json()["task"]["excess"] == 0
     expenses = client.get("/api/admin/finance/expenses", headers=header("owner")).json()["items"]
     # what the screen asks by default: hidden=false leaves the hidden ones out
     assert [e["title"] for e in client.get("/api/admin/finance/expenses?hidden=false", headers=header("owner")).json()["items"]
@@ -449,7 +464,8 @@ def test_demo_fund(conn):
     assert len(page["items"]) == 3 and page["total"] == 11 and page["enabled"] is True
     assert page["sums"]["posted"]["count"] == 7
     tasks = client.get("/api/admin/finance/tasks?status=open", headers=header("owner")).json()
-    assert tasks["total"] == 3 and all(t["left"] > 0 for t in tasks["items"])
+    assert tasks["total"] == 4  # the check of the annulled payout's task is closed above
+    assert all(t["left"] > 0 for t in tasks["items"])
     recs = client.get("/api/admin/finance/reconciliations", headers=header("owner")).json()["items"]
     assert len(recs) == 2 and recs[0]["difference"] == -350 and recs[1]["difference"] == 0
     assert conn.execute("SELECT COUNT(*) FROM fund_audit").fetchone()[0] > 30

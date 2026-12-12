@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import dynamic from "next/dynamic";
 import {
   CalendarCheck, CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
-  Lock, MapPin, Megaphone, PhoneCall, RefreshCw, Search, Settings, Swords, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
+  Lock, MapPin, Megaphone, PhoneCall, PiggyBank, RefreshCw, Search, Settings, Swords, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -367,10 +367,11 @@ function Count({ n, active, red }: { n: number; active: boolean; red: boolean })
 const SECTION_ICON: Partial<Record<Section, LucideIcon>> = {
   team: Users, calllist: PhoneCall, onboarding: GraduationCap, reports: FileText, discipline: TriangleAlert, day: CalendarDays,
   actual: CalendarCheck, limits: Lock, payouts: Wallet, penalties: Wallet, events: Trophy, goals: Target, duels: Swords,
-  assign: MapPin, analytics: TrendingUp, broadcast: Megaphone, settings: Settings,
+  assign: MapPin, analytics: TrendingUp, broadcast: Megaphone, settings: Settings, fund: PiggyBank,
 };
 const SHORT: Partial<Record<Section, string>> = { assign: "Точки", analytics: "Аналитика", broadcast: "Рассылка", settings: "Настройки" };
-const HOME: Section[] = ["team", "calllist", "assign", "day", "reports", "payouts", "analytics", "broadcast", "settings"];
+/** 11.12: «Фонд» — the owner's money; the tile shows only to the owner (the section is closed to the rest) */
+const HOME: Section[] = ["team", "calllist", "assign", "day", "reports", "payouts", "fund", "analytics", "broadcast", "settings"];
 const EMOJI = /^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+\s*/u;
 
 /** 10.12 (этап 4 дорожной карты): поиск на главной руководителя — раздел по названию, человек по имени или
@@ -511,14 +512,17 @@ function DecisionsSection({ counts, visible, onOpen, tabLabel, me, caps, onChang
       {quick.length > 0 && (
         <section className="space-y-3">
           <h2 className="font-display text-xl font-semibold">Перейти</h2>
-          {/* 10.12: nine tiles (with «Обзвон») make three even rows of three; eight — two rows of four */}
+          {/* 10.12: nine tiles (with «Обзвон») make three even rows of three; eight — two rows of four. 11.12: with
+              «Фонд» the owner has ten — the last tile takes the row's remaining width instead of hanging alone */}
           <div className={cn("grid gap-2", quick.length % 4 === 0 ? "grid-cols-4" : "grid-cols-3")}>
-            {quick.map((id) => {
+            {quick.map((id, i) => {
               const Icon = SECTION_ICON[id] ?? LayoutGrid;
               const n = sectionCount(counts, id);
+              const alone = i === quick.length - 1 && quick.length % (quick.length % 4 === 0 ? 4 : 3) === 1;
               return (
                 <button key={id} onClick={() => { tapHaptic(); onOpen(id); }}
-                        className="press flex flex-col items-center gap-1.5 rounded-2xl bg-card px-1 py-3 shadow-lift hover:bg-muted/60">
+                        className={cn("press flex flex-col items-center gap-1.5 rounded-2xl bg-card px-1 py-3 shadow-lift hover:bg-muted/60",
+                                      alone && (quick.length % 4 === 0 ? "col-span-4" : "col-span-3"))}>
                   <span className="relative grid size-11 place-items-center rounded-2xl bg-primary/10 text-foreground">
                     <Icon className="size-5" />
                     {n > 0 && (

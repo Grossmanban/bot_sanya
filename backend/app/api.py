@@ -5319,7 +5319,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             m = fund_subscriptions.fund._get(conn, "subscription_members", p["member_id"], "Подключение")
             s = fund_subscriptions._get(conn, m["subscription_id"])
             fund_subscriptions._notify_owners(conn, notifier,
-                                              f"{svc.full_name(user)} сообщило об оплате подписки «{s['title']}» — "
+                                              f"Сообщение об оплате подписки «{s['title']}» от {svc.full_name(user)} — "
                                               f"проверьте счёт и подтвердите.", s)
         return card
 

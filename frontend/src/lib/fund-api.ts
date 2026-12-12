@@ -8,10 +8,16 @@ export type FundModuleKey = "finance_mod_calc" | "finance_mod_payouts" | "financ
   | "finance_mod_referrals" | "finance_mod_fines" | "finance_mod_collections" | "finance_mod_notify" | "finance_mod_analytics";
 export type FundTaskStatus = "pending" | "partial" | "full" | "check" | "adjusted" | "annulled";
 export type FundAccrualStatus = "queued" | "in_task" | "filled" | "void";
-export type FundSourceKind = "manual" | "custom" | "subscription" | "referral" | "lazy_tax" | "company_fine";
+/** `lazy_tax`, `company_fine`, `referral`, `collection`, `subscription` — the automatic ones: their accruals are made
+ * by the reconciliation with what has already happened in the bot (payouts, fines, onboarding stages) */
+export type FundAutoKind = "lazy_tax" | "company_fine" | "referral" | "collection" | "subscription";
+export type FundSourceKind = "manual" | "custom" | "subscription" | "referral" | "lazy_tax" | "company_fine" | "collection";
 export type FundOpKind = "inflow" | "expense" | "refund" | "correction" | "annul";
 export type FundExpenseStatus = "draft" | "planned" | "posted" | "annulled" | "partial_refund" | "refunded";
-export type FundExportKind = "ops" | "expenses" | "tasks" | "audit";
+/** `report` — the analytics of a period as one book (six sheets) */
+export type FundExportKind = "ops" | "expenses" | "tasks" | "audit" | "report";
+export type FundLazyMode = "withheld" | "full";
+export type FundReferralMode = "each" | "after_both";
 
 export interface FundSettings {
   finance_enabled: boolean;
@@ -25,6 +31,10 @@ export interface FundSettings {
   finance_mod_analytics: boolean;
   finance_reserve_target: number;
   finance_big_expense: number;
+  /** the base of the laziness tax: what the person really did not receive, or the pieces at the full rate */
+  finance_lazy_mode: FundLazyMode;
+  /** referrals: an accrual for every confirmed stage, or one when stage 2 is confirmed */
+  finance_referral_mode: FundReferralMode;
 }
 
 export interface FundSplit {
@@ -64,6 +74,8 @@ export interface FundDetail {
   title: string;
   count: number;
   amount: number;
+  /** the line of collections carries the budget of the targeted collection, if it has one */
+  category?: FundCategory | null;
 }
 
 export interface FundPayment {
@@ -104,6 +116,8 @@ export interface FundAccrual {
   status: FundAccrualStatus;
   task_id: number | null;
   paid: number;
+  /** paid more than the event now expects (the payout changed or the money was returned after the top-up) */
+  excess: number;
   created_at: string;
   voided_at: string | null;
   void_reason: string | null;
@@ -111,6 +125,11 @@ export interface FundAccrual {
   user_name: string | null;
   left: number;
   changes: FundAccrualChange[];
+  /** accruals of collections and subscriptions know their own one */
+  collection_id?: number | null;
+  collection_title?: string | null;
+  subscription_id?: number | null;
+  subscription_title?: string | null;
 }
 
 export interface FundTask {
@@ -121,6 +140,10 @@ export interface FundTask {
   detail: FundDetail[] | null;
   payout_ids: number[] | null;
   merged_into: number | null;
+  /** the budget of a targeted collection's top-up (one journal line there); null — by the percentages */
+  category: FundCategory | null;
+  /** the sum of `excess` over the live accruals — more than zero means the task needs a check */
+  excess: number;
   created_at: string;
   updated_at: string;
   closed_at: string | null;
@@ -229,7 +252,8 @@ export interface FundSummary {
   reserve_target: number;
   reserve_progress: number;
   big_expense: number;
-  month: { in: number; out: number; in_year: number };
+  /** `refunds` — the expenses of the month returned */
+  month: { in: number; out: number; in_year: number; refunds: number };
   last_reconciliation: FundReconciliation | null;
   recent_ops: FundOp[];
   open_tasks: FundTask[];
@@ -303,6 +327,8 @@ export const fund = {
     post<{ task: FundTask; payment: FundPayment }>(`${BASE}/tasks/${id}/pay`, { amount, comment, idempotency_key: key }),
   annulTask: (id: number, reason: string, key: string) =>
     post<{ task: FundTask }>(`${BASE}/tasks/${id}/annul`, { reason, idempotency_key: key }),
+  /** «Проверено: внесённое остаётся в фонде» — closes the check of a task (only for the `check` status) */
+  checkTask: (id: number, key: string) => post<{ task: FundTask }>(`${BASE}/tasks/${id}/check`, { idempotency_key: key }),
   accruals: (q: { status?: FundAccrualStatus; kind?: string; task_id?: number } = {}) =>
     request<{ items: FundAccrual[]; total: number; enabled: boolean }>(`${BASE}/accruals${query({ ...q, limit: 200 })}`),
   addAccrual: (source_id: number, amount: number, comment: string | null, place: "queue" | "task", key: string) =>

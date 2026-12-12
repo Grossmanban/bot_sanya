@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Ban, Combine, LoaderCircle, Plus, Upload } from "lucide-react";
+import { Ban, CircleCheck, Combine, LoaderCircle, Plus, TriangleAlert, Upload } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
@@ -28,6 +28,9 @@ function detailText(t: FundTask) {
 function face(t: FundTask): number {
   return t.status === "annulled" && t.paid === 0 && t.amount === 0 ? (t.detail ?? []).reduce((s, d) => s + d.amount, 0) : t.amount;
 }
+
+/** A task that needs a check (the payout changed after the top-up): the sum the event expects now. */
+const expectedNow = (t: FundTask) => Math.max(0, t.amount - t.excess);
 
 /** A confirmation that needs a reason (it goes to the audit). */
 function ReasonDialog({ open, title, text, action, success, onClose, onConfirm }: {
@@ -225,8 +228,45 @@ function AdjustDialog({ accrual, onClose, onDone }: { accrual: FundAccrual | nul
   );
 }
 
-/** Two or more tasks without payments become one — the breakdown of every one is kept. */
-function MergeDialog({ task, others, onClose, onDone }: { task: FundTask | null; others: FundTask[]; onClose: () => void; onDone: () => Promise<void> }) {
+/** «Проверено: внесённое остаётся в фонде» — the owner has looked at a task where more came in than the event
+ * expects now. The confirmation closes the check; it moves no money and returns nothing by itself. */
+function CheckDialog({ task, onClose, onDone }: { task: FundTask | null; onClose: () => void; onDone: () => Promise<void> }) {
+  const { busy, run } = useAction();
+  return (
+    <AlertDialog open={!!task} onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+      <AlertDialogContent className="rounded-3xl">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="font-display">Проверено: внесённое остаётся в фонде?</AlertDialogTitle>
+          <AlertDialogDescription className="text-left">
+            Внесено {rub(task?.paid ?? 0)}, ожидается теперь {rub(task ? expectedNow(task) : 0)}. Разница{" "}
+            {rub(task?.excess ?? 0)} остаётся в фонде, задача станет пополненной.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <p className="text-sm text-muted-foreground">
+          Система не проверяет банковский перевод и не возвращает деньги сама. Если лишнее уже забрали со счёта,
+          запишите это корректировкой в журнале.
+        </p>
+        <AlertDialogFooter>
+          <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+          <AlertDialogAction className="rounded-xl" disabled={!!busy || !task}
+                              onClick={async (e) => {
+                                e.preventDefault();
+                                try {
+                                  if (await run("check", (k) => fund.checkTask(task!.id, k), "Проверка закрыта — внесённое остаётся в фонде")) {
+                                    onClose();
+                                    await onDone();
+                                  }
+                                } catch { /* toast shown */ }
+                              }}>
+            {busy === "check" && <LoaderCircle className="animate-spin" />} Проверено
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+/** Two or more tasks without payments become one — the breakdown of every one is kept. */function MergeDialog({ task, others, onClose, onDone }: { task: FundTask | null; others: FundTask[]; onClose: () => void; onDone: () => Promise<void> }) {
   const [picked, setPicked] = useState<number[]>([]);
   const { busy, run } = useAction();
   const shut = () => { setPicked([]); onClose(); };
@@ -282,12 +322,16 @@ function TaskView({ id, enabled, onBack, onChanged }: { id: number; enabled: boo
   const [annulling, setAnnulling] = useState(false);
   const [merging, setMerging] = useState(false);
   const [adjusting, setAdjusting] = useState<FundAccrual | null>(null);
+  const [checking, setChecking] = useState(false);
   const done = async () => { await reload(); await onChanged(); };
   if (!data) return <Loading />;
   const t = data;
   const open = TASK_OPEN.includes(t.status);
   const can = open && enabled;
-  const comment = t.status === "annulled" ? "Аннулирована — невнесённой части больше не ждут"
+  // the payout changed after the money came in: the task waits for the owner's look, not for a new top-up
+  const needsCheck = t.status === "check" && t.excess > 0;
+  const comment = t.status === "check" ? "Внесено больше, чем ожидается теперь, — проверьте"
+    : t.status === "annulled" ? "Аннулирована — невнесённой части больше не ждут"
     : t.status === "adjusted" ? "Невнесённая часть аннулирована, внесённое осталось в фонде"
     : t.status === "full" ? "Пополнена полностью" : null;
   return (
@@ -304,13 +348,13 @@ function TaskView({ id, enabled, onBack, onChanged }: { id: number; enabled: boo
         <Progress value={t.paid} max={face(t) || 1} className="mt-4 bg-white/15" bar="bg-go" />
         <div className="mt-2 flex justify-between text-sm">
           <span className="text-hero-muted">Внесено <span className="font-semibold text-hero-foreground tabular">{rub(t.paid)}</span></span>
-          <span className={cn("font-semibold tabular", open && t.left > 0 ? "text-wait" : "text-hero-muted")}>
-            {open ? `Осталось ${rub(t.left)}` : comment ?? ""}
+          <span className={cn("font-semibold tabular", open && (t.left > 0 || t.status === "check") ? "text-wait" : "text-hero-muted")}>
+            {open && t.status !== "check" ? `Осталось ${rub(t.left)}` : t.status === "check" ? "Ждёт проверки" : comment ?? ""}
           </span>
         </div>
         <p className="mt-3 text-sm text-hero-muted">Создана {when(t.created_at, true)}</p>
         {comment && <p className="mt-1 text-sm text-hero-muted">{comment}</p>}
-        {can && (
+        {can && !needsCheck && (
           <div className="mt-4 flex flex-wrap gap-2">
             <Button className="press h-11 rounded-xl bg-white px-4 text-[15px] font-semibold text-hero hover:bg-white/90" onClick={() => { tapHaptic(); setPaying(true); }}>
               <Upload /> Деньги внесены
@@ -322,6 +366,31 @@ function TaskView({ id, enabled, onBack, onChanged }: { id: number; enabled: boo
           </div>
         )}
       </section>
+      {t.status === "check" && (
+        <section className="space-y-3 rounded-3xl bg-wait-soft p-5">
+          <p className="flex items-center gap-2 font-semibold text-wait"><TriangleAlert className="size-5 shrink-0" /> Требует проверки</p>
+          <p className="text-sm text-muted-foreground">
+            После взноса ожидаемая сумма уменьшилась — выплата изменилась или деньги вернули. Внесено{" "}
+            <span className="font-semibold text-foreground tabular">{rub(t.paid)}</span>, ожидается теперь{" "}
+            <span className="font-semibold text-foreground tabular">{rub(expectedNow(t))}</span>
+            {t.excess > 0 && <> — на <span className="font-semibold text-foreground tabular">{rub(t.excess)}</span> больше, чем нужно было вносить</>}.
+          </p>
+          <p className="text-sm text-muted-foreground">
+            Внесённое не переписывается: деньги уже в фонде. Решите, что с разницей, — подтверждение ниже закроет проверку.
+          </p>
+          {enabled && (
+            <>
+              <Button className="press h-12 w-full rounded-2xl" onClick={() => { tapHaptic(); setChecking(true); }}>
+                <CircleCheck /> Проверено: внесённое остаётся в фонде
+              </Button>
+              <Button variant="ghost" className="press h-11 w-full rounded-2xl text-muted-foreground hover:text-cancel"
+                      onClick={() => { tapHaptic(); setAnnulling(true); }}>
+                <Ban /> Аннулировать остаток
+              </Button>
+            </>
+          )}
+        </section>
+      )}
       {can && t.paid === 0 && (others.data?.length ?? 0) > 0 && (
         <Button variant="outline" className="press h-11 w-full rounded-2xl" onClick={() => setMerging(true)}>
           <Combine /> Объединить с другой задачей
@@ -334,6 +403,9 @@ function TaskView({ id, enabled, onBack, onChanged }: { id: number; enabled: boo
               <div className="flex items-start gap-3">
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{a.source?.title ?? "Начисление"}</span>
+                  {(a.collection_title ?? a.subscription_title) && (
+                    <span className="block text-xs text-muted-foreground">{a.collection_title ?? a.subscription_title}</span>
+                  )}
                   <span className="block text-xs text-muted-foreground">
                     Начисление №{a.id}{a.user_name ? ` · ${a.user_name}` : ""} · {when(a.created_at)}
                   </span>
@@ -344,6 +416,11 @@ function TaskView({ id, enabled, onBack, onChanged }: { id: number; enabled: boo
                 </span>
               </div>
               {a.paid > 0 && a.status !== "filled" && <p className="mt-1 text-xs text-muted-foreground">Из них внесено {rub(a.paid)}</p>}
+              {a.excess > 0 && (
+                <p className="mt-1 text-xs font-semibold text-wait">
+                  Внесено больше ожидаемого на {rub(a.excess)}{a.changes.length > 0 ? ` — ${a.changes[a.changes.length - 1].reason ?? ""}` : ""}
+                </p>
+              )}
               {a.void_reason && <p className="mt-1 text-xs text-muted-foreground">Аннулировано: {a.void_reason}</p>}
               {a.changes.length > 0 && (
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -392,6 +469,7 @@ function TaskView({ id, enabled, onBack, onChanged }: { id: number; enabled: boo
                     onConfirm={(reason, k) => fund.annulTask(t.id, reason, k).then(() => done())} />
       <MergeDialog task={merging ? t : null} others={others.data ?? []} onClose={() => setMerging(false)} onDone={async () => { await onChanged(); onBack(); }} />
       <AdjustDialog accrual={adjusting} onClose={() => setAdjusting(null)} onDone={done} />
+      <CheckDialog task={checking ? t : null} onClose={() => setChecking(false)} onDone={done} />
     </div>
   );
 }
@@ -490,6 +568,11 @@ export function FundTasks({ entry = null, enabled, onChanged }: {
                   Внесено <span className="font-semibold text-foreground tabular">{rub(t.paid)}</span>
                   {t.left > 0 && <> · осталось <span className="font-semibold text-foreground tabular">{rub(t.left)}</span></>}
                 </span>
+                {t.status === "check" && (
+                  <span className="mt-1.5 flex items-center gap-1.5 text-sm font-semibold text-wait">
+                    <TriangleAlert className="size-4 shrink-0" /> Требует проверки{t.excess > 0 ? ` — внесено на ${rub(t.excess)} больше ожидаемого` : ""}
+                  </span>
+                )}
                 <span className="mt-2 block text-xs text-muted-foreground">{detailText(t)} · {when(t.created_at)}</span>
               </button>
             </li>
