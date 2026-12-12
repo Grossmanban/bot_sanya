@@ -114,9 +114,10 @@ export function PayoutsSection() {
 }
 
 function periodPresets(today: string) {
-  // 09.12: только «Прошлая неделя» (пн–вс) — половины месяца убраны по просьбе владельца
-  const lastMon = addDays(today, -((parseDay(today).weekday + 6) % 7) - 7);
-  return [{ label: "Прошлая неделя", from: lastMon, to: addDays(lastMon, 6), title: true }];
+  // 09.12: только «Прошлая неделя» (пн–вс) — половины месяца убраны по просьбе владельца.
+  // weekday у parseDay уже 0 = понедельник; неделя может переходить через месяц (30.11–06.12)
+  const lastMon = addDays(today, -parseDay(today).weekday - 7);
+  return [{ label: "Прошлая неделя", from: lastMon, to: addDays(lastMon, 6) }];
 }
 
 function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolean; onClose: (id?: number) => void }) {
@@ -124,9 +125,17 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   const presets = periodPresets(today);
   const nets = useLoad(() => api.admin.networks(), []);
   const [step, setStep] = useState(1);
-  const [title, setTitle] = useState(`Зарплата ${ddmm(presets[0].from)}–${ddmm(presets[0].to)}`);
+  const autoTitle = (f: string, t: string) => `Зарплата ${ddmm(f)}–${ddmm(t)}`;
+  const [title, setTitle] = useState(autoTitle(presets[0].from, presets[0].to));
+  // название следует за периодом, пока владелец не вписал своё; пресет возвращает автоназвание
+  const [titleTouched, setTitleTouched] = useState(false);
   const [from, setFrom] = useState(presets[0].from);
   const [to, setTo] = useState(presets[0].to);
+  const fromRef = useRef<HTMLInputElement>(null);
+  const customPeriod = !presets.some((p) => p.from === from && p.to === to);
+  const pickPeriod = (f: string, t: string) => {
+    if (f && t && !titleTouched) setTitle(autoTitle(f, t));
+  };
   const [network, setNetwork] = useState<number | null>(null);
   const [rates, setRates] = useState<PayoutRates>(defaults);
   const [rows, setRows] = useState<PayoutRow[]>([]);
@@ -259,21 +268,27 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
           <h2 className="font-display text-lg font-semibold">1. Период и ставки</h2>
           <label className="block space-y-1.5">
             <span className="text-sm text-muted-foreground">Название</span>
-            <input className={field} value={title} onChange={(e) => setTitle(e.target.value.slice(0, 100))} />
+            <input className={field} value={title} onChange={(e) => { setTitle(e.target.value.slice(0, 100)); setTitleTouched(true); }} />
           </label>
           <div className="flex flex-wrap gap-2">
             {presets.map((p) => (
-              <button key={p.label} onClick={() => { setFrom(p.from); setTo(p.to); if (p.title) setTitle(`Зарплата ${ddmm(p.from)}–${ddmm(p.to)}`); }}
+              <button key={p.label} onClick={() => { setFrom(p.from); setTo(p.to); setTitle(autoTitle(p.from, p.to)); setTitleTouched(false); }}
                       className={cn("press h-9 rounded-full px-4 text-sm font-semibold", from === p.from && to === p.to ? "bg-primary text-primary-foreground" : "bg-muted")}>
                 {p.label}
               </button>
             ))}
+            <button onClick={() => { fromRef.current?.focus(); try { fromRef.current?.showPicker(); } catch { /* WebView без showPicker */ } }}
+                    className={cn("press h-9 rounded-full px-4 text-sm font-semibold", customPeriod ? "bg-primary text-primary-foreground" : "bg-muted")}>
+              Свой период
+            </button>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <label className="space-y-1.5"><span className="text-sm text-muted-foreground">С</span>
-              <input type="date" className={field} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+              <input ref={fromRef} type="date" className={field} value={from}
+                     onChange={(e) => { setFrom(e.target.value); pickPeriod(e.target.value, to); }} /></label>
             <label className="space-y-1.5"><span className="text-sm text-muted-foreground">По</span>
-              <input type="date" className={field} value={to} onChange={(e) => setTo(e.target.value)} /></label>
+              <input type="date" className={field} value={to}
+                     onChange={(e) => { setTo(e.target.value); pickPeriod(from, e.target.value); }} /></label>
           </div>
           <label className="block space-y-1.5">
             <span className="text-sm text-muted-foreground">Сеть</span>
