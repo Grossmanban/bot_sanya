@@ -193,6 +193,9 @@ def _norm(s: str) -> str:
     return " ".join(s.lower().replace("ё", "е").split())
 
 
+BY_NAME = 0.78  # matched by the first name under a differently spelled surname
+
+
 def _score(text: str, first: str, last: str) -> float:
     """How well the photo's name fits the person. The report writes «Фамилия Имя» or «Фамилия И.»,
     the system stores «Имя Фамилия» — both orders and the surname-with-initials form count.
@@ -216,7 +219,7 @@ def _score(text: str, first: str, last: str) -> float:
         return difflib.SequenceMatcher(None, a, b).ratio()
 
     cand = max(words, key=lambda w: close(w, surname) if w[:1] == surname[:1] else -1.0)
-    if not cand or cand[:1] != surname[:1] or close(cand, surname) < 0.85:
+    if not cand or cand[:1] != surname[:1]:
         return 0.0  # «Ливанов» never matches «Иванов»: wrong surname letter
     given = re.sub(r"[^а-яa-z]", "", next((w for w in words if w != cand), ""))
     if given and name:
@@ -224,6 +227,13 @@ def _score(text: str, first: str, last: str) -> float:
             return 0.0  # «Смирнов Андрей» is not «Смирнов Кирилл»
         if len(given) > 1 and close(given, name) < 0.6:
             return 0.0
+    alike = close(cand, surname)
+    if alike < 0.85:
+        # 12.12: the sheet spells the surname differently («Галупина» in the accountant's file, «Галиуллина»
+        # in the system) — the same first letter and the exact full first name still identify the person.
+        # The score is its own: the dialog flags the pair, two such people leave the row unmatched.
+        called = re.sub(r"[^а-яa-z]", "", (_norm(first).split() or [""])[0])  # «Имя» of «Имя Отчество»
+        return BY_NAME if alike >= 0.6 and len(given) > 1 and given == called else 0.0
     return 0.8  # close enough — the dialog still shows the pair to the owner
 
 
@@ -240,6 +250,8 @@ def match_rows(conn: sqlite3.Connection, rows: list[dict], network_id: int | Non
         matched = bool(best and best[0] >= 0.75)
         if matched and best[0] == 0.85 and sum(1 for s, u in ranked[:4] if s == 0.85 and u["last_name"] == best[1]["last_name"]) > 1:
             matched = False  # «Смирнов» alone with two Смирновs in the team — the owner picks
+        if matched and best[0] == BY_NAME and sum(1 for s, u in ranked[:4] if s == BY_NAME) > 1:
+            matched = False  # two people fit by the first name under a different surname — the owner picks
         alts = [{"user_id": u["id"], "name": svc.full_name(u)} for _, u in ranked[:4]]
         if matched:
             alts = [a for a in alts if a["user_id"] != best[1]["id"]]
@@ -247,6 +259,7 @@ def match_rows(conn: sqlite3.Connection, rows: list[dict], network_id: int | Non
             **row,
             "text": row["name"],
             "matched": matched,
+            "by_name": bool(matched and best[0] == BY_NAME),
             "user_id": best[1]["id"] if best and matched else None,
             "name": svc.full_name(best[1]) if best and matched else None,
             "role": perms.role_of(best[1]) if best and matched else None,

@@ -267,7 +267,14 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
     });
     setPhotoOrder(order);
     setPhotoOpen(false); // the report stays — it can be reopened without paying for a new recognition
-    toast.success(`Подставлено ${picked.length} — проверьте суммы и «Пересчитайте»`);
+    // 12.12: строка ведомости без человека не пропадает молча — её штуки не доходят и тренеру
+    const skipped = (report?.rows ?? []).filter((_, i) => picks[i] == null);
+    if (skipped.length) {
+      toast.warning(`Подставлено ${picked.length}. Без человека ${skipped.length} ${plural(skipped.length, "строка", "строки", "строк")} ` +
+        `на ${rub(skipped.reduce((s, r) => s + r.amount, 0))} — эти суммы не попадут в выплату. «Показать распознанное» — выбрать человека.`);
+    } else {
+      toast.success(`Подставлено ${picked.length} — проверьте суммы и «Пересчитайте»`);
+    }
   }
 
   /** 12.12: сообщение сотрудникам — предпросмотр на реальном человеке и правка шаблона (как в онбординге) */
@@ -580,6 +587,8 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initi
   const chosen = report.rows
     .map((r, i) => ({ amount: r.amount, uid: pick[i] ?? null }))
     .filter((r): r is { amount: number; uid: number } => r.uid != null);
+  // 12.12: строки ведомости, оставшиеся без человека, — на виду: их суммы не попадут в выплату
+  const skipped = report.rows.filter((_, i) => pick[i] == null);
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 sm:items-center sm:p-4" onClick={onClose}>
       <section className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-card p-5 pb-24 shadow-lift sm:rounded-3xl"
@@ -607,6 +616,7 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initi
                   <span className="block truncate text-sm font-semibold">{r.text}</span>
                   <span className="block text-xs text-muted-foreground">
                     {rub(r.amount)}{r.matched ? ` → ${r.name}` : " — выберите человека или пропустите"}
+                    {r.by_name && <span className="font-semibold text-wait"> · фамилия на фото другая — проверьте, тот ли человек</span>}
                   </span>
                 </span>
                 <select className="h-9 w-40 shrink-0 rounded-lg border-0 bg-card px-2 text-sm outline-none focus:ring-2 focus:ring-ring/25"
@@ -620,6 +630,13 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initi
         </ul>
         {report.dropped.length > 0 && (
           <p className="mt-2 text-xs text-muted-foreground">Отброшено: {report.dropped.join("; ")}</p>
+        )}
+        {skipped.length > 0 && (
+          <p className="mt-2 rounded-xl bg-wait-soft px-3 py-2.5 text-sm text-wait">
+            Без человека {skipped.length} {plural(skipped.length, "строка", "строки", "строк")} на{" "}
+            {rub(skipped.reduce((s, r) => s + r.amount, 0))} — эти суммы не попадут в выплату. Человек есть в команде —
+            выберите его справа; кого в боте нет — останется вне этой выплаты.
+          </p>
         )}
         <div className="mt-4 flex flex-wrap gap-2">
           <Button className="press h-11 flex-1 rounded-xl font-semibold" disabled={!chosen.length || busy}

@@ -2001,6 +2001,8 @@ export interface ParsedReportRow {
   text: string;
   amount: number;
   matched: boolean;
+  /** 12.12: matched by the first name — the surname is spelled differently on the photo; the pair is flagged */
+  by_name?: boolean;
   user_id: number | null;
   name: string | null;
   role?: Role | null;

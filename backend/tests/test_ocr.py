@@ -86,6 +86,43 @@ def test_close_but_wrong_names_never_match(conn, make_user):
     assert out["Смирнов"]["matched"] is False                  # ambiguous: two Смирновs
 
 
+def test_differently_spelled_surname_is_found_by_the_first_name(conn, make_user):
+    """12.12 (хотфикс владельца): в ведомости «Галупина Василиса», в системе «Василиса Галиуллина». Строка оставалась
+    «не сопоставлено» — 82 шт. команды не доходили тренеру. Та же первая буква фамилии и точное полное имя
+    узнают человека; пара помечается, владелец её видит. Инициала и чужого имени для этого мало."""
+    vasilisa = make_user(first="Василиса", last="Галиуллина")
+    rows = [{"name": "Галупина Василиса", "amount": 9840}, {"name": "Галупина В.", "amount": 1},
+            {"name": "Василиса Галупина", "amount": 1}, {"name": "Воронцев Вячеслав", "amount": 720}]
+    out = {r["text"]: r for r in ocr.match_rows(conn, rows, None)}
+    found = out["Галупина Василиса"]
+    assert found["matched"] and found["user_id"] == vasilisa["id"] and found["by_name"] is True
+    assert out["Василиса Галупина"]["user_id"] == vasilisa["id"] and out["Василиса Галупина"]["by_name"] is True
+    assert out["Галупина В."]["matched"] is False        # an initial doesn't carry a different surname
+    assert out["Воронцев Вячеслав"]["matched"] is False  # no such first name in the team
+    exact = ocr.match_rows(conn, [{"name": "Галиуллина Василиса", "amount": 1}], None)[0]
+    assert exact["matched"] and exact.get("by_name") is False  # the usual exact match carries no flag
+
+
+def test_the_first_name_never_pulls_another_surname(conn, make_user):
+    """The loosened rule keeps the surname's first letter: «Ильичев Никита» (another team) is not the team's only
+    Никита Панов; «Смирнов Андрей» is not «Андрей Панов» next to «Смирнов Кирилл»."""
+    make_user(first="Никита", last="Панов")
+    make_user(first="Андрей", last="Панов")
+    make_user(first="Кирилл", last="Смирнов")
+    rows = [{"name": "Ильичев Никита", "amount": 1}, {"name": "Смирнов Андрей", "amount": 1},
+            {"name": "Ливанов Александр", "amount": 1}]
+    out = {r["text"]: r for r in ocr.match_rows(conn, rows, None)}
+    assert all(r["matched"] is False for r in out.values())
+
+
+def test_two_people_fit_by_the_first_name_the_owner_picks(conn, make_user):
+    first = make_user(first="Василиса", last="Галиуллина")
+    second = make_user(first="Василиса", last="Галиулина")
+    [row] = ocr.match_rows(conn, [{"name": "Галупина Василиса", "amount": 1}], None)
+    assert row["matched"] is False and row["user_id"] is None and row["by_name"] is False
+    assert {a["user_id"] for a in row["alternatives"]} == {first["id"], second["id"]}
+
+
 def test_the_route_requires_configuration_and_parses(conn, make_user, monkeypatch):
     owner, north, vera, ivan, petya = world(conn, make_user)
     did(conn, ivan, WEEK[0], 10)

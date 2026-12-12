@@ -105,6 +105,29 @@ def test_cancel_and_forgive_release_the_clawback(conn, make_user):
     assert bonus and bonus[0]["user_id"] == vera["id"] and bonus[0]["amount"] == 50
 
 
+def test_owners_rule_fines_cut_the_units_and_move_the_ladder(conn, make_user):
+    """12.12 (правило владельца, его примеры): 1200 ₽ по ставке 120 — 10 шт.; штраф 5 шт. — тренеру в зачёт 5 шт.
+    по ставке ступени; 750 шт. со ступенью 20 ₽ минус штраф 5 шт. — 745 шт. по 10 ₽: лестница смотрит на объём
+    после штрафов и вычетов."""
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    networks.set_rates(conn, owner, north["id"],
+                       {"ladder": [{"from": 1, "rate": 10}, {"from": 750, "rate": 20}]}, key())
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200, petya["id"]: 90_000}, {ivan["id"], petya["id"], vera["id"]})
+    assert rows[ivan["id"]]["entered_units"] == 10  # 1200 ÷ 120
+    assert rows[vera["id"]]["team_volume"] == 760 and rows[vera["id"]]["commission"] == 760 * 20  # 750 шт. → 20 ₽
+    finance.create(conn, owner, petya["id"], "fine", None, "Прогул", key(), units=5)  # 600 ₽
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200, petya["id"]: 90_000}, {ivan["id"], petya["id"], vera["id"]})
+    assert rows[petya["id"]]["entered_units"] == 750 and rows[petya["id"]]["fines"] == 600
+    assert rows[vera["id"]]["team_volume"] == 755 and rows[vera["id"]]["commission"] == 755 * 20  # 745 + 10
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {petya["id"]: 90_000}, {petya["id"], vera["id"]})
+    assert rows[vera["id"]]["team_volume"] == 745  # 750 − 5
+    assert rows[vera["id"]]["commission_detail"]["step_rate"] == 10 and rows[vera["id"]]["commission"] == 7450
+    finance.create(conn, owner, ivan["id"], "fine", None, "Опоздание", key(), units=5)  # 600 ₽
+    rows = rows_of(conn, WEEK[0], WEEK[-1], {ivan["id"]: 1200}, {ivan["id"], vera["id"]})
+    assert rows[ivan["id"]]["fines"] == 600 and rows[vera["id"]]["team_volume"] == 5
+    assert rows[vera["id"]]["commission"] == 50  # 5 шт. × 10 ₽
+
+
 def test_piece_deduction_after_payout_uses_the_paid_rate(conn, make_user):
     owner, north, vera, ivan, petya = world(conn, make_user)
     paid_week(conn, owner, north, vera, ivan)
