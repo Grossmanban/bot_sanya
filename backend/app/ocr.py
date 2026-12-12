@@ -11,6 +11,7 @@ import asyncio
 import base64
 import difflib
 import json
+import logging
 import re
 import sqlite3
 from urllib.parse import urlparse
@@ -22,17 +23,24 @@ from . import services as svc
 from .config import settings
 from .services import ServiceError
 
+log = logging.getLogger(__name__)
+
 TIMEOUT = 120  # a vision model may think for a while on a big photo
 POLL_EVERY = 2  # the opencode service answers through its inbox — we poll the session messages
+STABLE_POLLS = 2  # 12.12: the answer is taken when it has stayed the same for so many polls in a row
 MAX_ROWS = 100  # a sane report is a couple dozen lines; garbage guards the JSON size
 
 PROMPT = (
-    "Это фотография ведомости выплат. Найди строки с людьми и их суммами к выплате в рублях. "
+    "Это фотография ведомости выплат. Найди ВСЕ строки с людьми и их суммами к выплате в рублях — "
+    "по порядку сверху вниз, от первой до последней (последняя стоит прямо перед «Тренерские» или «Итого»). "
     "Верни ТОЛЬКО JSON-массив без пояснений, вида "
     '[{"name": "Фамилия Имя", "amount": 12345}] — один элемент на человека, имя как на фото (можно с инициалами), '
     "amount — целое число рублей без пробелов и символов. Игнорируй: шапку таблицы, нумерацию, колонку количества, "
     'строки «Итого»/«Всего», подписи и всё, что помечено как «тренерские» (комиссии тренеру). '
-    "Если сумму определить нельзя — не включай строку."
+    "Важно: не пропускай ни одной строки с человеком, даже если у двух строк одинаковая фамилия, одинаковые числа "
+    'или они стоят в самом низу; в каждой строке переписывай имя и фамилию именно этой строки. '
+    'Если сумму в строке определить нельзя — всё равно верни строку с "amount": null. '
+    "Перед ответом пересчитай строки с людьми на фото и проверь, что вернул столько же."
 )
 
 # double safety on top of the prompt: lines that are never a person's pay
@@ -112,6 +120,13 @@ def _assistant_text(messages: list) -> str:
     return "\n".join(t for t in texts if t)
 
 
+def _still_writing(messages: list) -> bool:
+    """12.12: an assistant message gets `time.completed` when the model has finished it — until then the table
+    may be only partly there (a message list without `time` is treated as complete, as the old clients send)."""
+    return any(m.get("type") == "assistant" and isinstance(m.get("time"), dict) and m["time"].get("completed") is None
+               for m in messages or [])
+
+
 async def _ask_opencode(data: bytes, mime: str, prompt: str = PROMPT) -> str:
     """A throw-away session: attach the photo, ask, poll for the answer, delete the session."""
     status, made = await _oc_request("POST", "/api/session", {})
@@ -129,16 +144,26 @@ async def _ask_opencode(data: bytes, mime: str, prompt: str = PROMPT) -> str:
         })
         if status not in (200, 201, 202):
             raise ServiceError(f"opencode не принял запрос (HTTP {status})", 502, "ocr_error")
-        waited = 0
+        waited, last, stable = 0, None, 0
         while waited < TIMEOUT:
             await asyncio.sleep(POLL_EVERY)
             waited += POLL_EVERY
             status, listed = await _oc_request("GET", f"/api/session/{session_id}/message")
             if status != 200 or not isinstance(listed, dict):
                 continue
-            text = _assistant_text(listed.get("data"))
-            if text.strip():
-                return text
+            data = listed.get("data")
+            text = _assistant_text(data)
+            # 12.12: the answer is taken only when the model has finished and the text has stopped changing —
+            # a table written in several parts used to be caught after the first one, and the bottom rows of
+            # the sheet never reached the wizard
+            if not text.strip() or _still_writing(data):
+                continue
+            if text == last:
+                stable += 1
+                if stable >= STABLE_POLLS:
+                    return text
+            else:
+                last, stable = text, 0
         raise ServiceError("Модель не ответила за отведённое время — попробуйте ещё раз", 504, "ocr_timeout")
     finally:
         await _oc_request("DELETE", f"/api/session/{session_id}")
@@ -159,28 +184,49 @@ def _to_rubles(raw) -> int | None:
         return None
 
 
+def _arrays(text: str) -> list[dict]:
+    """Every JSON array of objects in the reply. 12.12: the reply is a join of all the model's text parts, and a
+    table may come in several arrays (the model writes it in parts) — they are all taken, in order."""
+    decoder, out, i = json.JSONDecoder(), [], 0
+    while True:
+        start = text.find("[", i)
+        if start == -1:
+            return out
+        try:
+            value, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            i = start + 1
+            continue
+        if isinstance(value, list):
+            out += [v for v in value if isinstance(v, dict)]
+        i = max(end, start + 1)
+
+
 def parse_report(reply: str) -> tuple[list[dict], list[str]]:
-    """The model's text → ([{name, amount}], dropped lines). Tolerates ```-fences and prose around the JSON."""
+    """The model's text → ([{name, amount, no_amount}], dropped lines). Tolerates ```-fences, prose around the
+    JSON and a table written in several arrays."""
     text = re.sub(r"```(?:json)?", "", reply)
-    start, end = text.find("["), text.rfind("]")
-    if start == -1 or end <= start:
-        raise ServiceError("Модель не вернула таблицу — попробуйте фото получше", 422, "ocr_no_json")
-    try:
-        items = json.loads(text[start:end + 1])
-    except json.JSONDecodeError as exc:
-        raise ServiceError("Ответ модели не разобрать — попробуйте ещё раз", 422, "ocr_bad_json") from exc
-    if not isinstance(items, list) or len(items) > MAX_ROWS:
+    items = _arrays(text)
+    if not items:
+        # a bracket is there but no whole array — the reply was cut off or written not as a table
+        raise ServiceError("Модель не вернула таблицу — попробуйте фото получше" if "[" not in text
+                           else "Ответ модели не разобрать — попробуйте ещё раз", 422,
+                           "ocr_no_json" if "[" not in text else "ocr_bad_json")
+    if len(items) > MAX_ROWS:
         raise ServiceError("Ведомость выглядит неправдоподобно", 422, "ocr_bad_json")
     rows, dropped = [], []
     for item in items:
         name = " ".join(str(item.get("name") or "").split()) if isinstance(item, dict) else ""
         amount = _to_rubles(item.get("amount")) if isinstance(item, dict) else None
-        if not name or amount is None or amount <= 0:
+        if not name:
             continue
         if DROP_RE.search(name):
             dropped.append(name)
             continue
-        rows.append({"name": name, "amount": amount})
+        # 12.12: a row whose sum the model couldn't read stays — the owner types it in the dialog; such a row
+        # used to be thrown away together with the person
+        rows.append({"name": name, "amount": amount if amount and amount > 0 else 0,
+                     "no_amount": not (amount and amount > 0)})
     if not rows:
         raise ServiceError("На фото не нашлось строк с людьми и суммами", 422, "ocr_empty")
     return rows, dropped
@@ -273,7 +319,12 @@ async def parse_photo(conn: sqlite3.Connection, data: bytes, mime: str, network_
     if not configured():
         raise ServiceError("Распознавание не настроено: задайте OCR_BASE_URL и OCR_MODEL в .env", 409, "ocr_not_configured")
     rows, dropped = parse_report(await _ask(data, mime))
-    return {"rows": match_rows(conn, rows, network_id), "dropped": dropped}
+    out = match_rows(conn, rows, network_id)
+    # 12.12: what the model saw and whom it didn't recognise — the line to look at when «на фото людей больше»
+    log.info("payout photo: rows %d, matched %d, without a sum %d, not matched: %s", len(out),
+             sum(r["matched"] for r in out), sum(bool(r.get("no_amount")) for r in out),
+             "; ".join(r["text"] for r in out if not r["matched"]) or "—")
+    return {"rows": out, "dropped": dropped}
 
 
 # ---------------------------------------------------------------- 10.12: скриншоты качества для карьеры (LADDER)

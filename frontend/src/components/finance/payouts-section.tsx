@@ -273,13 +273,17 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
     });
     setPhotoOrder(order);
     setPhotoOpen(false); // the report stays — it can be reopened without paying for a new recognition
-    // 12.12: строка ведомости без человека не пропадает молча — её штуки не доходят и тренеру
-    const skipped = (report?.rows ?? []).filter((_, i) => picks[i] == null);
+    // 12.12: строка ведомости без человека или без суммы не пропадает молча — её штуки не доходят и тренеру
+    const appliedUids = new Set(picked.map((p) => p.user_id));
+    const skipped = (report?.rows ?? []).filter((_, i) => {
+      const uid = picks[i];
+      return uid == null || !appliedUids.has(uid);
+    });
     if (skipped.length) {
-      toast.warning(`Подставлено ${picked.length}. Без человека ${skipped.length} ${plural(skipped.length, "строка", "строки", "строк")} ` +
-        `на ${rub(skipped.reduce((s, r) => s + r.amount, 0))} — эти суммы не попадут в выплату. «Показать распознанное» — выбрать человека.`);
+      toast.warning(`Подставлено ${picked.length}, не попадут в выплату ${skipped.length} ` +
+        `${plural(skipped.length, "строка", "строки", "строк")} (без человека или без суммы). «Показать распознанное» — исправить.`);
     } else {
-      toast.success(`Подставлено ${picked.length} — проверьте суммы и «Пересчитайте»`);
+      toast.success(`Подставлено ${picked.length} — проверьте суммы: на фото людей должно быть столько же`);
     }
   }
 
@@ -590,24 +594,44 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initi
   // 12.12: ручные подсказки «кто есть кто» живут в мастере до конца выплаты — при повторном открытии они на месте
   const [pick, setPick] = useState<Record<number, number | null>>(
     () => initialPicks ?? Object.fromEntries(report.rows.map((r, i) => [i, r.user_id])));
-  const chosen = report.rows
-    .map((r, i) => ({ amount: r.amount, uid: pick[i] ?? null }))
-    .filter((r): r is { amount: number; uid: number } => r.uid != null);
-  // 12.12: строки ведомости, оставшиеся без человека, — на виду: их суммы не попадут в выплату
-  const skipped = report.rows.filter((_, i) => pick[i] == null);
+  // 12.12: сумму, которую модель не разобрала, владелец вписывает прямо здесь — строка больше не теряется
+  const [typed, setTyped] = useState<Record<number, string>>({});
+  // 12.12: один человек — одна строка. Модель может повторить в соседней строке имя из строки выше; вторая
+  // такая строка не подставляется, пока владелец не решит, кто в ней
+  const firstOf: Record<number, number> = {};
+  report.rows.forEach((_, i) => {
+    const uid = pick[i];
+    if (uid != null && !(uid in firstOf)) firstOf[uid] = i;
+  });
+  const applied = report.rows
+    .map((r, i) => {
+      const uid = pick[i] ?? null;
+      return { amount: r.no_amount ? Number(typed[i]) || 0 : r.amount, uid, twin: uid != null && firstOf[uid] !== i };
+    })
+    .filter((r) => r.uid != null && !r.twin && r.amount > 0);
+  const chosen = applied.map((r) => ({ amount: r.amount, uid: r.uid as number }));
+  const appliedUids = new Set(chosen.map((r) => r.uid));
+  // 12.12: строки ведомости, которые не попадут в выплату, — на виду
+  const skipped = report.rows.filter((_, i) => {
+    const uid = pick[i];
+    return uid == null || !appliedUids.has(uid);
+  });
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 sm:items-center sm:p-4" onClick={onClose}>
       <section className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-card p-5 pb-24 shadow-lift sm:rounded-3xl"
                onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-2">
-          <h3 className="font-display text-lg font-semibold">Распознано с фото</h3>
+          <h3 className="font-display text-lg font-semibold">
+            Распознано с фото — {report.rows.length} {plural(report.rows.length, "строка", "строки", "строк")}
+          </h3>
           <button aria-label="Закрыть" onClick={onClose} className="press grid size-9 shrink-0 place-items-center rounded-full bg-muted">
             <X className="size-4" />
           </button>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
-          Проверьте, кто есть кто (несопоставленные подсвечены — выберите человека). Подставятся только строки
-          с выбранным человеком; суммы можно поправить потом в списке.
+          Сверьте число строк с фото. Если людей на фото больше — нажмите «Другое фото» (снимите ближе и чётче)
+          или впишите суммы вручную в списке. Проверьте, кто есть кто (несопоставленные подсвечены — выберите человека);
+          суммы можно поправить потом в списке.
         </p>
         <ul className="mt-3 space-y-2">
           {report.rows.map((r, i) => {
@@ -616,14 +640,30 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initi
               .concat(r.user_id != null && r.name ? [[r.user_id, r.name] as [number, string]] : [])
               .concat(r.alternatives.map((a) => [a.user_id, a.name] as [number, string]))
               .concat(people.map((p) => [p.user_id, p.name] as [number, string]))).entries()];
+            const uid = pick[i] ?? null;
+            const twin = uid != null && firstOf[uid] !== i;
             return (
-              <li key={i} className={cn("flex items-center gap-2 rounded-2xl px-3 py-2", pick[i] != null ? "bg-muted/60" : "bg-wait-soft")}>
+              <li key={i} className={cn("flex items-center gap-2 rounded-2xl px-3 py-2", uid != null && !twin ? "bg-muted/60" : "bg-wait-soft")}>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold">{r.text}</span>
                   <span className="block text-xs text-muted-foreground">
-                    {rub(r.amount)}{r.matched ? ` → ${r.name}` : " — выберите человека или пропустите"}
+                    {r.no_amount ? <span className="font-semibold text-wait">сумма не распознана</span> : rub(r.amount)}
+                    {r.matched ? ` → ${r.name}` : " — выберите человека или пропустите"}
                     {r.by_name && <span className="font-semibold text-wait"> · фамилия на фото другая — проверьте, тот ли человек</span>}
                   </span>
+                  {twin && (
+                    <span className="block text-xs font-semibold text-wait">
+                      Этот человек уже выбран в другой строке — проверьте, кто здесь, или пропустите
+                    </span>
+                  )}
+                  {r.no_amount && (
+                    <label className="mt-1.5 flex items-center gap-2 text-xs">
+                      <span className="shrink-0 font-semibold text-wait">Впишите сумму, ₽</span>
+                      <input inputMode="numeric" aria-label="Сумма вручную" placeholder="впишите" value={typed[i] ?? ""}
+                             onChange={(e) => setTyped({ ...typed, [i]: e.target.value.replace(/\D/g, "").slice(0, 8) })}
+                             className="h-8 w-28 rounded-lg border-0 bg-card px-2 text-right text-sm font-semibold tabular outline-none focus:ring-2 focus:ring-ring/25" />
+                    </label>
+                  )}
                 </span>
                 <select className="h-9 w-40 shrink-0 rounded-lg border-0 bg-card px-2 text-sm outline-none focus:ring-2 focus:ring-ring/25"
                         value={pick[i] ?? ""} onChange={(e) => setPick({ ...pick, [i]: e.target.value ? Number(e.target.value) : null })}>
@@ -639,9 +679,8 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initi
         )}
         {skipped.length > 0 && (
           <p className="mt-2 rounded-xl bg-wait-soft px-3 py-2.5 text-sm text-wait">
-            Без человека {skipped.length} {plural(skipped.length, "строка", "строки", "строк")} на{" "}
-            {rub(skipped.reduce((s, r) => s + r.amount, 0))} — эти суммы не попадут в выплату. Человек есть в команде —
-            выберите его справа; кого в боте нет — останется вне этой выплаты.
+            Не попадут в выплату {skipped.length} {plural(skipped.length, "строка", "строки", "строк")} — без человека
+            или без суммы. Человек есть в команде — выберите его справа; кого в боте нет — он останется вне этой выплаты.
           </p>
         )}
         <div className="mt-4 flex flex-wrap gap-2">
@@ -794,6 +833,10 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
             {ROLE_TITLES[row.role]}{row.network ? ` · ${row.network}` : ""}
             {(row.plan_volume || row.personal_volume || row.paid_volume) ? ` · за период: план ${row.plan_volume ?? 0} / сделано ${row.personal_volume} / оплачено ${row.paid_volume ?? 0} шт.` : ""}
           </p>
+          {/* 12.12: человек работал по отчётам, а суммы ему нет — строка, которую легко потерять после «Подставить» */}
+          {!amount && !!row.personal_volume && (
+            <p className="text-xs font-semibold text-wait">По отчётам за период сделано {row.personal_volume} шт. — суммы нет</p>
+          )}
           <p className={cn("text-xs", row.bank ? "text-muted-foreground" : "font-semibold text-wait")}>
             {row.bank ? `${row.bank}, ${row.phone}` : "Реквизиты не заполнены"}
           </p>

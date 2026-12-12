@@ -31,11 +31,70 @@ def test_parse_report_cleans_the_model_reply():
         {"name": "Без суммы", "amount": "—"},
     ], "\nЕсли что-то непонятно — напишите.")
     rows, dropped = ocr.parse_report(reply)
-    assert [(r["name"], r["amount"]) for r in rows] == [("Петров И.", 4950), ("Петрова Вера", 1200)]
+    # 12.12: a row whose sum the model couldn't read stays in the dialog (the owner types it) instead of vanishing
+    assert [(r["name"], r["amount"]) for r in rows] == [("Петров И.", 4950), ("Петрова Вера", 1200), ("Без суммы", 0)]
+    assert [r["no_amount"] for r in rows] == [False, False, True]
     assert dropped == ["Тренерские (Петрова)", "Итого"]  # «тренерские» and totals never reach the wizard
     with pytest.raises(svc.ServiceError) as e:
         ocr.parse_report("модель сходила с ума, массива нет")
     assert e.value.code == "ocr_no_json"
+    with pytest.raises(svc.ServiceError) as e:
+        ocr.parse_report('[{"name": "Иван Петров", "amount": 1200}, {"name": "Вера Петр')  # the reply was cut off
+    assert e.value.code == "ocr_bad_json"
+    with pytest.raises(svc.ServiceError) as e:
+        ocr.parse_report('[{"name": "", "amount": 100}]')
+    assert e.value.code == "ocr_empty"  # no person at all
+
+
+def test_a_table_written_in_parts_is_taken_whole():
+    """12.12 (хотфикс владельца: «подставило 9 из 13»): the reply is a join of the model's text parts — a table
+    that came in two arrays is read as one, in order; the bottom rows are no longer lost."""
+    reply = ("Вот первая часть:\n```json\n" + json.dumps([{"name": "Павлова Софья", "amount": "4200"}], ensure_ascii=False)
+             + "\n```\nи остальное:\n" + json.dumps([{"name": "Смирнов Кирилл", "amount": "11880"},
+                                                        {"name": "Федорова Милана", "amount": None}], ensure_ascii=False))
+    rows, dropped = ocr.parse_report(reply)
+    assert [(r["name"], r["amount"], r["no_amount"]) for r in rows] == [
+        ("Павлова Софья", 4200, False), ("Смирнов Кирилл", 11880, False), ("Федорова Милана", 0, True)]
+    assert dropped == []
+
+
+def test_the_answer_is_taken_only_when_the_model_has_finished(monkeypatch):
+    """12.12: an unfinished assistant message (no time.completed) and a text that is still changing are not
+    taken — the table used to be caught after its first part."""
+    import asyncio
+    from types import SimpleNamespace
+
+    calls = []
+
+    def assistant(text, done=True):
+        return {"type": "assistant", "time": {"created": 1, "completed": 2 if done else None},
+                "content": [{"type": "text", "text": text}]}
+
+    async def fake_oc_request(method, path, body=None):
+        calls.append(path)
+        if (method, path) == ("POST", "/api/session"):
+            return 200, {"data": {"id": "ses_1"}}
+        if path.endswith("/prompt"):
+            return 200, {"data": {"id": "msg_1"}}
+        if path.endswith("/message"):
+            n = len([c for c in calls if c.endswith("/message")])
+            if n == 1:  # the first part is ready, the second is still being written
+                return 200, {"data": [assistant(fake_reply([{"name": "A A", "amount": 1}]), done=True),
+                                      assistant('[{"name": "B B", "amount": 2', done=False)]}
+            if n == 2:  # both are ready — the text is not trusted until it stays the same
+                return 200, {"data": [assistant(fake_reply([{"name": "A A", "amount": 1}])),
+                                      assistant(fake_reply([{"name": "B B", "amount": 2}]))]}
+            return 200, {"data": [assistant(fake_reply([{"name": "A A", "amount": 1}])),
+                                  assistant(fake_reply([{"name": "B B", "amount": 2}]))]}
+        return 200, {}
+
+    monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/vision", ocr_api_key="opencode:secret"))
+    monkeypatch.setattr(ocr, "POLL_EVERY", 0)
+    rows, _ = ocr.parse_report(asyncio.run(ocr._ask(b"png-bytes", "image/png")))
+    assert [(r["name"], r["amount"]) for r in rows] == [("A A", 1), ("B B", 2)]
+    assert len([c for c in calls if c.endswith("/message")]) == 4  # not at once: twice after the model finished
 
 
 def test_matching_survives_reorder_initials_and_typos(conn, make_user):
@@ -181,7 +240,7 @@ def test_opencode_transport_makes_a_session_polls_and_cleans_up(monkeypatch):
 
     text = asyncio.run(ocr._ask(b"png-bytes", "image/png"))
     rows, dropped = ocr.parse_report(text)
-    assert rows == [{"name": "X Y", "amount": 1}] and dropped == []
+    assert rows == [{"name": "X Y", "amount": 1, "no_amount": False}] and dropped == []
     ops = {(m, p) for m, p in calls}
     assert ("POST", "/api/session") in ops and ("DELETE", "/api/session/ses_1") in ops
     assert ("POST", "/api/session/ses_1/model") in ops and ("POST", "/api/session/ses_1/prompt") in ops

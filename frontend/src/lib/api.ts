@@ -2000,6 +2000,8 @@ export interface ParsedReportRow {
   /** the name as written on the photo */
   text: string;
   amount: number;
+  /** 12.12: the model saw the person but couldn't read the sum — the owner types it (amount is 0) */
+  no_amount?: boolean;
   matched: boolean;
   /** 12.12: matched by the first name — the surname is spelled differently on the photo; the pair is flagged */
   by_name?: boolean;
