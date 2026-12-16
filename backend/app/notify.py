@@ -2479,12 +2479,14 @@ class Notifier:
         # 12.12: подробный расчёт по каждому — только в архив (просьба владельца: в личку не слать)
         for chunk in payouts.payout_math(batch):
             await self.archive(["выплата", "расчёт"], chunk)
+        # 12.12 (ТЗ владельца): персональный отчёт — редактируемый шаблон «payout_paid»; команда тренера и
+        # инструктора собирается из строк этой же выплаты, поэтому отчёт один на всех
+        report = payouts.PayoutReport(self.conn, batch["rates"], batch["items"])
         for it in batch["items"]:
             user = svc.get_user(self.conn, it["user_id"])
-            # 12.12: стажёру уведомление о выплате не уходит — его штуки идут в зачёт стажировки;
-            # текст сотруднику — редактируемый шаблон «payout_paid» с полной математикой
+            # 12.12: стажёру уведомление о выплате не уходит — его штуки идут в зачёт стажировки
             if it["total"] > 0 and not it.get("internship_units"):
-                await self.send(user["telegram_id"], payouts.payout_paid_text(self.conn, it, period))
+                await self.send(user["telegram_id"], report.text(it, period))
 
     # ------------------------------------------------------------ goals (ТЗ модуль 5)
 

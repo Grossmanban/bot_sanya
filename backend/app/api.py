@@ -4355,7 +4355,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/payouts/notice-preview")
     async def admin_payout_notice_preview(body: PayoutPreview, _: dict = Depends(staff("money"))):
         """12.12: предпросмотр сообщения сотруднику о выплате — тот же текст, что уйдёт после фиксации
-        (редактируемый шаблон «payout_paid»). Показываем на первом включённом человеке с суммой."""
+        (редактируемый шаблон «payout_paid»). Показываем на первом включённом человеке с суммой; остальные
+        включённые нужны отчёту тренера или инструктора — из них собирается его команда."""
         rates = payouts.Rates.from_dict(body.rates.model_dump())
         d_from, d_to = svc.parse_date(body.date_from), svc.parse_date(body.date_to)
         amounts = {int(uid): rub for uid, rub in body.amounts.items()} if body.manual else None
@@ -4367,7 +4368,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Нет людей для предпросмотра — включите кого-нибудь в выплату", 422, "nobody")
         r = next((x for x in rows if x["total"] > 0), rows[0])
         period = f"{d_from:%d.%m}–{d_to:%d.%m}"
-        return {"name": r["name"], "text": payouts.payout_paid_text(conn, r, period)}
+        return {"name": r["name"], "text": payouts.payout_paid_text(conn, r, period, rates.as_dict(), rows)}
 
     @api.post("/admin/lazy-pool/reset")
     async def admin_lazy_pool_reset(body: ResetBody, owner: dict = Depends(staff("money"))):

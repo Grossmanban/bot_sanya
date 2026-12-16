@@ -515,8 +515,10 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                 <textarea className={cn(field, "min-h-40 w-full font-mono text-xs")} value={noticeDraft}
                           onChange={(e) => setNoticeDraft(e.target.value)} />
                 <p className="text-xs text-muted-foreground">
-                  Подстановки — их нужно оставить: {"{period}"} — период, {"{math}"} — расчёт (штуки, налог на лень,
-                  командные, бонусы/штрафы/вычеты), {"{total}"} — итог, {"{debt}"} — остаток долга. Слова и формат вокруг них — ваши.
+                  Подстановки — их нужно оставить: {"{header}"} — заголовок по роли (сотрудник, тренер, инструктор),
+                  {"{period}"} — период, {"{math}"} — расчёт (личный результат, у тренера и инструктора — ещё и
+                  командный), {"{total}"} — итог, {"{debt}"} — остаток долга, {"{memo}"} — тренеру и инструктору:
+                  до следующей ступени и памятка их тарифа. Слова и формат вокруг них — ваши.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button className="press h-11 flex-1 rounded-xl" onClick={() => void saveNotice(false)}>

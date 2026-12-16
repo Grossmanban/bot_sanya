@@ -1058,56 +1058,315 @@ def payout_math(b: dict) -> list[str]:
     return messages
 
 
-def _team_line(it: dict) -> str:
-    """12.12 (просьба владельца): тренеру — «Команда: 791 шт. × 20 ₽ = 15820 ₽», а не одна сумма. Ставка
-    в строке выплаты не хранится, поэтому выводится из суммы и штук и печатается, только когда сходится
-    (объём от 1 шт.); иначе — как раньше, просто сумма."""
-    volume, money = it.get("team_volume") or 0, round(it.get("commission") or 0)
-    if volume >= 1:
-        rate = round(money / volume)
-        if int(round(volume * rate)) == money:
-            return f"Команда: {volume:g} шт. × {rate} ₽ = {money} ₽"
-    return f"Командные: +{money} ₽"
+# ---------------------------------------------------------------- personal payout reports (ТЗ владельца 12.12)
+
+NBSP = "\u00a0"  # the thousands separator and the space before «₽»/«шт.»: a number never breaks across lines
+MINUS = "−"
 
 
-def payout_paid_text(conn, it: dict, period: str) -> str:
-    """12.12: сообщение сотруднику о выплате — редактируемый шаблон «payout_paid» («Настройки → Тексты
-    сообщений», предпросмотр в мастере). Математика подставляется блоком {math}, итог и долг — значениями.
-    12.12 (просьба владельца): по-человечески — «35 шт. × 120 ₽ = 4200 ₽» без «Оплачено штук» и «остальные»;
-    с налогом на лень — сколько штук и по какой ставке и что эта ставка вместо полной; тренеру — команда
-    в штуках, ставке и сумме (_team_line), а не одна строка «Командные»."""
-    from . import templates
+def _whole(v) -> int:
+    """Pieces and rubles sit in float columns here and there (99.0) — a report shows whole numbers."""
+    return int(round(v or 0))
 
-    lines = []
-    # 12.12: в строке выплаты штуки лежат дробными (99.0) — в сообщении они целые, иначе выйдет «10080.0 ₽»
-    u = round(it.get("entered_units") or 0)
-    lz = round(it.get("lazy_units") or 0)
-    full, base = u - lz, it.get("rate_base")
-    parts = []
-    if full and base is not None:
-        parts.append(f"• {full} шт. × {base} ₽ = {full * base} ₽")
-    if lz and it.get("rate_lazy") is not None:
-        lower = base is not None and it["rate_lazy"] < base
-        parts.append(f"• {lz} шт. × {it['rate_lazy']} ₽ = {lz * it['rate_lazy']} ₽ — налог на лень"
-                     + (f" (вместо {base} ₽)" if lower else ""))
-    if len(parts) == 1:
-        lines.append(parts[0][2:])  # одна ставка — без «из них»
-    elif parts:
-        lines.append(f"Оплачено {u} шт., из них:")
-        lines += parts
-    elif u:
-        lines.append(f"Оплачено {u} шт.")
-    if it.get("commission"):
-        lines.append(_team_line(it))
-    if it["bonuses"]:
-        lines.append(f"Бонусы: +{it['bonuses']} ₽")
-    if it["fines"]:
-        lines.append(f"Штрафы: −{it['fines']} ₽")
-    if it["deductions"]:
-        lines.append(f"Вычеты: −{it['deductions']} ₽")
-    debt = f"\nОстаток долга на следующую выплату: {it['carried_debt']} ₽" if it["carried_debt"] else ""
-    return templates.render(conn, "payout_paid", period=period, math="\n".join(lines),
-                            total=f"{it['total']} ₽", debt=debt)
+
+def _num(v) -> str:
+    v = v or 0
+    if isinstance(v, float) and not v.is_integer():
+        return f"{v:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"{_whole(v):,}".replace(",", NBSP)
+
+
+def _money(v) -> str:
+    return f"{_num(v)}{NBSP}₽"
+
+
+def _pcs(v) -> str:
+    return f"{_num(v)}{NBSP}шт."
+
+
+def _intern_take(it: dict) -> float:
+    """Pieces of a payout row that went into the person's internship goal: a stored item carries `internship_units`,
+    a calculated row — `internship.take`."""
+    if "internship_units" in it:
+        return float(it["internship_units"] or 0)
+    return float(((it.get("internship") or {}).get("take")) or 0)
+
+
+def credited_pieces(it: dict) -> float:
+    """The pieces of a payout row that count for the trainer or the instructor (12.12, the owner's rule):
+    (amount − fines − deductions) ÷ the person's rate, one floor at the end; an internship's pieces don't count."""
+    amount, rate = _whole(it.get("entered_amount")), _whole(it.get("rate_base"))
+    if not amount or not rate:
+        return 0.0
+    paid = max(0, (amount - _whole(it.get("fines")) - _whole(it.get("deductions"))) // rate)
+    return max(0.0, paid - _intern_take(it))
+
+
+def _band(low: int, high: int | None) -> str:
+    """One step of a ladder as the ТЗ writes it: «До 750 шт.» / «От 750 до 999 шт.» / «От 1 000 шт.»."""
+    if high is None:
+        return "Любой объём" if low <= 1 else f"От {_num(low)} шт."
+    return f"До {_num(high + 1)} шт." if low <= 1 else f"От {_num(low)} до {_num(high)} шт."
+
+
+def personal_ledger(it: dict, done: str = "Начислено") -> dict:
+    """12.12 (ТЗ владельца §1, §4): the personal result of a payout row — the pieces and the arithmetic that
+    really produced the money. Pieces = the entered amount ÷ the person's rate (вниз); the lazy tax takes its
+    pieces first; fines and deductions are withheld in rubles from what is left. Fines in whole pieces
+    («Начислено / Штрафы / К выплате») leave the calculation to the pieces paid; any other fine leaves it to all
+    the pieces and follows as its own line in rubles. Returns the lines; `own` — the money of the personal result
+    after its own fines and deductions (never below 0); `spill` — what they couldn't cover and the team's pay
+    gave; `lazy` — the lazy tax is in the lines; `earned` — there was own pay or a bonus. The lines always
+    add up to `own`."""
+    amount, n = _whole(it.get("entered_amount")), _whole(it.get("entered_units"))
+    rate, lazy_rate = _whole(it.get("rate_base")), _whole(it.get("rate_lazy"))
+    lazy = _whole(it.get("lazy_units"))
+    fines, ded = _whole(it.get("fines")), _whole(it.get("deductions"))
+    bonus, pay, total = _whole(it.get("bonuses")), _whole(it.get("pieces_pay")), _whole(it.get("total"))
+    withheld = fines + ded
+    credited = max(0, (amount - withheld) // rate) if rate and amount else 0
+    own = max(0, min(total, pay + bonus - withheld))
+    spill = max(0, withheld - pay - bonus)
+    lines, shown, whole = [], False, False
+    if n > 0:
+        held = n - credited
+        # the withheld rubles are a whole number of the person's full pieces — the ТЗ's «Штрафы: −20 шт.»
+        whole = withheld > 0 and held >= 1 and withheld == held * rate and credited >= lazy
+        lines.append(f"{done}: {_pcs(n)}")
+        if whole:
+            fine_u = fines // rate if fines and fines % rate == 0 else None
+            ded_u = ded // rate if ded and ded % rate == 0 else None
+            if fine_u is not None and ded_u is not None:
+                lines += [f"Штрафы: {MINUS}{_pcs(fine_u)}", f"Вычеты: {MINUS}{_pcs(ded_u)}"]
+            else:
+                word = "Штрафы и вычеты" if fines and ded else ("Вычеты" if ded else "Штрафы")
+                lines.append(f"{word}: {MINUS}{_pcs(held)}")
+            lines.append(f"К выплате: {_pcs(credited)}")
+        lines.append("")
+        pieces = credited if whole else n
+        if lazy and rate:
+            shown = True
+            lines.append("Разбивка по ставкам:")
+            if pieces - lazy > 0:
+                lines.append(f"- {_pcs(pieces - lazy)} × {rate} ₽ = {_money((pieces - lazy) * rate)}")
+            lines.append(f"- {_pcs(lazy)} × {lazy_rate} ₽ = {_money(lazy * lazy_rate)}")
+            verb = "оплачивается" if lazy % 10 == 1 and lazy % 100 != 11 else "оплачиваются"
+            lines.append(f"Налог на лень: {_pcs(lazy)} {verb} по пониженной ставке {lazy_rate} ₽ вместо {rate} ₽."
+                         if lazy_rate < rate else f"Налог на лень: {_pcs(lazy)} × {lazy_rate} ₽.")
+        elif rate:
+            lines += ["Расчёт:", f"{_pcs(pieces)} × {rate} ₽ = {_money(pieces * rate)}"]
+    elif pay:  # a payout of the old automatic kind: its pieces were the approved reports
+        lines.append(f"По штукам: {_money(pay)}")
+    # the owner typed the payout's base by hand — the pieces don't explain the money then
+    if None not in (it.get("base"), it.get("base_calc")) and _whole(it["base"]) != _whole(it["base_calc"]):
+        lines += ["", f"База выплаты: {_money(it['base'])} (вписана вручную)"]
+    if not whole:
+        if fines:
+            lines.append(f"Штрафы: {MINUS}{_money(fines)}")
+        if ded:
+            lines.append(f"Вычеты: {MINUS}{_money(ded)}")
+    if bonus:
+        lines.append(f"Бонусы: +{_money(bonus)}")
+    if spill and (n or pay or bonus):
+        lines.append(f"Штрафы и вычеты больше личного заработка на {_money(spill)} — удержаны из командных")
+    return {"lines": lines, "own": own, "spill": spill, "lazy": shown, "earned": bool(n or pay or bonus)}
+
+
+class PayoutReport:
+    """12.12 (ТЗ владельца): the personal financial reports of one payout — the arithmetic the wizard committed,
+    told to each person in pieces: the personal result; for a trainer or an instructor the result of their team
+    (the pieces of their people after their fines and deductions, paid by the step of the person's own ladder),
+    the way to the next step and the memo of their tariff. `people` are the payout's rows (stored items or
+    the wizard's calculated rows) — the team's pieces are summed from them; `common` is the payout's rates.
+    Nothing here decides money: it only reads back what `calculate` counted."""
+
+    def __init__(self, conn, common: dict | None, people: list[dict]):
+        self.conn = conn
+        self.book = Book.load(conn, {**pricing.current(), **(common or {})})
+        self.people = {p["user_id"]: p for p in people}
+        self.pieces = {uid: credited_pieces(p) for uid, p in self.people.items()}
+        self.included = set(self.people)
+
+    def _lead(self, uid: int):
+        """('trainer', network) — the person leads an active network; ('instructor', network) — an instructor."""
+        me = self.book.users.get(uid) or {}
+        if perms.role_of(me) == perms.INSTRUCTOR and me.get("network_id") in self.book.nets:
+            return "instructor", self.book.nets[me["network_id"]]
+        for net in self.book.nets.values():
+            if net["trainer_id"] == uid and not net["owner_led"]:
+                return "trainer", net
+        return None, None
+
+    def team(self, it: dict, alone: bool) -> dict | None:
+        """The team result of a trainer or an instructor: the lines, the money and the tariff tail (the way to
+        the next step, the memo). None — no team pay in this payout (nothing is shown then). The volume and
+        the rate are read again with the rules the payout was counted by (`rates.Book`) over the pieces of this
+        payout, and must match the payout's own team volume and money — otherwise the rate isn't printed.
+        `alone` — the block stands on its own (a leader without own work): as in the ТЗ, with the heading
+        «Результат команды:» and bullets; next to the personal block — without them."""
+        uid = it["user_id"]
+        kind, net = self._lead(uid)
+        money, volume = _whole(it.get("commission")), _whole(it.get("team_volume"))
+        if kind is None or money <= 0 or volume <= 0:
+            return None
+        me = self.book.users[uid]
+        own = me.get("personal_commission")
+        if kind == "trainer":
+            ids = {m for m, u in self.book.users.items() if u["network_id"] == net["id"]
+                   and (m != uid or net["ladder_counts_trainer"])}
+            detail = self.book.trainer_share_manual(net["id"], self.pieces, self.included)
+            steps, limit, done, whose, what = net["steps"], self.book.delta(), "командой", "команды", "команды"
+            note = ""
+        else:
+            ids = set(self.book.instructor_people(uid))
+            detail = self.book.instructor_share_manual(uid, self.pieces, self.included)
+            trainer = self.book.trainer_share_manual(net["id"], self.pieces, self.included)
+            steps, limit, done, whose, what = (net["isteps"], self.book.delta() - (trainer["rate"] if trainer else 0),
+                                               "вашими людьми", "ваших людей", "ваших людей")
+            note = (f"Ставка инструктора не больше {limit} ₽ за шт.: предел {self.book.common['piece_cap']} ₽ "
+                    f"минус ставка сотрудника и ставка тренера.") if limit < self.book.delta() else ""
+        if detail is not None and _whole(detail["volume"]) == volume and _whole(detail["amount"]) == money:
+            now = detail["rate"]
+        else:  # the settings changed after the payout was stored: the money stays theirs, the rate is derived
+            now = money // volume if money % volume == 0 else None
+        rate = now if now is not None and volume * now == money else None
+
+        def eff(r):
+            return max(0, min(r, limit))
+
+        mine = [self.people[m] for m in ids if m in self.people]
+        gross = sum(_whole(p.get("entered_units")) for p in mine)
+        intern = sum(_intern_take(p) for p in mine)
+        lost = round(gross - volume - intern, 2)  # what fines and deductions took off the team's pieces
+        worked = [p for p in mine if _whole(p.get("entered_units"))]
+        fines = sum(_whole(p.get("fines")) for p in worked)
+        deds = sum(_whole(p.get("deductions")) for p in worked)
+        word = "Штрафы и вычеты" if fines and deds else ("Вычеты" if deds else "Штрафы")
+        mark = "- " if alone else ""
+        lines = [f"Результат {what}:"] if alone else []
+        if gross > 0:
+            lines.append(f"{mark}Выполнено{'' if alone else ' ' + done}: {_pcs(gross)}")
+            if lost > 0:
+                lines.append(f"{mark}{word}: {MINUS}{_pcs(lost)}")
+            if round(intern, 2) > 0:
+                lines.append(f"{mark}В зачёт стажировки: {MINUS}{_pcs(intern)}")
+            if round(gross - volume, 2) > 0:
+                lines.append(f"{mark}Оплачиваемый объём: {_pcs(volume)}")
+        else:  # the people's rows aren't at hand (an old payout) — only the volume the money was paid for
+            lines.append(f"{mark}Оплачиваемый объём: {_pcs(volume)}")
+        lines += (["", "Расчёт командной выплаты:" if alone else "Расчёт:",
+                   f"{_pcs(volume)} × {rate} ₽ = {_money(money)}"] if rate is not None
+                  else ["", f"Командные: {_money(money)}"])
+        steps = [] if own is not None else steps
+        tail: list[str] = []  # the sections after the total, each already laid out
+        after = [s for s in steps if s["from"] > volume]
+        if after and now is not None and eff(after[0]["rate"]) > eff(now):
+            tail.append("\n".join([
+                "📈 ДО СЛЕДУЮЩЕЙ СТУПЕНИ", "",
+                f"Текущий результат: {_pcs(volume)}",
+                f"Следующий порог: {_pcs(after[0]['from'])}", "",
+                f"Не хватило всего {_pcs(after[0]['from'] - volume)} до перехода на ставку "
+                f"{eff(after[0]['rate'])} ₽ за каждую единицу!"]))
+        memo = ["📌 ПАМЯТКА ПО СИСТЕМЕ ОПЛАТЫ", ""]
+        if steps:
+            memo.append(f"Ставка зависит от общего оплачиваемого объёма {whose} за период выплаты:")
+            if steps[0]["from"] > 1:
+                memo.append(f"- {_band(1, steps[0]['from'] - 1)} — не оплачивается")
+            for i, s in enumerate(steps):
+                high = steps[i + 1]["from"] - 1 if i + 1 < len(steps) else None
+                line = f"- {_band(s['from'], high)} — {eff(s['rate'])} ₽/шт."
+                if eff(s["rate"]) != s["rate"]:
+                    line += f" (в сетке {s['rate']} ₽ — сработал предел)"
+                memo.append(line)
+            memo += ["", "Как работает система:", "",
+                     "При достижении нового порога соответствующая ставка применяется ко всему оплачиваемому объёму, "
+                     "а не только к единицам сверх порога.", "",
+                     "Важно:",
+                     f"- Штрафы и вычеты {whose} не включаются в оплачиваемый объём.",
+                     "- При переходе на следующую ступень ставка пересчитывается для всего оплачиваемого объёма.",
+                     "- Тарифные пороги и ставки индивидуальны для каждого тренера и инструктора."]
+        else:
+            flat = own if own is not None else self.book.common[
+                "trainer_commission" if kind == "trainer" else "instructor_commission"]
+            memo.append(f"Ставка с оплачиваемого объёма {whose} фиксированная: {eff(flat)} ₽/шт."
+                        + (" Личная ставка — ступени сети не применяются." if own is not None else ""))
+            memo += ["", "Важно:", f"- Штрафы и вычеты {whose} не включаются в оплачиваемый объём."]
+        if note:
+            memo.append(f"- {note}")
+        tail.append("\n".join(memo))
+        return {"lines": lines, "money": money, "tail": tail, "kind": kind}
+
+    def _paid_team(self, it: dict) -> bool:
+        """The row carries a team pay — the condition `team` shows the block by."""
+        kind, _ = self._lead(it["user_id"])
+        return kind is not None and _whole(it.get("commission")) > 0 and _whole(it.get("team_volume")) > 0
+
+    def text(self, it: dict, period: str) -> str:
+        """The message for one person: the editable template «payout_paid» filled with the report."""
+        from . import templates
+
+        uid = it["user_id"]
+        role = perms.role_of(self.book.users.get(uid) or {})
+        kind, _ = self._lead(uid)
+        lead = kind is not None or role in (perms.TRAINER, perms.INSTRUCTOR)
+        personal = personal_ledger(it, "Выполнено" if lead else "Начислено")
+        has_personal, has_team = bool(personal["lines"]), self._paid_team(it)
+        debt = []
+        if has_team and has_personal and not personal["earned"]:
+            # a leader with no own work, only a fine or a deduction: the personal block stays empty (ТЗ §4),
+            # the withheld money is shown where it was taken from — from the team's pay
+            debt, has_personal = personal["lines"], False
+        team = self.team(it, alone=not has_personal)
+        if has_team or lead:
+            instructor = kind == "instructor" or (kind is None and role == perms.INSTRUCTOR)
+            word = "ИНСТРУКТОРА" if instructor else "ТРЕНЕРА" if role == perms.TRAINER else "РУКОВОДИТЕЛЯ"
+            title = f"📊 ОТЧЁТ {word}"
+        else:
+            title = "💰 РАСЧЁТ ЗАРАБОТКА СОТРУДНИКА"
+        header = f"<b>{title}</b>" + ("\nС учётом налога на лень" if personal["lazy"] else "")
+        blocks = []
+        if has_personal:
+            body = "\n".join(personal["lines"])
+            blocks.append(f"<b>👤 ЛИЧНЫЙ РЕЗУЛЬТАТ</b>\n\n{body}" if has_team else body)
+        if has_team:
+            lines = list(team["lines"]) + (["", *debt] if debt else [])
+            blocks.append(("<b>👥 КОМАНДНЫЙ РЕЗУЛЬТАТ</b>\n\n" if has_personal else "") + "\n".join(lines))
+        after = []
+        if has_team and has_personal:
+            after = ["\n".join([f"Личный заработок: {_money(personal['own'])}",
+                                f"Командный заработок: {_money(max(0, team['money'] - personal['spill']))}"])]
+        memo = ("\n\n" + "\n\n".join(after + team["tail"])) if has_team and (after or team["tail"]) else ""
+        saved = templates.text(self.conn, "payout_paid")
+        debt_left = it.get("carried_debt") or 0
+        body = templates.render(self.conn, "payout_paid", header=header, period=period, math="\n\n".join(blocks),
+                                total=_money(it["total"]),
+                                debt=f"\nОстаток долга на следующую выплату: {_money(debt_left)}" if debt_left else "",
+                                memo=memo)
+        # a text saved before these placeholders existed still gets its title and memo
+        if "{header}" not in saved:
+            body = f"{header}\n\n{body}"
+        if "{memo}" not in saved:
+            body += memo
+        return body
+
+
+def payout_paid_text(conn, it: dict, period: str, common: dict | None = None, people: list[dict] | None = None) -> str:
+    """12.12 (ТЗ владельца): the personal financial report a person gets after the payout is committed — the
+    editable template «payout_paid» («Настройки → Тексты сообщений», preview in the wizard) filled with the report:
+    the title by role, the period, the pieces, the arithmetic, the total and, for a trainer or an instructor,
+    the way to the next step and the memo of their own tariff. `people` / `common` default to the payout's
+    stored rows and rates."""
+    batch_id = it.get("batch_id")
+    if common is None and batch_id:
+        row = conn.execute("SELECT rates FROM payout_batches WHERE id = ?", (batch_id,)).fetchone()
+        common = json.loads(row[0]) if row and row[0] else None
+    if people is None:
+        people = [dict(r) for r in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0",
+                                                (batch_id,))] if batch_id else []
+    people = [dict(p) for p in people]
+    if all(p["user_id"] != it["user_id"] for p in people):
+        people.append(dict(it))
+    return PayoutReport(conn, common, people).text(it, period)
 
 
 def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):

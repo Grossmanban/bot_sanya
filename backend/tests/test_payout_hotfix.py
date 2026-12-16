@@ -3,16 +3,16 @@
 (закрылась стажировка — сразу работает), миграция payout_exempt; штуки в зачёт и оплаченное — одно округление
 вниз; «Расчёт выплаты» — только в архив (12.12 вечером: в личку владельцу не уходит); стажёры — прогресс
 по оплаченному, без комиссии и уведомления; редактируемое сообщение сотруднику (предпросмотр + шаблон;
-12.12 вечером — по-человечески: штуки × ставка, налог на лень с полной ставкой рядом, тренеру — команда
-в штуках и ставке); копилка налога на лень — на сегодня (ленивый день после конца периода берётся ближайшей
-выплатой); три показателя в строке мастера."""
+16.12, ТЗ владельца: единый формат персональных отчётов — сам формат проверяет `test_payout_report.py`,
+здесь — предпросмотр, подстановки и ставка команды по сохранённой выплате); копилка налога на лень — на сегодня
+(ленивый день после конца периода берётся ближайшей выплатой); три показателя в строке мастера."""
 
 from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import finance, payouts, recruiting, services as svc
+from app import finance, networks, payouts, recruiting, services as svc
 from app.api import create_app
 from app.notify import Notifier
 from app.timeutil import now_local
@@ -304,11 +304,16 @@ def test_lazy_day_after_the_period_is_taken_by_the_nearest_payout(conn, make_use
     assert rows[ivan["id"]]["lazy_units"] == 14 and rows[ivan["id"]]["pieces_pay"] == 14 * 100 + 6 * 120
 
 
+def plain(html: str) -> str:
+    """The report as a person reads it: the non-breaking spaces before «₽» and «шт.» are spaces."""
+    return html.replace("\xa0", " ")
+
+
 def test_receipt_is_plain_words(conn, make_user):
-    """12.12 (просьба владельца): без «Оплачено штук» и «остальные» — сколько штук, по какой ставке, сколько
-    вышло; тренеру — команда в штуках, ставке и сумме."""
+    """12.12 (просьба владельца), ТЗ §1: без «Оплачено штук» и «остальные» — начислено, штраф целыми штуками,
+    к выплате, расчёт; тренеру — команда в штуках, ставке и сумме."""
     owner, north, vera, ivan, petya = world(conn, make_user)
-    finance.create(conn, owner, ivan["id"], "fine", None, "Штраф", key(), units=1)  # 120 ₽
+    finance.create(conn, owner, ivan["id"], "fine", None, "Штраф", key(), units=1)  # 120 ₽ = одна штука
     batch = payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
                            [{"user_id": ivan["id"], "amount": 4200}, {"user_id": petya["id"], "amount": 4800},
                             {"user_id": vera["id"], "amount": 0}], [], [], key())
@@ -316,12 +321,18 @@ def test_receipt_is_plain_words(conn, make_user):
     def item(uid):
         return next(i for i in batch["items"] if i["user_id"] == uid)
 
-    # сотрудник: 35 шт. × 120, минус штраф
-    assert payouts.payout_paid_text(conn, item(ivan["id"]), "12.10–18.10") == (
-        "💸 Выплата за 12.10–18.10\n35 шт. × 120 ₽ = 4200 ₽\nШтрафы: −120 ₽\nИтого к выплате: 4080 ₽")
+    # сотрудник: 35 шт. × 120, минус штраф — целая штука
+    assert plain(payouts.payout_paid_text(conn, item(ivan["id"]), "12.10–18.10")) == (
+        "<b>💰 РАСЧЁТ ЗАРАБОТКА СОТРУДНИКА</b>\n\n📅 Выплата за: 12.10–18.10\n\n"
+        "Начислено: 35 шт.\nШтрафы: −1 шт.\nК выплате: 34 шт.\n\nРасчёт:\n34 шт. × 120 ₽ = 4 080 ₽\n\n"
+        "━━━━━━━━━━━━━━\nИТОГО К ВЫПЛАТЕ: 4 080 ₽")
     # тренер: 34 штуки Ивана (после штрафа) + 40 Пети по ставке командных 10
-    assert payouts.payout_paid_text(conn, item(vera["id"]), "12.10–18.10") == (
-        "💸 Выплата за 12.10–18.10\nКоманда: 74 шт. × 10 ₽ = 740 ₽\nИтого к выплате: 740 ₽")
+    trainer = plain(payouts.payout_paid_text(conn, item(vera["id"]), "12.10–18.10"))
+    assert trainer.startswith(
+        "<b>📊 ОТЧЁТ ТРЕНЕРА</b>\n\n📅 Выплата за: 12.10–18.10\n\n"
+        "Результат команды:\n- Выполнено: 75 шт.\n- Штрафы: −1 шт.\n- Оплачиваемый объём: 74 шт.\n\n"
+        "Расчёт командной выплаты:\n74 шт. × 10 ₽ = 740 ₽\n\n"
+        "━━━━━━━━━━━━━━\nИТОГО К ВЫПЛАТЕ: 740 ₽")
 
 
 def test_receipt_shows_the_lazy_tax_and_what_it_costs(conn, make_user):
@@ -331,20 +342,31 @@ def test_receipt_shows_the_lazy_tax_and_what_it_costs(conn, make_user):
                            [{"user_id": ivan["id"], "amount": 11880}], [], [], svc.new_key())  # 99 шт.
     item = next(i for i in batch["items"] if i["user_id"] == ivan["id"])
     assert (item["lazy_units"], item["total"]) == (15, 1500 + 84 * 120)
-    assert payouts.payout_paid_text(conn, item, "12.10–18.10") == (
-        "💸 Выплата за 12.10–18.10\n"
-        "Оплачено 99 шт., из них:\n"
-        "• 84 шт. × 120 ₽ = 10080 ₽\n"
-        "• 15 шт. × 100 ₽ = 1500 ₽ — налог на лень (вместо 120 ₽)\n"
-        "Итого к выплате: 11580 ₽")
+    assert plain(payouts.payout_paid_text(conn, item, "12.10–18.10")) == (
+        "<b>💰 РАСЧЁТ ЗАРАБОТКА СОТРУДНИКА</b>\nС учётом налога на лень\n\n📅 Выплата за: 12.10–18.10\n\n"
+        "Начислено: 99 шт.\n\nРазбивка по ставкам:\n"
+        "- 84 шт. × 120 ₽ = 10 080 ₽\n"
+        "- 15 шт. × 100 ₽ = 1 500 ₽\n"
+        "Налог на лень: 15 шт. оплачиваются по пониженной ставке 100 ₽ вместо 120 ₽.\n\n"
+        "━━━━━━━━━━━━━━\nИТОГО К ВЫПЛАТЕ: 11 580 ₽")
 
 
-def test_team_line_needs_a_rate_that_adds_up():
-    """Ставки в строке выплаты нет — она выводится из суммы и штук и печатается, только когда сходится."""
-    assert payouts._team_line({"team_volume": 791, "commission": 15820}) == "Команда: 791 шт. × 20 ₽ = 15820 ₽"
-    assert payouts._team_line({"team_volume": 0, "commission": 500}) == "Командные: +500 ₽"
-    assert payouts._team_line({"team_volume": 0.4, "commission": 4}) == "Командные: +4 ₽"  # меньше штуки
-    assert payouts._team_line({"team_volume": 20, "commission": 503}) == "Командные: +503 ₽"  # целой ставки нет
+def test_team_rate_is_printed_only_when_it_adds_up(conn, make_user):
+    """Ставки в строке выплаты нет — отчёт берёт её из расчёта по тем же правилам. Когда перечитать нельзя
+    (настройки поменялись после выплаты), ставка выводится из сохранённых штук и суммы — и не печатается,
+    если целой ставки нет."""
+    owner, north, vera, ivan, petya = world(conn, make_user)
+    batch = payouts.commit(conn, owner, "Зарплата", WEEK[0], WEEK[-1], payouts.Rates.from_dict(None), north["id"],
+                           [{"user_id": ivan["id"], "amount": 1200}, {"user_id": vera["id"], "amount": 0}], [], [], key())
+    item = next(i for i in batch["items"] if i["user_id"] == vera["id"])
+    text = payouts.payout_paid_text(conn, item, "12.10–18.10")
+    assert "10 шт. × 10 ₽ = 100 ₽" in plain(text)
+    networks.set_rates(conn, owner, north["id"], {"ladder": [{"from": 1, "rate": 25}]}, key())  # после выплаты
+    assert "10 шт. × 10 ₽ = 100 ₽" in plain(payouts.payout_paid_text(conn, item, "12.10–18.10"))  # деньги те же
+    conn.execute("UPDATE payout_items SET commission = 103 WHERE id = ?", (item["id"],))
+    item = next(i for i in payouts.batch(conn, item["batch_id"])["items"] if i["user_id"] == vera["id"])
+    assert "Результат команды:\n- Выполнено: 10 шт.\n\nКомандные: 103 ₽\n" in plain(
+        payouts.payout_paid_text(conn, item, "12.10–18.10"))
 
 
 def test_notice_preview_and_editable_template(client, conn, make_user):
@@ -356,20 +378,26 @@ def test_notice_preview_and_editable_template(client, conn, make_user):
     r = client.post("/api/admin/payouts/notice-preview", json=body, headers=oh)
     assert r.status_code == 200, r.text
     assert r.json()["name"] == svc.full_name(ivan)
-    assert "10 шт. × 120 ₽ = 1200 ₽" in r.json()["text"]  # 12.12: без «Оплачено штук» и «остальные»
-    assert "Итого к выплате: 1200 ₽" in r.json()["text"]
+    assert plain(r.json()["text"]) == (
+        "<b>💰 РАСЧЁТ ЗАРАБОТКА СОТРУДНИКА</b>\n\n📅 Выплата за: 12.10–18.10\n\nНачислено: 10 шт.\n\n"
+        "Расчёт:\n10 шт. × 120 ₽ = 1 200 ₽\n\n━━━━━━━━━━━━━━\nИТОГО К ВЫПЛАТЕ: 1 200 ₽")
     # правка шаблона — предпросмотр и отправка в новом виде
     r = client.put("/api/admin/texts/payout_paid",
-                   json={"text": "Привет! Выплата за {period}\n{math}\nК выплате: {total}{debt}",
+                   json={"text": "Привет! {header}\nВыплата за {period}\n{math}\nК выплате: {total}{debt}{memo}",
                          "idempotency_key": key()}, headers=oh)
     assert r.status_code == 200, r.text
     r2 = client.post("/api/admin/payouts/notice-preview", json=body, headers=oh)
-    assert "Привет!" in r2.json()["text"] and "К выплате: 1200 ₽" in r2.json()["text"]
+    assert "Привет!" in r2.json()["text"] and "К выплате: 1 200 ₽" in plain(r2.json()["text"])
+    # все подстановки обязаны остаться в тексте
+    r = client.put("/api/admin/texts/payout_paid",
+                   json={"text": "Привет! {period}\n{math}\n{total}{debt}", "idempotency_key": key()}, headers=oh)
+    assert r.status_code == 422 and r.json()["code"] == "placeholder_missing"
+    assert "{header}" in r.json()["detail"] and "{memo}" in r.json()["detail"]
     # возврат исходного
     r = client.put("/api/admin/texts/payout_paid", json={"text": None, "idempotency_key": key()}, headers=oh)
     assert r.status_code == 200
     r3 = client.post("/api/admin/payouts/notice-preview", json=body, headers=oh)
-    assert "💸 Выплата за" in r3.json()["text"]
+    assert "💰 РАСЧЁТ ЗАРАБОТКА СОТРУДНИКА" in r3.json()["text"]
 
 
 def test_rows_show_three_metrics(conn, make_user):
