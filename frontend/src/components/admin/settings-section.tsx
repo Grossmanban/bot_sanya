@@ -80,7 +80,10 @@ export function SettingsSection({ onOpenFund }: { onOpenFund?: () => void }) {
 
   async function save() {
     try {
-      const res = await run("save", () => api.admin.saveSettings(cfg!), "Настройки сохранены");
+      // only the changed keys: GET returns finance_* to the owner, and PATCH rejects any request
+      // carrying them (422 finance_settings_elsewhere) — echoing the whole object broke every save
+      const body = Object.fromEntries([...changed].map((k) => [k, cfg![k as keyof ScheduleSettings]])) as Partial<ScheduleSettings>;
+      const res = await run("save", () => api.admin.saveSettings(body), "Настройки сохранены");
       // the saved state becomes the reference too: «dirty» is counted against it. Earlier the reference stayed
       // the one loaded on open — the button did not go out after saving and «Всё сохранено» lied on a toggle back
       if (res) {
