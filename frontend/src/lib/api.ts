@@ -1284,8 +1284,8 @@ export interface AssignDay {
   weekday: number;
   /** 11.12: capacity_today — the limit of this very weekday; rating — the one in force on it; auto_rating — the system rates */
   points: (Point & { bonus_today: (PointBonus & { weekday_ok: boolean }) | null; taken: number;
-                    /** 16.12 (ТЗ): суммарные выполненные отзывы точки за выбранную дату (принятый факт) */
-                    done: number;
+                    /** 16.12 (ТЗ, уточнение владельца): сумма запрошенных объёмов людей точки за дату (план) */
+                    requested: number;
                     capacity_today: number | null; rating: PointRating })[];
   auto_rating: boolean;
   items: {
@@ -1297,8 +1297,6 @@ export interface AssignDay {
     start_time: string | null;
     end_time: string | null;
     volume: number | null;
-    /** 16.12 (ТЗ): выполненные отзывы человека за дату — принятый факт отчёта, иначе 0 */
-    done: number;
     location: string | null;
     trainee: boolean;
     /** false where another kind of record is in the way (a day off, a cancelled shift) — changed in «День» */

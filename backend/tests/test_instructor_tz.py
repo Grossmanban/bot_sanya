@@ -27,33 +27,40 @@ def world(conn, make_user):
     return {"owner": owner, "ivan": make_user("Иван", "Северов"), "petya": make_user("Петя", "Южин")}
 
 
-def shift(conn, user, day, volume, fact=None, location="ТЦ Афимолл", state=None):
+def shift(conn, user, day, volume, fact=None, location="ТЦ Афимолл", state=None, status="active"):
     conn.execute("""INSERT INTO shifts (user_id, shift_date, start_time, end_time, volume, location, status,
-                    fact_volume, report_state, created_at, updated_at) VALUES (?, ?, '10:00', '18:00', ?, ?, 'active',
-                    ?, ?, 't', 't')""", (user["id"], day.isoformat(), volume, location, fact, state))
+                    fact_volume, report_state, created_at, updated_at) VALUES (?, ?, '10:00', '18:00', ?, ?, ?,
+                    ?, ?, 't', 't')""", (user["id"], day.isoformat(), volume, location, status, fact, state))
 
 
-def test_assign_point_done_and_person_volume(conn, world):
+def test_assign_point_requested_and_person_volume(conn, world, make_user):
+    """Уточнение владельца 16.12: чип точки — сумма ЗАПРОШЕННЫХ объёмов (план), не принятый факт."""
     day = today_local() + timedelta(days=1)
     shift(conn, world["ivan"], day, 30, fact=25, state="approved")
     shift(conn, world["petya"], day, None)  # назначен точкой, объём ещё не задан
+    masha = make_user("Маша", "Третья")
+    shift(conn, masha, day, 10, status="awaiting_approval")
     shift(conn, world["petya"], day + timedelta(days=1), 40, fact=40, state="approved", location="ТЦ Павелецкая")
     view = assign.day(conn, world["owner"], day)
     afim = next(p for p in view["points"] if p["name"] == "ТЦ Афимолл")
-    assert afim["taken"] == 2 and afim["done"] == 25  # только принятый факт этой даты
+    assert afim["taken"] == 3 and afim["requested"] == 40  # 30 + 0 (не задан) + 10, факт не важен
     pavel = next(p for p in view["points"] if p["name"] == "ТЦ Павелецкая")
-    assert pavel["done"] == 0  # завтрашний факт в сегодня не попадает
+    assert pavel["requested"] == 0  # завтрашний запрос в сегодня не попадает
     ivan = next(i for i in view["items"] if i["user_id"] == world["ivan"]["id"])
     petya = next(i for i in view["items"] if i["user_id"] == world["petya"]["id"])
-    assert ivan["volume"] == 30 and ivan["done"] == 25
-    assert petya["volume"] is None and petya["done"] == 0  # «Не задано» рисует фронт, не ноль
+    assert ivan["volume"] == 30
+    assert petya["volume"] is None  # «Не задано» рисует фронт, не ноль
 
 
-def test_pending_fact_not_counted(conn, world):
+def test_requested_ignores_fact_and_dead_statuses(conn, world):
     day = today_local() + timedelta(days=1)
-    shift(conn, world["ivan"], day, 30, fact=25, state="pending_review")
+    shift(conn, world["ivan"], day, 20, fact=99, state="pending_review")
+    shift(conn, world["petya"], day, 50)
+    conn.execute("UPDATE shifts SET status = 'cancelled' WHERE user_id = ? AND shift_date = ?",
+                 (world["petya"]["id"], day.isoformat()))
     view = assign.day(conn, world["owner"], day)
-    assert next(p for p in view["points"] if p["name"] == "ТЦ Афимолл")["done"] == 0
+    afim = next(p for p in view["points"] if p["name"] == "ТЦ Афимолл")
+    assert afim["requested"] == 20  # отменённая смена с объёмом 50 не считается
 
 
 def test_statuses_catalog_in_me(client, world):

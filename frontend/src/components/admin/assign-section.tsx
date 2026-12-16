@@ -183,10 +183,10 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                         <MapPin className="size-4 text-muted-foreground" />
                         {place || "Без точки"}
                         <span className="text-sm font-normal text-muted-foreground">{people.length}</span>
-                        {/* 16.12 (ТЗ): суммарные выполненные отзывы точки за выбранную дату — заметный чип */}
+                        {/* 16.12 (ТЗ, уточнение владельца): сумма запрошенных объёмов людей точки за дату */}
                         {point && (
                           <span className="rounded-full bg-go-soft px-2 py-0.5 text-xs font-semibold text-go">
-                            Всего отзывов: {point.done}
+                            Всего отзывов: {point.requested}
                           </span>
                         )}
                         {badge && (
