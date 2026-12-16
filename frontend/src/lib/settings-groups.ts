@@ -73,7 +73,7 @@ export const GROUPS: Group[] = [
            "points_auto_rating", "analytics_tolerance_hours"] },
   { id: "limits", title: "Лимиты и карьера", hint: "Потолок объёма на день, LADDER и LP",
     keys: ["team_limits_enabled", "team_daily_limit", "team_limit_days", "team_limits_show_remaining", "ladder_enabled",
-           "ladder_block_profiles", "ladder_hide_names", "ladder_group_tags"] },
+           "ladder_block_profiles", "ladder_hide_names", "ladder_group_tags", "ladder_instructor_from"] },
   { id: "training", title: "Обучение и группы", hint: "Стажировка, второй этап, группы состава",
     keys: ["internship_units", "second_stage_units", "training_cancel_limit", "main_team_days", "groups_check_time",
            "groups_auto_invite"] },
@@ -118,6 +118,7 @@ export const SEARCH: Hit[] = [
   { group: "limits", title: "Запретить переход в профиль из рейтинга", anchor: "ladder_block_profiles", parent: "ladder_enabled", words: "рейтинг профиль открыть" },
   { group: "limits", title: "Скрыть ФИО в рейтинге", anchor: "ladder_hide_names", parent: "ladder_enabled", words: "имена фамилии рейтинг анонимно" },
   { group: "limits", title: "Статусные теги в Telegram-группах", anchor: "ladder_group_tags", parent: "ladder_enabled", words: "теги группы telegram статусы" },
+  { group: "limits", title: "Заявка на инструкторство с статуса", anchor: "ladder_instructor_from", words: "инструктор заявка карьера статус порог champ" },
   // «Обучение и группы»
   { group: "training", title: "Стажировка и второй этап", anchor: "internship_units", words: "единицы обучение отмены к оплате" },
   { group: "training", title: "Группы «Предзакреп» и «Основная команда»", anchor: "main_team_days", words: "состав приглашения сверка дни" },

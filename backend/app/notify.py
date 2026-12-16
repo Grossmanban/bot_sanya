@@ -1391,6 +1391,28 @@ class Notifier:
         await self.staff_notice(chats, f"📞 <b>Заявка на контакты для связи</b>\n{name}\n{first} — позвоните, убедитесь, что "
                                        f"это нужный человек, и подтвердите («Команда» → «Изменения профилей»).", "staff", _open_app())
 
+    async def instructor_requested(self, req: dict) -> None:
+        """16.12 (ТЗ заказчика): заявка на инструкторство — карточка с решением владельцу, сразу (не в сводку)."""
+        name = escape(req["name"] or "Сотрудник")
+        await self.staff_notice(sorted(set(svc.owner_telegram_ids())),
+                                f"🎓 <b>Заявка на инструкторство</b>\n{name} (статус {req['ladder_status']})\n"
+                                "Примите или отклоните с причиной — «Люди» → «Заявки на инструкторство».",
+                                "staff", _open_app())
+
+    async def instructor_decided(self, req: dict) -> None:
+        user = svc.get_user(self.conn, req["user_id"])
+        if not user:
+            return
+        if req["status"] == "accepted":
+            text = ("🎓 Ваша заявка на инструкторство одобрена — владелец назначил вам роль инструктора. "
+                    "Ваших людей закрепляют в «Команде».")
+        else:
+            text = "🎓 Заявка на инструкторство отклонена"
+            if req["reason"]:
+                text += f": {escape(req['reason'])}"
+            text += ". Подать заявку снова можно позже."
+        await self.send(user["telegram_id"], text, _open_app())
+
     async def contact_removed(self, user: dict, contact: dict) -> None:
         """«Обзвон», «Неверный номер»: the number is taken off — the person is asked for a working one."""
         await self.send(user["telegram_id"],

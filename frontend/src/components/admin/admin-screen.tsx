@@ -53,6 +53,7 @@ import { LimitsSection } from "./limits-section";
 import { LadderSection } from "./ladder-section";
 import { LpSection } from "./lp-section";
 import { AchievementsSection } from "./achievements-section";
+import { InstructorRequestsSection } from "./instructor-requests";
 import { BroadcastSection } from "./broadcast-section";
 import { UnmarkedFineDrawer, ViolationsSection } from "./violations-section";
 import { OnboardingSection } from "./onboarding-section";
@@ -63,7 +64,7 @@ import { ManualsAdmin } from "../training/manuals";
 // 11.12: «Фонд» is a chunk of its own — the staff panel does not carry the owner's finance screens for everybody
 const FundSection = dynamic(() => import("./fund/fund-section").then((m) => m.FundSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
-type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "instructors" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -76,6 +77,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "ladder", label: "LADDER", need: "ladder" },
   { id: "lp", label: "LP", need: "lp" },
   { id: "achievements", label: "Достижения", need: "achievement_confirm" },
+  // 16.12 (ТЗ заказчика): заявки на инструкторство решает только владелец (право roles)
+  { id: "instructors", label: "Заявки на инструкторство", need: "roles" },
   { id: "onboarding", label: "Онбординг", need: "registrations" },
   { id: "reports", label: "Отчёты", need: "review" },
   { id: "analytics", label: "Аналитика", need: "analytics" },
@@ -110,7 +113,7 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
 type Group = "decisions" | "people" | "shifts" | "money" | "career" | "products" | "comms";
 const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
-  { id: "people", label: "Люди", sections: ["team", "calllist", "onboarding", "groups", "access"] },
+  { id: "people", label: "Люди", sections: ["team", "calllist", "onboarding", "groups", "access", "instructors"] },
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts", "fund"] },
   { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
@@ -232,6 +235,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "ladder": return <LadderSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
       case "lp": return <LpSection me={me} isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
       case "achievements": return <AchievementsSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
+      case "instructors": return <InstructorRequestsSection onChanged={() => setVersion((v) => v + 1)} />;
       case "onboarding": return <OnboardingSection me={me} />;
       case "reports": return <ReportsSection onChanged={() => setVersion((v) => v + 1)} />;
       case "analytics": return <AnalyticsSection />;

@@ -113,6 +113,8 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "ladder_hide_names": ("0", "bool"),
     "ladder_block_profiles": ("0", "bool"),
     "ladder_group_tags": ("0", "bool"),
+    # 16.12 (ТЗ заказчика): с какого статуса открывается заявка на инструкторство (справка «Карьеры» и кнопка)
+    "ladder_instructor_from": ("CHAMP", "choice:BROKE|GRINDER|CHAMP|HUSTLER|PRIME"),
     # 09.12: аналитика — административная погрешность (часы) вычитается из времени сдачи отчёта при расчёте ед/час;
     # 0 — погрешность выключена (ничего не вычитается)
     "analytics_tolerance_hours": ("0", "hours"),

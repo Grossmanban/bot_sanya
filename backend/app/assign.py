@@ -153,6 +153,8 @@ def _item(u: dict, shift: dict | None) -> dict:
         "start_time": shift["start_time"] if shift else None,
         "end_time": shift["end_time"] if shift else None,
         "volume": shift["volume"] if shift else None,
+        # 16.12 (ТЗ заказчика): выполненные отзывы человека за дату — принятый факт отчёта
+        "done": (shift["fact_volume"] or 0) if shift and shift["report_state"] == "approved" else 0,
         "location": shift["location"] if shift else None,
         "trainee": bool(shift.get("training")) if shift else False,
         "assignable": shift is None or shift["status"] in (*ACTIVE, "awaiting_approval"),
@@ -176,6 +178,8 @@ def day(conn, actor: dict, day: date) -> dict:
                     "bonus_today": (lambda b: {**b, "weekday_ok": day.weekday() in b["days"]})(bonuses[p["name"].casefold()])
                     if bonuses[p["name"].casefold()]["tiers"] else None,
                     "taken": sum(1 for i in items if (i["location"] or "").casefold() == p["name"].casefold()),
+                    # 16.12 (ТЗ заказчика): суммарные выполненные отзывы точки за выбранную дату
+                    "done": sum(i["done"] for i in items if (i["location"] or "").casefold() == p["name"].casefold()),
                     # 11.12: the limit of this very weekday and the rating in force on it
                     "capacity_today": svc.capacity_on(p, day), "rating": ratings[p["id"]]}
                    for p in points],

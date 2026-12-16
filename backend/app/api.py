@@ -331,6 +331,12 @@ class ProfileDecision(BaseModel):
     idempotency_key: str
 
 
+class InstructorDecision(BaseModel):
+    approve: bool
+    reason: str | None = None
+    idempotency_key: str
+
+
 class ContactItem(BaseModel):
     phone: str
     label: str | None = None  # «Запасной», «Секретарь» — a note for the caller (optional)
@@ -2120,6 +2126,30 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.get("/ladder/me")
     async def ladder_me(user: dict = Depends(current_user)):
         return ladder.me_view(conn, user)
+
+    # 16.12 (ТЗ заказчика): заявка на инструкторство с порога статуса (ladder_instructor_from), решает владелец
+    @api.post("/ladder/instructor-request")
+    async def ladder_instructor_request(body: KeyOnly, user: dict = Depends(current_user)):
+        req, changed = ladder.request_instructor(conn, user, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.instructor_requested(req))
+        return {"request": req, "changed": changed}
+
+    @api.post("/ladder/instructor-request/cancel")
+    async def ladder_instructor_cancel(body: KeyOnly, user: dict = Depends(current_user)):
+        req, changed = ladder.cancel_instructor(conn, user, body.idempotency_key)
+        return {"request": req, "changed": changed}
+
+    @api.get("/admin/instructor-requests")
+    async def admin_instructor_requests(owner: dict = Depends(staff("roles"))):
+        return {"items": ladder.instructor_list(conn, owner)}
+
+    @api.post("/admin/instructor-requests/{request_id}/decide")
+    async def admin_instructor_decide(request_id: int, body: InstructorDecision, owner: dict = Depends(staff("roles"))):
+        req, changed = ladder.decide_instructor(conn, owner, request_id, body.approve, body.reason, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.instructor_decided(req))
+        return {"items": ladder.instructor_list(conn, owner)}
 
     @api.get("/ladder/me/history")
     async def ladder_my_history(period: str = "all", user: dict = Depends(current_user)):

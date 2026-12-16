@@ -2641,3 +2641,23 @@ def _paid_volume_backfill(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_paid_volume)
+
+
+def _instructor_requests(conn: sqlite3.Connection) -> None:
+    """84 (16.12, ТЗ заказчика): заявка сотрудника на инструкторство — с порога статуса LADDER
+    (настройка ladder_instructor_from, по умолчанию CHAMP), решает владелец; одна живая заявка на человека."""
+    _run_script(conn, """
+    CREATE TABLE instructor_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected','cancelled')),
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        decided_by INTEGER,
+        reason TEXT
+    );
+    CREATE UNIQUE INDEX ux_instructor_req_pending ON instructor_requests (user_id) WHERE status = 'pending';
+    """)
+
+
+MIGRATIONS.append(_instructor_requests)

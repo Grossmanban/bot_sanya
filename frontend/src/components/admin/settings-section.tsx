@@ -409,6 +409,17 @@ export function SettingsSection({ onOpenFund }: { onOpenFund?: () => void }) {
                             text="Боту нужно право «Управление тегами» (can_manage_tags) в каждой группе." onChange={(v) => set({ ladder_group_tags: v })} />
                   </>
                 )}
+                {/* 16.12 (ТЗ заказчика): порог заявки на инструкторство — справка «Карьеры» и кнопка заявки */}
+                <A k="ladder_instructor_from">
+                  <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                    Заявка на инструкторство с статуса
+                    <select className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground outline-none"
+                            aria-label="Заявка на инструкторство с статуса" value={cfg.ladder_instructor_from}
+                            onChange={(e) => set({ ladder_instructor_from: e.target.value as ScheduleSettings["ladder_instructor_from"] })}>
+                      {(["BROKE", "GRINDER", "CHAMP", "HUSTLER", "PRIME"] as const).map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </label>
+                </A>
               </div>
             </div>
           </Block>

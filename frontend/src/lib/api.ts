@@ -1007,6 +1007,8 @@ export type ReportCounts = {
   ladder_promotions?: number;
   ladder_demotions?: number;
   achievement_claims?: number;
+  /** 16.12 (ТЗ): заявки на инструкторство, решает владелец */
+  instructor_requests?: number;
   profile_changes?: number;
   contact_changes?: number;
   payment_changes?: number;
@@ -1282,6 +1284,8 @@ export interface AssignDay {
   weekday: number;
   /** 11.12: capacity_today — the limit of this very weekday; rating — the one in force on it; auto_rating — the system rates */
   points: (Point & { bonus_today: (PointBonus & { weekday_ok: boolean }) | null; taken: number;
+                    /** 16.12 (ТЗ): суммарные выполненные отзывы точки за выбранную дату (принятый факт) */
+                    done: number;
                     capacity_today: number | null; rating: PointRating })[];
   auto_rating: boolean;
   items: {
@@ -1293,6 +1297,8 @@ export interface AssignDay {
     start_time: string | null;
     end_time: string | null;
     volume: number | null;
+    /** 16.12 (ТЗ): выполненные отзывы человека за дату — принятый факт отчёта, иначе 0 */
+    done: number;
     location: string | null;
     trainee: boolean;
     /** false where another kind of record is in the way (a day off, a cancelled shift) — changed in «День» */
@@ -1424,6 +1430,18 @@ export interface LadderMe {
   requirements: { norm: number; min_activity: number; min_total: number; quality_max: number };
   week: LadderWeek; warnings: { quality_over: number; below_activity: number; lp_below: boolean };
   exceptions: { used: number; limit: number; month: string }; pending: LadderRecommendation[];
+  /** 16.12 (ТЗ): справка по всем статусам и заявка на инструкторство */
+  statuses: { status: LadderStatus; norm: number; min_activity: number; min_total: number; protected: number;
+              quality_max: number; opens_instructor: boolean }[];
+  instructor_from: LadderStatus;
+  instructor_request: InstructorRequest | null;
+  can_apply_instructor: boolean;
+  is_employee: boolean;
+}
+export interface InstructorRequest {
+  id: number; user_id: number; name: string | null; ladder_status: LadderStatus | null;
+  status: "pending" | "accepted" | "rejected" | "cancelled";
+  created_at: string; decided_at: string | null; reason: string | null; decided_by_name: string | null;
 }
 export interface LpTx {
   id: number; user_id: number; delta: number; kind: "award" | "deduct" | "annul" | "manual"; category: string;
@@ -1721,6 +1739,8 @@ export interface ScheduleSettings {
   ladder_hide_names: boolean;
   ladder_block_profiles: boolean;
   ladder_group_tags: boolean;
+  /** 16.12 (ТЗ): с какого статуса открывается заявка на инструкторство */
+  ladder_instructor_from: LadderStatus;
   /** 10.12: новогоднее настроение — снег поверх экранов у всех */
   festive_theme: boolean;
   /** 09.12: аналитика — погрешность (часы), вычитаемая из времени сдачи отчёта при расчёте ед/час; 0 — выключена */
@@ -2432,6 +2452,10 @@ export const api = {
 
   // 01.12 LADDER — employee views
   ladderMe: () => request<LadderMe>("/api/ladder/me"),
+  ladderInstructorRequest: (idempotency_key: string) =>
+    post<{ request: InstructorRequest; changed: boolean }>("/api/ladder/instructor-request", { idempotency_key }),
+  ladderInstructorCancel: (idempotency_key: string) =>
+    post<{ request: InstructorRequest; changed: boolean }>("/api/ladder/instructor-request/cancel", { idempotency_key }),
   ladderHistory: (period: "week" | "month" | "all") => request<LpJournal>(`/api/ladder/me/history?period=${period}`),
   ladderStatusHistory: () => request<{ items: LadderHistoryItem[] }>("/api/ladder/me/status-history"),
   ladderLeaderboard: (network = false) =>
@@ -2854,6 +2878,9 @@ export const api = {
         { approve, ...(reason ? { reason } : {}), idempotency_key: key }),
     // 01.12 LADDER (docs/tz-ladder.md)
     ladder: () => request<{ items: LadderOverviewItem[] }>("/api/admin/ladder"),
+    instructorRequests: () => request<{ items: InstructorRequest[] }>("/api/admin/instructor-requests"),
+    instructorDecide: (id: number, body: { approve: boolean; reason?: string | null; idempotency_key: string }) =>
+      post<{ items: InstructorRequest[] }>(`/api/admin/instructor-requests/${id}/decide`, body),
     ladderRecommendations: (status?: string) =>
       request<{ items: LadderRecommendation[] }>(`/api/admin/ladder/recommendations${status ? `?status=${status}` : ""}`),
     ladderDecide: (id: number, approve: boolean, targetStatus: string | null, reason: string | null, key: string) =>

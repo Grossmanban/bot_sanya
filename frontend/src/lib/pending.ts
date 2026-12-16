@@ -70,6 +70,7 @@ export const SECTION_COUNTS: Record<string, (keyof ReportCounts)[]> = {
   limits: ["limit_requests"],
   ladder: ["ladder_promotions", "ladder_demotions"],
   achievements: ["achievement_claims"],
+  instructors: ["instructor_requests"],
   events: ["events_pending"],
   duels: ["duels_pending"],
   networks: ["no_network"],
@@ -100,6 +101,7 @@ export const PENDING_LABELS: [keyof ReportCounts, string][] = [
   ["no_network", "🌐 Не распределены по сети"], ["limit_requests", "🔓 Лимиты: запросы на дополнительный выход"],
   ["ladder_promotions", "🪜 LADDER: повышения на подтверждение"], ["ladder_demotions", "🪜 LADDER: понижения на пересмотр"],
   ["achievement_claims", "🏅 LADDER: достижения на выдачу"],
+  ["instructor_requests", "🎓 Заявки на инструкторство"],
   ["alice_moderation", "📸 «Алиса»: на модерации"], ["alice_failed", "📸 «Алиса»: не отправлено"],
   ["plus_moderation", "📸 «Яндекс Плюс»: на модерации"], ["plus_failed", "📸 «Яндекс Плюс»: не отправлено"],
 ];

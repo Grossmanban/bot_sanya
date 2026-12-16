@@ -421,6 +421,12 @@ def me_view(conn: sqlite3.Connection, user: dict) -> dict:
         "pending": [public_rec(r, conn) for r in conn.execute(
             "SELECT * FROM ladder_recommendations WHERE user_id = ? AND status = 'pending' ORDER BY id DESC",
             (user["id"],))],
+        # 16.12 (ТЗ заказчика): справка по всем статусам и заявка на инструкторство
+        "statuses": statuses_catalog(conn),
+        "instructor_from": instructor_from(conn),
+        "instructor_request": my_instructor_request(conn, user["id"]),
+        "can_apply_instructor": can_apply_instructor(conn, user),
+        "is_employee": perms.role_of(user) == perms.EMPLOYEE,
     }
 
 
@@ -615,3 +621,115 @@ def set_week_source(conn: sqlite3.Connection, actor: dict, ws: date, entries: li
                   key=key, new={"week": ws.isoformat(),
                                 "rows": [{"user_id": e["user_id"], "published": int(e["published"])} for e in entries]})
     return out, True
+
+
+# ---------------------------------------------------------------- 16.12 (ТЗ заказчика): справка статусов и заявка на инструкторство
+
+
+def instructor_from(conn: sqlite3.Connection) -> str:
+    """Статус, с которого открывается заявка на инструкторство (решение заказчика 16.12 — CHAMP)."""
+    return app_settings.get_all(conn)["ladder_instructor_from"]
+
+
+def statuses_catalog(conn: sqlite3.Connection) -> list[dict]:
+    """Все статусы с действующими критериями и тем, что открывается на уровне (справка «Карьеры»)."""
+    start = rank(instructor_from(conn))
+    return [{"status": s, "norm": NORM[s], "min_activity": MIN_ACTIVITY[s], "min_total": MIN_TOTAL[s],
+             "protected": PROTECTED[s], "quality_max": QUALITY_MAX, "opens_instructor": rank(s) >= start}
+            for s in STATUSES]
+
+
+def public_instructor_request(conn: sqlite3.Connection, r: dict) -> dict:
+    user = svc.get_user(conn, r["user_id"])
+    decider = svc.get_user_by_tg(conn, r["decided_by"]) if r["decided_by"] else None
+    return {"id": r["id"], "user_id": r["user_id"], "name": svc.full_name(user) if user else None,
+            "ladder_status": user["ladder_status"] if user else None, "status": r["status"],
+            "created_at": r["created_at"], "decided_at": r["decided_at"], "reason": r["reason"],
+            "decided_by_name": svc.full_name(decider) if decider else None}
+
+
+def my_instructor_request(conn: sqlite3.Connection, user_id: int) -> dict | None:
+    r = conn.execute("SELECT * FROM instructor_requests WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                     (user_id,)).fetchone()
+    return public_instructor_request(conn, dict(r)) if r else None
+
+
+def can_apply_instructor(conn: sqlite3.Connection, user: dict) -> bool:
+    return (perms.role_of(user) == perms.EMPLOYEE
+            and rank(user["ladder_status"]) >= rank(instructor_from(conn))
+            and not conn.execute("SELECT 1 FROM instructor_requests WHERE user_id = ? AND status = 'pending'",
+                                 (user["id"],)).fetchone())
+
+
+def request_instructor(conn: sqlite3.Connection, user: dict, key: str) -> tuple[dict | None, bool]:
+    key = _check_key(key)
+    if _seen(conn, key):
+        return my_instructor_request(conn, user["id"]), False
+    if perms.role_of(user) != perms.EMPLOYEE:
+        raise ServiceError("Заявка на инструкторство — для сотрудников: у руководителей роль уже есть", 409, "bad_role")
+    need = instructor_from(conn)
+    if rank(user["ladder_status"]) < rank(need):
+        raise ServiceError(f"Заявка на инструкторство открывается с {need}", 409, "status_low")
+    with transaction(conn):
+        if conn.execute("SELECT 1 FROM instructor_requests WHERE user_id = ? AND status = 'pending'",
+                        (user["id"],)).fetchone():
+            raise ServiceError("Заявка уже ждёт решения владельца", 409, "pending")
+        cur = conn.execute("INSERT INTO instructor_requests (user_id, created_at) VALUES (?, ?)",
+                           (user["id"], now_iso()))
+        log_event(conn, user_id=user["id"], actor_id=user["id"], event_type="INSTRUCTOR_REQUESTED", key=key,
+                  new={"ladder_status": user["ladder_status"], "from": need})
+        r = conn.execute("SELECT * FROM instructor_requests WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return public_instructor_request(conn, dict(r)), True
+
+
+def cancel_instructor(conn: sqlite3.Connection, user: dict, key: str) -> tuple[dict | None, bool]:
+    key = _check_key(key)
+    if _seen(conn, key):
+        return my_instructor_request(conn, user["id"]), False
+    with transaction(conn):
+        r = conn.execute("SELECT * FROM instructor_requests WHERE user_id = ? AND status = 'pending'",
+                         (user["id"],)).fetchone()
+        if not r:
+            raise ServiceError("Нет заявки, ждущей решения", 409, "no_pending")
+        conn.execute("UPDATE instructor_requests SET status = 'cancelled', decided_at = ? WHERE id = ?",
+                     (now_iso(), r["id"]))
+        log_event(conn, user_id=user["id"], actor_id=user["id"], event_type="INSTRUCTOR_CANCELLED", key=key)
+    return my_instructor_request(conn, user["id"]), True
+
+
+def instructor_list(conn: sqlite3.Connection, viewer: dict) -> list[dict]:
+    if not perms.is_owner(viewer):
+        raise ServiceError("Заявки на инструкторство решает владелец", 403, "forbidden")
+    rows = conn.execute("SELECT * FROM instructor_requests ORDER BY (status = 'pending') DESC, id DESC LIMIT 100").fetchall()
+    return [public_instructor_request(conn, dict(r)) for r in rows]
+
+
+def decide_instructor(conn: sqlite3.Connection, actor: dict, req_id: int, accept: bool,
+                      reason: str | None, key: str) -> tuple[dict, bool]:
+    key = _check_key(key)
+    if _seen(conn, key):
+        r = conn.execute("SELECT * FROM instructor_requests WHERE id = ?", (req_id,)).fetchone()
+        if not r:
+            raise ServiceError("Заявка не найдена", 404, "not_found")
+        return public_instructor_request(conn, dict(r)), False
+    if not perms.is_owner(actor):
+        raise ServiceError("Заявки на инструкторство решает владелец", 403, "forbidden")
+    reason = (reason or "").strip()[:REASON_MAX] or None
+    r = conn.execute("SELECT * FROM instructor_requests WHERE id = ?", (req_id,)).fetchone()
+    if not r:
+        raise ServiceError("Заявка не найдена", 404, "not_found")
+    if r["status"] != "pending":
+        raise ServiceError("По заявке уже решено", 409, "already_decided")
+    # set_role opens its own transaction — outside this one; its key makes a retry after a failure harmless
+    if accept:
+        svc.set_role(conn, actor, r["user_id"], perms.INSTRUCTOR, key + ":role")
+    with transaction(conn):
+        r = conn.execute("SELECT * FROM instructor_requests WHERE id = ?", (req_id,)).fetchone()
+        if r["status"] != "pending":
+            raise ServiceError("По заявке уже решено", 409, "already_decided")
+        conn.execute("UPDATE instructor_requests SET status = ?, decided_at = ?, decided_by = ?, reason = ? WHERE id = ?",
+                     ("accepted" if accept else "rejected", now_iso(), actor["telegram_id"], reason, req_id))
+        log_event(conn, user_id=r["user_id"], actor_id=actor["id"], event_type="INSTRUCTOR_DECIDED", key=key,
+                  new={"accept": accept, "reason": reason})
+        r = conn.execute("SELECT * FROM instructor_requests WHERE id = ?", (req_id,)).fetchone()
+    return public_instructor_request(conn, dict(r)), True

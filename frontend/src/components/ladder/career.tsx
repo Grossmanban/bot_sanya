@@ -2,10 +2,14 @@
 
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, TrendingDown, TrendingUp } from "lucide-react";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
-import { api, type LadderStatus, type LeaderboardRow } from "@/lib/api";
-import { useLoad } from "@/lib/hooks";
+import { api, type LadderMe, type LadderStatus, type LeaderboardRow } from "@/lib/api";
+import { useAction, useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AchievementArt, RARITY_META } from "./achievements";
@@ -45,8 +49,9 @@ function Criterion({ label, value, target, ok, suffix }: { label: string; value:
   );
 }
 
-/** 09.12: the five steps on one line — the current one stands out, the passed keep their colour, the rest wait. */
-function Ladder({ status }: { status: LadderStatus }) {
+/** 09.12: the five steps on one line — the current one stands out, the passed keep their colour, the rest wait.
+ * 16.12 (ТЗ): every step opens its sheet — the criteria and what the status gives. */
+function Ladder({ status, onPick }: { status: LadderStatus; onPick: (s: LadderStatus) => void }) {
   const at = LADDER.indexOf(status);
   return (
     <ol className="grid grid-cols-5 gap-1" aria-label="Лестница статусов">
@@ -54,11 +59,14 @@ function Ladder({ status }: { status: LadderStatus }) {
         const state = i < at ? "passed" : i === at ? "current" : "next";
         return (
           <li key={s} aria-current={state === "current" ? "step" : undefined}
-              className={cn("flex flex-col items-center gap-1.5 text-center", state === "next" && "opacity-45")}>
-            <span className={cn("rounded-full p-0.5", state === "current" && "bg-primary/10 ring-2 ring-primary/50")}>
-              <StatusEmblem status={s} size={state === "current" ? 44 : 34} animated={false} />
-            </span>
-            <span className={cn("text-[9px] font-bold tracking-wide", state === "current" ? "text-foreground" : "text-muted-foreground")}>{s}</span>
+              className={cn(state === "next" && "opacity-45")}>
+            <button type="button" onClick={() => onPick(s)} aria-label={`Статус ${s}: критерии и возможности`}
+                    className="press flex w-full flex-col items-center gap-1.5 text-center">
+              <span className={cn("rounded-full p-0.5", state === "current" && "bg-primary/10 ring-2 ring-primary/50")}>
+                <StatusEmblem status={s} size={state === "current" ? 44 : 34} animated={false} />
+              </span>
+              <span className={cn("text-[9px] font-bold tracking-wide", state === "current" ? "text-foreground" : "text-muted-foreground")}>{s}</span>
+            </button>
           </li>
         );
       })}
@@ -66,13 +74,82 @@ function Ladder({ status }: { status: LadderStatus }) {
   );
 }
 
+/** 16.12 (ТЗ заказчика): the sheet of one status — how it is earned and what it opens, current one marked. */
+function StatusSheet({ me, status, onClose }: { me: LadderMe; status: LadderStatus | null; onClose: () => void }) {
+  const s = me.statuses.find((x) => x.status === status);
+  return (
+    <Drawer open={!!status} onOpenChange={(o) => !o && onClose()}>
+      <DrawerContent className="rounded-t-3xl">
+        <div className="mx-auto w-full max-w-2xl space-y-4 px-5 pb-8 pt-3">
+          <DrawerTitle className="flex flex-wrap items-center gap-3 font-display text-xl font-semibold">
+            {status && <StatusEmblem status={status} size={44} animated={false} />}
+            {status}
+            {status === me.status && (
+              <span className="rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">Ваш текущий статус</span>
+            )}
+          </DrawerTitle>
+          <DrawerDescription className="text-sm text-muted-foreground">
+            Критерии — действующие правила LADDER. Повышение подтверждает руководитель, автоматически статус не меняется.
+          </DrawerDescription>
+          {s && (
+            <div className="space-y-3">
+              <section className="space-y-2 rounded-2xl bg-muted/50 p-4 text-sm">
+                <h3 className="font-semibold">Как получить</h3>
+                <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+                  <li>{s.norm > 0 ? `Объём за неделю: от ${s.norm} выполненных отзывов.` : "Норма объёма не требуется — стартовый статус."}</li>
+                  <li>Качество: отклонения не выше {s.quality_max}% за неделю.</li>
+                  <li>Баланс LP: не меньше {s.min_total}.</li>
+                  <li>Две недели подряд со всеми критериями → рекомендация на повышение; решение принимает руководитель.</li>
+                </ul>
+                {s.min_activity > 0 && (
+                  <p className="text-muted-foreground">
+                    Чтобы удержать статус: не меньше {s.min_activity} отзывов в неделю и баланс LP не ниже {s.min_total}.
+                  </p>
+                )}
+              </section>
+              <section className="space-y-2 rounded-2xl bg-muted/50 p-4 text-sm">
+                <h3 className="font-semibold">Что даёт статус</h3>
+                <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+                  <li>Защищённые LP: {s.protected} — эта часть баланса не сгорает при списаниях.</li>
+                  <li>Место в рейтинге команды и статусный тег в Telegram-группах.</li>
+                  {s.opens_instructor && <li>Заявка на инструкторство — доступна с этого статуса.</li>}
+                </ul>
+                {!s.opens_instructor && (
+                  <p className="text-muted-foreground">Заявка на инструкторство открывается с {me.instructor_from}.</p>
+                )}
+              </section>
+            </div>
+          )}
+        </div>
+      </DrawerContent>
+    </Drawer>
+  );
+}
+
 export function CareerView({ onBack }: { onBack?: () => void }) {
-  const { data: me } = useLoad(() => api.ladderMe(), []);
+  const { data: me, reload: reloadMe } = useLoad(() => api.ladderMe(), []);
   const [period, setPeriod] = useState<"week" | "month" | "all">("all");
   const { data: journal } = useLoad(() => api.ladderHistory(period), [period]);
   const { data: history } = useLoad(() => api.ladderStatusHistory(), []);
+  const [sheet, setSheet] = useState<LadderStatus | null>(null);
+  const [confirmApply, setConfirmApply] = useState(false);
+  const { busy, run } = useAction();
   if (!me) return <div className="mx-auto max-w-2xl"><BackHeader title="Мой статус и LP" onBack={onBack} /><p className="text-muted-foreground">Загрузка…</p></div>;
   const w = me.warnings;
+  const req = me.instructor_request;
+
+  async function apply() {
+    const res = await run("instructor-apply", (k) => api.ladderInstructorRequest(k), "Заявка отправлена владельцу");
+    if (res) {
+      setConfirmApply(false);
+      await reloadMe();
+    }
+  }
+
+  async function cancelApply() {
+    const res = await run("instructor-cancel", (k) => api.ladderInstructorCancel(k), "Заявка отозвана");
+    if (res) await reloadMe();
+  }
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <BackHeader title="Мой статус и LP" onBack={onBack} />
@@ -89,12 +166,49 @@ export function CareerView({ onBack }: { onBack?: () => void }) {
           </div>
         </div>
         <LpBalanceView lp={me.lp} />
-        <Ladder status={me.status} />
+        <Ladder status={me.status} onPick={setSheet} />
+        <p className="text-xs text-muted-foreground">Нажмите на статус — критерии получения и что он открывает.</p>
+        {/* 16.12 (ТЗ): краткая сноска о LP — что это и за что выдаётся, по действующим правилам */}
         <p className="text-xs leading-relaxed text-muted-foreground">
-          LP начисляет руководитель — за качество работы и перевыполнение плана; купить или передать их нельзя.
+          LP — баллы карьеры, не деньги: их выдаёт руководитель вручную за качество работы и перевыполнение плана.
+          Защищённая часть баланса не сгорает при списаниях; купить или передать LP нельзя.
           Чем выше баланс и стабильнее недели, тем выше статус.
         </p>
       </section>
+
+      {/* 16.12 (ТЗ заказчика): заявка на инструкторство с порога статуса, решает владелец */}
+      {me.is_employee && (
+        <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift">
+          <h2 className="font-semibold">Заявка на инструкторство</h2>
+          {req?.status === "pending" ? (
+            <>
+              <p className="text-sm text-muted-foreground">Заявка подана — ждёт решения владельца.</p>
+              <Button variant="outline" className="press h-10 rounded-xl" disabled={!!busy} onClick={cancelApply}>
+                Отозвать заявку
+              </Button>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {req?.status === "rejected" && (
+                  <>Прошлая заявка отклонена{req.reason ? `: ${req.reason}` : ""}. </>
+                )}
+                Заявка открывается с статуса {me.instructor_from}: инструктор ведёт своих людей и получает
+                командные с их объёма.
+              </p>
+              {me.can_apply_instructor ? (
+                <Button className="press h-11 rounded-xl" disabled={!!busy} onClick={() => setConfirmApply(true)}>
+                  Подать заявку на инструкторство
+                </Button>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Сейчас ваш статус — {me.status}. Дойдите до {me.instructor_from}, и кнопка появится.
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {me.next && (
         <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift">
@@ -156,6 +270,25 @@ export function CareerView({ onBack }: { onBack?: () => void }) {
         </ul>
         <p className="mt-2 text-xs text-muted-foreground">Исключений за месяц: {me.exceptions.used} из {me.exceptions.limit}.</p>
       </section>
+
+      <StatusSheet me={me} status={sheet} onClose={() => setSheet(null)} />
+      <AlertDialog open={confirmApply} onOpenChange={setConfirmApply}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Подать заявку на инструкторство?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Заявка уйдёт владельцу в «Ждут решения». Он примет её или отклонит с причиной; роль инструктора
+              назначает владелец, ваших людей закрепляют в «Команде».
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+            <AlertDialogAction className="rounded-xl" disabled={!!busy} onClick={(e) => { e.preventDefault(); void apply(); }}>
+              Подать заявку
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
