@@ -57,6 +57,9 @@ deploy/check.sh backend                              # все тесты, ≈ 1 
 deploy/check.sh frontend                             # lint + сборка, ≈ 2 мин 20 с
 deploy/check.sh all                                  # оба набора
 deploy/check.sh backend -- tests/test_payouts.py -x  # поднабор на время правки; перед коммитом — всё равно полный набор
+deploy/stand.sh <тег> [--port N]                      # стенд с демо-данными в обычном браузере, без docker build;
+                                                     # без --port — свободный порт; адреса — в конце вывода
+deploy/stand.sh stop <тег> [--purge]                 # убрать контейнер; --purge — и том с собранным фронтендом
 
 # Linux-сессия разработки (venv, рабочая копия /root/bot_sanya; агент работает под root — решение заказчика 28.10):
 python3 -m venv .venv && .venv/bin/pip install -q -r backend/requirements-dev.txt   # один раз
@@ -70,6 +73,9 @@ cd frontend && npm ci && npm run lint && npm run build   # нужен Node 22
 - В копии, где `deploy/check.sh` ещё нет (старая ветка, отдельный клон, которому нельзя подтягивать рабочую ветку), —
   та же команда `bot-check backend|frontend|all`. На ПК она ставится один раз:
   `mkdir -p ~/.local/bin && cp deploy/bot-check deploy/bot-check.cmd ~/.local/bin/` (`deploy/bot-check`).
+- Стенд — только `deploy/stand.sh <свой тег>` (страница 23, «Стенд»). Образ `bot_sanya-stand` больше не собирать:
+  стенд поднимается из образов проверок, фронтенд собирается только при правках `frontend/` (первый запуск ≈ 2 мин,
+  повторный ≈ 14 с). Закончив смотреть — `deploy/stand.sh stop <тег>`; тег у каждой сессии свой.
 - **Запрещено** для тестов, lint и сборки: одноразовый контейнер с `pip install` / `npm ci` при каждом запуске и
   bind-mount папки Windows (`-v "$(pwd -W):/app"`). 18.12 на этом пути проверка фронта шла 13 минут против 2,
   бэкенд — 4,5 минуты против 1,75.
