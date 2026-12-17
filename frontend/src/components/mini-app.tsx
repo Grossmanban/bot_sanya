@@ -136,6 +136,18 @@ export function MiniApp() {
       writeSession("tab", "admin");
       return "admin";
     }
+    if (link?.open === "subscription-delivery") {
+      // 11.12 (этап 4 фонда): «Открыть очередь выдачи» — Админ → Деньги → Выдача подписок (its period is highlighted)
+      writeSession("admin-section", "subscription-delivery");
+      writeSession("admin-group:money", "subscription-delivery");
+      writeSession("tab", "admin");
+      return "admin";
+    }
+    if (link?.open === "subscriptions") {
+      // 11.12 (этап 4 фонда): «Открыть подписку» — Профиль → Мои подписки, the very subscription opens by itself
+      writeSession("tab", "profile");
+      return "profile";
+    }
     if (link?.open === "schedule") {
       writeSession("tab", "schedule");
       return "schedule";
