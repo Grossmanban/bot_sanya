@@ -1,0 +1,9 @@
+# 18.12: образ для проверок (deploy/check.sh) — та же база python:3.13-slim, что у бота, с тестовыми зависимостями
+# внутри: запуск проверки не ставит их из сети. Собирает check.sh из корня репозитория, когда образа нет:
+#   docker build -f deploy/Dockerfile.check-py -t bot_sanya-check-py:<hash> .
+# <hash> — первые 12 знаков sha256 по backend/requirements*.txt: изменились зависимости — новый образ, прежний
+# снимает check.sh. Только для проверок: бот собирается прежним Dockerfile (туда xdist не попадает).
+FROM python:3.13-slim
+COPY backend/requirements.txt backend/requirements-dev.txt /tmp/req/
+RUN pip install --no-cache-dir -r /tmp/req/requirements-dev.txt
+WORKDIR /app/backend

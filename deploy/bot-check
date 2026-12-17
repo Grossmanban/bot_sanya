@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# 18.12: та же проверка, что deploy/check.sh, — для любой рабочей копии bot_sanya на этой машине, включая ту, где
+# самого скрипта ещё нет (старая ветка или отдельный клон, которому нельзя подтягивать рабочую ветку).
+# Ставится один раз на Windows-ПК (папка ~/.local/bin уже есть в PATH):
+#   mkdir -p ~/.local/bin && cp deploy/bot-check deploy/bot-check.cmd ~/.local/bin/
+# Работа: если в текущей копии есть deploy/check.sh — исполняется он, а его свежий снимок (сам скрипт и
+# deploy/Dockerfile.check-*) кладётся в ~/.local/share/bot_sanya для копий без скрипта; если скрипта в копии нет —
+# исполняется последний снимок. Очередь проверок и образы общие.
+set -uo pipefail
+
+SNAP="${BOT_CHECK_HOME:-$HOME/.local/share/bot_sanya}"
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "bot-check: запускать из рабочей копии bot_sanya" >&2; exit 2; }
+
+if [ -f "$ROOT/deploy/check.sh" ]; then
+  if [ -f "$ROOT/deploy/Dockerfile.check-py" ] && [ -f "$ROOT/deploy/Dockerfile.check-node" ]; then
+    mkdir -p "$SNAP"
+    for f in check.sh Dockerfile.check-py Dockerfile.check-node; do
+      if ! cmp -s "$ROOT/deploy/$f" "$SNAP/$f"; then
+        cp "$ROOT/deploy/$f" "$SNAP/.$f.tmp" && mv -f "$SNAP/.$f.tmp" "$SNAP/$f"
+      fi
+    done
+  fi
+  exec bash "$ROOT/deploy/check.sh" "$@"
+fi
+
+if [ ! -f "$SNAP/check.sh" ]; then
+  echo "bot-check: в этой копии нет deploy/check.sh, а снимка нет в $SNAP — запусти один раз из копии с актуальной веткой" >&2
+  exit 2
+fi
+echo "==> В этой копии нет deploy/check.sh ($(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)) — работаю снимком из $SNAP"
+if command -v cygpath >/dev/null 2>&1; then export CHECK_HOME="$(cygpath -m "$SNAP")"; else export CHECK_HOME="$SNAP"; fi
+exec bash "$SNAP/check.sh" "$@"

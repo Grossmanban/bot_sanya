@@ -44,34 +44,37 @@
 - Шаблоны причин и тексты бота: templates.py. «Заполнить по фото» в выплатах: ocr.py. Excel: export.py.
 - Резервная копия одним архивом: backup.py; восстановление — deploy/restore.sh.
 
-## Проверки (запускать перед каждым коммитом и честно сообщать результат)
+## Проверки перед коммитом — ТОЛЬКО ТАК (18.12, решение заказчика: скорость проверок — часть качества)
+Медленный путь запрещён: на нём агент экономит на проверках. Запускать перед каждым коммитом и честно сообщать результат:
 ```bash
-# бэкенд, один раз:
-python3 -m venv .venv && .venv/bin/pip install -q -r backend/requirements-dev.txt
-# тесты:
-cd backend && ../.venv/bin/pytest -q
-# те же тесты параллельно — там, где есть запас ядер и памяти (ПК: 838 тестов за 2,5 мин на 8 потоках,
-# по одному ~10 мин; 12.12). На сервере рядом с живым ботом не надо: там 2 ядра и мало памяти — по одному.
-cd backend && ../.venv/bin/pytest -q -n 8
-# фронтенд (нужен Node 22):
-cd frontend && npm ci && npm run lint && npm run build
+# Windows-ПК (нет Python и Node): одной командой из любого места любого worktree —
+deploy/check.sh backend                              # все тесты, ≈ 1 мин 45 с
+deploy/check.sh frontend                             # lint + сборка, ≈ 2 мин 20 с
+deploy/check.sh all                                  # оба набора
+deploy/check.sh backend -- tests/test_payouts.py -x  # поднабор на время правки; перед коммитом — всё равно полный набор
+
+# Linux-сессия разработки (venv, рабочая копия /root/bot_sanya; агент работает под root — решение заказчика 28.10):
+python3 -m venv .venv && .venv/bin/pip install -q -r backend/requirements-dev.txt   # один раз
+cd backend && ../.venv/bin/pytest -q -n 8    # -n — только где есть запас ядер и памяти; рядом с живым ботом — по одному, без -n
+cd frontend && npm ci && npm run lint && npm run build   # нужен Node 22
 ```
-Агент работает под root (решение заказчика 28.10), рабочая копия — /root/bot_sanya.
-На машине без Python и Node (например, Windows) те же проверки идут одноразовыми контейнерами из корня репозитория
-(в Git Bash перед docker ставить `MSYS_NO_PATHCONV=1`, иначе путь `/app` превращается в Windows-путь):
-```bash
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/backend python:3.13-slim sh -c \
-  "pip install -q -r requirements.txt pytest httpx; python -m pytest tests -q"
-# параллельно (ПК, 12.12 — 838 тестов за 2,5 мин вместо ~10 мин):
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/backend python:3.13-slim sh -c \
-  "pip install -q -r requirements-dev.txt; python -m pytest tests -q -n 8"
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/frontend node:22-alpine sh -c "npm ci && npm run lint && npm run build"
-```
-Docker — только для проверок в рабочей копии: `docker build -t bot_sanya-dev .` и одноразовые контейнеры
-(`python:3.13-slim` для pytest, `node:22-alpine` для фронта — тот же образ, что первая стадия `Dockerfile`; тяжёлый
-`node:22` на 1,6 ГБ больше не нужен), потому что на сервере Python 3.14 и нет Node.
-`docker compose` не запускать вообще, чужие контейнеры и образы не трогать.
-Новая логика — новые тесты в backend/tests (по образцу соседних файлов).
+- `deploy/check.sh` сам держит зависимости в образах `bot_sanya-check-py` / `bot_sanya-check-node` (пересобирает,
+  когда изменились `backend/requirements*.txt` или `frontend/package*.json`), передаёт в контейнер только файлы
+  рабочего дерева (git ls-files, потоком tar) и не запускает две тяжёлые проверки одновременно. Образы-основы прежние:
+  `python:3.13-slim`, `node:22-alpine`; набор тестов и команды те же.
+- В копии, где `deploy/check.sh` ещё нет (старая ветка, отдельный клон, которому нельзя подтягивать рабочую ветку), —
+  та же команда `bot-check backend|frontend|all`. На ПК она ставится один раз:
+  `mkdir -p ~/.local/bin && cp deploy/bot-check deploy/bot-check.cmd ~/.local/bin/` (`deploy/bot-check`).
+- **Запрещено** для тестов, lint и сборки: одноразовый контейнер с `pip install` / `npm ci` при каждом запуске и
+  bind-mount папки Windows (`-v "$(pwd -W):/app"`). 18.12 на этом пути проверка фронта шла 13 минут против 2,
+  бэкенд — 4,5 минуты против 1,75.
+- Новые тесты берут базу только через фикстуру `conn`: схема строится один раз на воркер и клонируется (0,3 мс
+  против 0,6–0,8 с на 84 миграции). `connect()` напрямую — только в тестах самих миграций. В тестах без `sleep`.
+- Docker — только для проверок в рабочей копии. На сервере образ для проверок — `docker build -t bot_sanya-dev .`,
+  потому что там Python 3.14 и нет Node. `docker compose` не запускать вообще, чужие контейнеры и образы не трогать;
+  контейнеры `bot_sanya-check-*` — очередь проверок `check.sh`, их тоже не трогать.
+- Новая логика — новые тесты в backend/tests (по образцу соседних файлов).
+  Замеры и устройство — `docs/obsidian/23 - Тесты и проверки.md`.
 
 ## Эстафета между аккаунтами (09.12)
 Dev-сессия работает под двумя подписками (main/friend, переключение `!swap` + `/quit`, общие сессии и память —
@@ -112,6 +115,9 @@ Dev-сессия работает под двумя подписками (main/f
   (`MIN_FREE_MB=0`) — только по слову заказчика.
   Окружение агента на сервере (/root/bot_sanya, /root/.cache, /root/.local, /root/.opencode) — не трогать из других машин.
 - Не реализовывать накрутку/фейковые отзывы от имени сотрудников (ТЗ «ReviewFlow») — это отклонено.
+- Проверки (тесты, lint, сборка) — только командами раздела «Проверки перед коммитом»: на ПК — `deploy/check.sh`.
+  Одноразовые контейнеры с установкой зависимостей при каждом запуске и bind-mount папки Windows ради проверок
+  запрещены (18.12, решение заказчика: скорость важна так же, как качество).
 - Если требование противоречит текущей логике или неоднозначно — остановиться и спросить заказчика.
 
 ## Git и выкладка
