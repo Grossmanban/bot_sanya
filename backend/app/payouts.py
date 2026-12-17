@@ -328,24 +328,34 @@ def employee_view(conn: sqlite3.Connection, user_id: int, today: date) -> dict:
 
 def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: Rates,
               network_id: int | None = None, amounts: dict[int, int] | None = None,
-              included: set[int] | None = None, show_blocked: bool = False) -> list[dict]:
+              included: set[int] | None = None, show_blocked: bool = False, everyone: bool = False) -> list[dict]:
     """The wizard grid (18.11: the owner enters each person's amount by hand; the accountant's report rules).
     `amounts is None` — the legacy auto mode (pieces × the rates of the day); with `amounts` the manual one:
     entered rubles are the pay, the units for the trainers'/instructors' commission are amount / the person's rate,
     and only the checkbox-`included` people's units count. The period's plan/fact stay as a reference.
     `rates` are the common rates (the wizard may change them for one payout); personal rates still apply over them.
     30.11: `show_blocked` also lists the blocked (their open debts can be settled by a payout); commit/edit pass
-    it so a ticked blocked person is present — only the checkbox-`picked` people actually get paid."""
+    it so a ticked blocked person is present — only the checkbox-`picked` people actually get paid.
+    12.12: `everyone` (the wizard's own listing) keeps every active person in the grid — also the one with no work,
+    plan or money in the period: the owner sees the whole team, such a person sits below without the tick. Without
+    it (commit/edit) an empty person is still absent, so a ticked one is asked for a sum."""
     if date_to < date_from or (date_to - date_from).days > 92:
         raise ServiceError("Период от 1 дня до 3 месяцев", 422, "bad_range")
     manual = amounts is not None
+    # 12.12 (просьба владельца): копилка налога на лень выплата берёт всю, на сегодня — как штрафы и вычеты: всё
+    # активное гасит ближайшая выплата, какой бы период она ни закрывала. Считалась на конец периода, и ленивый
+    # день после его конца (11.12 при выплате за 30.11–06.12) оставался ждать следующей выплаты.
+    pool_upto = max(date_to, today_local())
     book = Book.load(conn, rates.as_dict())
     # 01.12: hidden members are out of the team — never in the wizard, even with show_blocked (debts stay in the journal)
-    people = [u for u in svc.list_users(conn) if not u["hidden_at"] and (show_blocked or u["account_state"] != "blocked")]
+    # 12.12: «Не учитывать в выплатах» — человек вообще не появляется в мастере (долги и история остаются)
+    people = [u for u in svc.list_users(conn)
+              if not u["hidden_at"] and not u.get("payout_exempt") and (show_blocked or u["account_state"] != "blocked")]
     if network_id is not None:
         people = [u for u in people if u["network_id"] == network_id]
     # first pass — everyone's units at once: a trainer's row may come before his people's (name order)
     units_of = {}
+    internship_take_of: dict[int, float] = {}
     if manual:
         for u in people:
             own = book.user_rates(u["id"])
@@ -354,13 +364,20 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             paid_units = units
             if units:
                 # 09.12: сначала налог на лень, потом штрафы/вычеты; в зачёт тренеру — штуки после долгов
-                pool = lazy_pool(conn, u["id"], own["lazy_threshold"], date_to)
-                lazy_units = min(units, pool) if own["lazy_threshold"] > 0 else 0
+                # 12.12: стажёру налог на лень не начисляется — только штрафы/вычеты уменьшают штуки
+                pool = lazy_pool(conn, u["id"], own["lazy_threshold"], pool_upto)
+                intern = recruiting.open_internship(conn, u["id"]) is not None
+                lazy_units = 0 if intern else (min(units, pool) if own["lazy_threshold"] > 0 else 0)
                 pay = lazy_units * own["rate_lazy"] + (units - lazy_units) * own["rate_base"]
                 s = settle(pay, _open_money(conn, u["id"], date_to))
-                debt_pieces = -(-(s["deductions"] + s["fines"]) // own["rate_base"])
-                paid_units = max(0, units - debt_pieces)
-            units_of[u["id"]] = float(paid_units)
+                # 12.12 (правило владельца): штуки в зачёт = (сумма − взятые штрафы − взятые вычеты) ÷ ставка,
+                # ОДНО округление вниз в конце (не «штуки минус округлённые вверх долги» — так терялись штуки)
+                paid_units = max(0, (amount - s["deductions"] - s["fines"]) // own["rate_base"])
+            # 12.12: штуки, уходящие в зачёт стажировки, НЕ идут в комиссию тренеру/инструктору
+            app = recruiting.open_internship(conn, u["id"])
+            take = recruiting.internship_take(conn, app, paid_units) if app is not None else 0.0
+            internship_take_of[u["id"]] = take
+            units_of[u["id"]] = float(max(0.0, paid_units - take))
     nets = networks.names(conn)
     led = {n["trainer_id"]: nid for nid, n in book.nets.items() if n["trainer_id"] and not n["owner_led"]}
     rows = []
@@ -370,16 +387,20 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
         mine = [a for a in approved if a["user_id"] == u["id"]]
         personal = sum(a["fact_volume"] for a in mine)
         own = book.user_rates(u["id"])
-        pool = lazy_pool(conn, u["id"], own["lazy_threshold"], date_to)
+        pool = lazy_pool(conn, u["id"], own["lazy_threshold"], pool_upto)
         amount = int(amounts.get(u["id"]) or 0) if manual else 0
         units = units_of.get(u["id"], 0.0)
+        # 18.11: a trainee's payout advances the internship's goal — as much of the payout's units as the
+        # goal is still missing; the goal counts what was PAID, so the units are the payout's own
+        application = recruiting.open_internship(conn, u["id"])
         if manual:
             # 09.12 (решение владельца, заменяет 19.11): ручная выплата считается от целых штук
             # (сумма ÷ ставка, вниз); налог на лень применяется первым — min(штуки, копилка) по ставке лени,
             # остальные по ставке человека; копилка списывается фиксацией (lazy_units в payout_items).
             # Штрафы/вычеты гасятся уже с уменьшенной выплаты. Справка «по отчётам» остаётся под полем.
             gross_units = int(amount // own["rate_base"]) if amount and own["rate_base"] else 0
-            lazy_units = min(gross_units, pool) if own["lazy_threshold"] > 0 else 0
+            # 12.12: пока стажировка открыта, налог на лень не применяется; закрылась — сразу работает
+            lazy_units = 0 if application is not None else (min(gross_units, pool) if own["lazy_threshold"] > 0 else 0)
             full_units = gross_units - lazy_units
             pieces_pay = lazy_units * own["rate_lazy"] + full_units * own["rate_base"]
             lazy = {"lazy_units": lazy_units, "full_units": full_units, "lazy_before": pool,
@@ -387,20 +408,21 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
                     "pieces_pay": pieces_pay}
             lazy["auto_pay"] = split_lazy(personal, pool, own)["pieces_pay"]
         else:
-            lazy = split_lazy(personal, pool, own)
+            lazy = split_lazy(personal, 0 if application is not None else pool, own)
+            if application is not None:
+                lazy["lazy_before"], lazy["lazy_after"] = pool, pool  # копилка есть, но стажёру не применяется
             pieces_pay = lazy["pieces_pay"]
         team, commission, share, detail = 0, 0, [], None
         kind = None
-        # 18.11: a trainee's payout advances the internship's goal — as much of the payout's units as the
-        # goal is still missing; the goal counts what was PAID, so the units are the payout's own
-        application = recruiting.open_internship(conn, u["id"])
         internship = None
         if application is not None:
-            goal_units = units if manual else (round(pieces_pay / own["rate_base"], 2) if own["rate_base"] else 0.0)
+            # 12.12: в ручном режиме зачёт уже посчитан в первом проходе (и вычтен из комиссии)
+            take = internship_take_of.get(u["id"], 0.0) if manual else recruiting.internship_take(
+                conn, application, round(pieces_pay / own["rate_base"], 2) if own["rate_base"] else 0.0)
             internship = {"app_id": application["id"], "target": recruiting.internship_target(conn),
                           "left": round(max(0.0, recruiting.internship_target(conn)
                                             - recruiting.paid_total(conn, application)), 2),
-                          "take": recruiting.internship_take(conn, application, goal_units)}
+                          "take": take}
         if manual:
             if u["id"] in led:
                 detail, kind = book.trainer_share_manual(led[u["id"]], units_of, included or set()), "trainer"
@@ -416,11 +438,19 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             if share:
                 team = sum(d["volume"] for d in share)
                 commission = sum(d["amount"] for d in share)
+        # 12.12: команда тренера/инструктора работала в периоде (принятые штуки) — галочка включается сама,
+        # даже если он сам не работал: комиссия появится, когда владелец впишет суммы его людям
+        team_active = False
+        if u["id"] in led:
+            team_active = any(d["volume"] > 0 for d in book.trainer_share(conn, led[u["id"]], date_from, date_to))
+        elif perms.role_of(u) == perms.INSTRUCTOR:
+            team_active = any(d["volume"] > 0 for d in book.instructor_share(conn, u["id"], date_from, date_to))
         base = pieces_pay + commission
         money = _open_money(conn, u["id"], date_to)
         staffish = perms.role_of(u) in (perms.TRAINER, perms.INSTRUCTOR)
         if not (personal or planned.get(u["id"]) or amount or team or money or staffish):
-            continue
+            if not (everyone and u["account_state"] != "blocked"):
+                continue  # the blocked stay as on 30.11: listed with the toggle only when there is something to pay
         profile = get_profile(conn, u["id"])
         rows.append({
             "user_id": u["id"],
@@ -446,6 +476,12 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
             "delta": book.delta(),
             "rates": own,
             "internship": internship,
+            "team_active": team_active,
+            # 12.12: три показателя — план, сделанные (отчёт) и оплаченные прошлыми выплатами за период
+            "paid_volume": int(conn.execute(
+                f"""SELECT COALESCE(SUM(paid_volume), 0) FROM shifts WHERE user_id = ? AND shift_date BETWEEN ? AND ?
+                    AND {svc.LIVE} AND training = 0 AND report_state = 'approved'""",
+                (u["id"], date_from.isoformat(), date_to.isoformat())).fetchone()[0]),
             **lazy,
             "base_calc": base,
             # 24.11: the open deductions and fines (oldest first) — the wizard subtracts them from the
@@ -638,21 +674,19 @@ def _close_internships(conn, actor: dict, rows: list[dict], batch_id: int) -> li
     return closed
 
 
-def apply_paid_facts(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date,
-                     paid: int, batch_id: int | None, actor_tg: int) -> list[dict]:
-    """09.12: факт выплаченного периода — реально оплаченные штуки (сумма после вычета долгов ÷ ставка,
-    округление вниз). Только вниз: если оплачено меньше, чем в отчётах, факт проверенных смен периода
-    уменьшается пропорционально (целые штуки, остаток — крупнейшим дробям); если больше — отчёты не трогаем.
-    Исходный факт остаётся в отчётах и в событии FACT_CORRECTED_BY_PAYOUT; недели LADDER пересчитываются."""
-    from . import ladder
-
+def apply_paid_volumes(conn: sqlite3.Connection, user_id: int, date_from: date, date_to: date,
+                       paid: int, batch_id: int | None, actor_tg: int) -> list[dict]:
+    """12.12 (заменяет правило 09.12 «факт = оплаченное»): три показателя раздельно — план (volume),
+    сделанные (fact_volume из отчёта, НЕ перезаписывается) и оплаченные (paid_volume). Оплаченные штуки
+    выплаты ((сумма − штрафы − вычеты) ÷ ставка, вниз) распределяются пропорционально сделанному по сменам
+    периода (целые, остаток — крупнейшим дробям) и пишутся в paid_volume. Сделанное и недели LADDER не трогаются."""
     shifts = [dict(r) for r in conn.execute(
-        f"""SELECT id, shift_date, fact_volume FROM shifts
+        f"""SELECT id, shift_date, fact_volume, paid_volume FROM shifts
             WHERE user_id = ? AND shift_date BETWEEN ? AND ? AND {svc.LIVE} AND training = 0
               AND report_state = 'approved' AND fact_volume IS NOT NULL
             ORDER BY id""", (user_id, date_from.isoformat(), date_to.isoformat()))]
     total = sum(s["fact_volume"] for s in shifts)
-    if not shifts or total <= 0 or paid >= total:
+    if not shifts or total <= 0 or paid <= 0:
         return []
     base = [(s, int(s["fact_volume"] * paid / total)) for s in shifts]
     rem = paid - sum(f for _, f in base)
@@ -660,56 +694,53 @@ def apply_paid_facts(conn: sqlite3.Connection, user_id: int, date_from: date, da
     changes = []
     for i, (s, f) in enumerate(order):
         new = f + (1 if i < rem else 0)
-        if new != s["fact_volume"]:
-            conn.execute("UPDATE shifts SET fact_volume = ?, updated_at = ? WHERE id = ?", (new, now_iso(), s["id"]))
-            changes.append({"shift": s["id"], "date": s["shift_date"], "was": s["fact_volume"], "now": new})
-            ladder.touch_shift_week(conn, {**s, "user_id": user_id})
+        if new != s["paid_volume"]:
+            conn.execute("UPDATE shifts SET paid_volume = ?, updated_at = ? WHERE id = ?", (new, now_iso(), s["id"]))
+            changes.append({"shift": s["id"], "date": s["shift_date"], "was": s["paid_volume"], "paid": new})
     if changes:
-        log_event(conn, user_id=user_id, actor_id=actor_tg, event_type="FACT_CORRECTED_BY_PAYOUT", key=svc.new_key(),
+        log_event(conn, user_id=user_id, actor_id=actor_tg, event_type="PAID_RECORDED_BY_PAYOUT", key=svc.new_key(),
                   new={"batch": batch_id, "period": [date_from.isoformat(), date_to.isoformat()],
                        "reported": total, "paid": paid, "shifts": changes})
     return changes
 
 
-def _apply_paid_facts(conn: sqlite3.Connection, items: list[dict], date_from: date, date_to: date, batch_id: int,
-                      actor: dict) -> None:
-    """09.12: the facts of the paid period are brought down to the really paid pieces — by the committed items
-    (the units of the entered amount minus the debts, in pieces by the person's rate). Called for a new payout
-    and (10.12) for each new version of an edited one: before, the corrected figure of the first version stayed
-    even when the second paid less."""
+def _apply_paid_volumes(conn: sqlite3.Connection, items: list[dict], date_from: date, date_to: date, batch_id: int,
+                        actor: dict) -> None:
+    """12.12: the paid pieces of the period are recorded per shift (paid_volume) — by the committed items
+    (the entered amount minus the debts, ÷ the person's rate, one floor). Called for a new payout and for
+    each new version of an edited one (the previous version's paid_volume is cleared first)."""
     for it in items:
         if it["entered_amount"] and it["entered_units"]:
             rate = it["rate_base"] or 0
             debts = (it["fines"] or 0) + (it["deductions"] or 0)
-            paid = max(0, int(it["entered_units"]) - (-(-debts // rate) if rate else 0))
-            apply_paid_facts(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
+            paid = max(0, (int(it["entered_amount"]) - debts) // rate) if rate else 0
+            apply_paid_volumes(conn, it["user_id"], date_from, date_to, paid, batch_id, actor["telegram_id"])
 
 
-def restore_paid_facts(conn: sqlite3.Connection, batch_id: int, actor_tg: int) -> list[dict]:
-    """10.12: the payout is annulled (or a person leaves it in a new version) — what it lowered comes back:
-    a fact lowered to the paid pieces returns to the reported figure. Only a fact that still has the lowered
-    value: one changed again since (by hand, by another payout) is left alone. Newest change first, so the
-    versions of one payout unfold in reverse order. Returns what was returned; the original stays in the
-    event FACT_CORRECTED_BY_PAYOUT, the return is FACT_RESTORED_BY_PAYOUT."""
-    from . import ladder
-
+def restore_paid_volumes(conn: sqlite3.Connection, batch_id: int, actor_tg: int) -> list[dict]:
+    """12.12: the payout is annulled (or a new version is counted) — its paid_volume is cleared for the
+    people and days it covered; the reported fact was never touched. Periods of one person never overlap,
+    so the batch's people+period identify exactly its shifts. The clearing is PAID_CLEARED_BY_PAYOUT."""
+    r = conn.execute("SELECT period_from, period_to FROM payout_batches WHERE id = ?", (batch_id,)).fetchone()
+    if r is None:
+        return []
+    b = dict(r)
     done = []
-    for r in conn.execute("SELECT new_value FROM event_logs WHERE event_type = 'FACT_CORRECTED_BY_PAYOUT' "
-                          "ORDER BY id DESC"):
-        data = json.loads(r[0] or "{}")
-        if data.get("batch") != batch_id:
-            continue
-        for ch in reversed(data.get("shifts") or []):
-            shift = svc.get_shift(conn, ch["shift"])
-            if shift is None or shift["fact_volume"] != ch["now"]:
-                continue
-            conn.execute("UPDATE shifts SET fact_volume = ?, updated_at = ? WHERE id = ?", (ch["was"], now_iso(), shift["id"]))
-            done.append({"user": shift["user_id"], "shift": shift["id"], "date": ch["date"], "was": ch["now"], "now": ch["was"]})
-            ladder.touch_shift_week(conn, shift)
-    for uid in sorted({d["user"] for d in done}):
-        mine = [{k: v for k, v in d.items() if k != "user"} for d in done if d["user"] == uid]
-        log_event(conn, user_id=uid, actor_id=actor_tg, event_type="FACT_RESTORED_BY_PAYOUT", key=svc.new_key(),
-                  new={"batch": batch_id, "shifts": mine})
+    users = [r["user_id"] for r in conn.execute("SELECT DISTINCT user_id FROM payout_items WHERE batch_id = ?",
+                                                (batch_id,))]
+    for uid in users:
+        shifts = [dict(r) for r in conn.execute(
+            f"""SELECT id, shift_date, paid_volume FROM shifts
+                WHERE user_id = ? AND shift_date BETWEEN ? AND ? AND {svc.LIVE} AND training = 0
+                  AND paid_volume IS NOT NULL ORDER BY id""",
+            (uid, b["period_from"], b["period_to"]))]
+        for s in shifts:
+            conn.execute("UPDATE shifts SET paid_volume = NULL, updated_at = ? WHERE id = ?", (now_iso(), s["id"]))
+            done.append({"user": uid, "shift": s["id"], "date": s["shift_date"], "was": s["paid_volume"]})
+        if shifts:
+            log_event(conn, user_id=uid, actor_id=actor_tg, event_type="PAID_CLEARED_BY_PAYOUT", key=svc.new_key(),
+                      new={"batch": batch_id, "shifts": [{k: v for k, v in d.items() if k != "user"} for d in done
+                                                         if d["user"] == uid]})
     return done
 
 
@@ -754,7 +785,7 @@ def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, d
         grand = _write_regular(conn, actor, batch_id, rows, picked, date_from, date_to)
         closed = _close_internships(conn, actor, rows, batch_id)
         committed = [dict(i) for i in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
-        _apply_paid_facts(conn, committed, date_from, date_to, batch_id, actor)
+        _apply_paid_volumes(conn, committed, date_from, date_to, batch_id, actor)
         conn.execute("UPDATE payout_batches SET total = ?, summary = ? WHERE id = ?",
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, network_id)), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_COMMITTED", key=key,
@@ -846,9 +877,9 @@ def edit(conn: sqlite3.Connection, actor: dict, batch_id: int, choices: list[dic
         revert(conn, b, 1)
         # the new version is counted from here: the journal lines of what it takes belong to it
         conn.execute("UPDATE payout_batches SET version = version + 1 WHERE id = ?", (batch_id,))
-        # 10.12: the facts the previous version lowered are returned first — a person who leaves the payout
-        # keeps the reported figure, the rest are lowered again by what the new version really pays
-        restore_paid_facts(conn, batch_id, actor["telegram_id"])
+        # 12.12: the previous version's paid_volume is cleared first — a person who leaves the payout keeps
+        # no paid mark, the rest are recorded again by what the new version really pays
+        restore_paid_volumes(conn, batch_id, actor["telegram_id"])
         date_from, date_to = date.fromisoformat(b["period_from"]), date.fromisoformat(b["period_to"])
         rows = [r for r in calculate(conn, date_from, date_to, Rates.from_dict(json.loads(b["rates"])), b["network_id"],
                                      amounts, included, show_blocked=True)
@@ -864,7 +895,7 @@ def edit(conn: sqlite3.Connection, actor: dict, batch_id: int, choices: list[dic
         grand = _write_regular(conn, actor, batch_id, rows, picked, date_from, date_to)
         closed = _close_internships(conn, actor, rows, batch_id)
         committed = [dict(i) for i in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
-        _apply_paid_facts(conn, committed, date_from, date_to, batch_id, actor)
+        _apply_paid_volumes(conn, committed, date_from, date_to, batch_id, actor)
         conn.execute("""UPDATE payout_batches SET total = ?, summary = ?, updated_at = ?, updated_by = ?
                         WHERE id = ?""",
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, b["network_id"])), now_iso(),
@@ -899,9 +930,9 @@ def annul(conn: sqlite3.Connection, actor: dict, batch_id: int, reason: str | No
             raise ServiceError("Сначала аннулируйте более позднюю выплату: " + ", ".join(later), 409, "not_latest")
         items = [dict(r) for r in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0", (batch_id,))]
         revert(conn, b, 2)
-        # 10.12: the facts the payout lowered to the paid pieces are the reported ones again — the payout is gone,
-        # the next one for these days lowers them by what it really pays
-        restore_paid_facts(conn, batch_id, actor["telegram_id"])
+        # 12.12: the payout's paid_volume marks are cleared — the reported fact was never touched;
+        # the next payout for these days records its own paid pieces
+        restore_paid_volumes(conn, batch_id, actor["telegram_id"])
         conn.execute("""UPDATE payout_batches SET status = 'annulled', annulled_at = ?, annulled_by = ?, annul_reason = ?,
                         money_sent = ? WHERE id = ?""", (now_iso(), actor["telegram_id"], reason, int(money_sent), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_ANNULLED", key=key,
@@ -970,6 +1001,373 @@ def bank_text(b: dict) -> str:
             out += ["", it["recipient"] or it["name"], it["phone"] or "нет телефона", f"{it['total']} ₽"]
     out += ["", f"Всего к выплате: {b['total']} ₽"]
     return "\n".join(out)
+
+
+def payout_math(b: dict) -> list[str]:
+    """12.12: «Расчёт выплаты» — по каждому человеку вся математика (вписано ÷ ставка, налог на лень, командные,
+    бонусы/штрафы/вычеты, итог, остаток долга, штуки в зачёт тренеру, стажировка). Длинные простыни режутся на
+    сообщения до 3500 знаков. 12.12 (просьба владельца): уходит только в архив, в личку владельцу — нет."""
+    from html import escape
+
+    from .export import ROLE_RU
+
+    period = f"{b['period_from'][8:10]}.{b['period_from'][5:7]}–{b['period_to'][8:10]}.{b['period_to'][5:7]}"
+    head = (f"🧮 <b>РАСЧЁТ ВЫПЛАТЫ: {escape(b['title'])}</b>\n"
+            f"Период {period} · {len(b['items'])} чел. · итого {b['total']} ₽\n"
+            f"Правило: штуки = (вписанная сумма − штрафы − вычеты) ÷ ставка человека, округление вниз; "
+            f"выплата считается от вписанных сумм, не от отчётов.")
+    blocks = []
+    for it in b["items"]:
+        role = ROLE_RU.get(it["role"], it["role"])
+        lines = [f"• <b>{escape(it['name'])}</b> ({role}{', ' + escape(it['network']) if it.get('network') else ''})"]
+        amount = it.get("entered_amount") or 0
+        rate = it.get("rate_base") or 0
+        if amount and rate:
+            lines.append(f"Вписано {amount} ₽ ÷ ставка {rate} ₽ = {it.get('entered_units') or 0:g} шт.")
+            lz = it.get("lazy_units") or 0
+            if lz and it.get("rate_lazy") is not None:
+                lines.append(f"Налог на лень: {lz:g} шт. × {it['rate_lazy']} ₽ = {lz * it['rate_lazy']} ₽ "
+                             f"(копилка {it.get('lazy_before') or 0:g} → {(it.get('lazy_before') or 0) - lz:g})")
+            if it.get("pieces_pay"):
+                lines.append(f"По штукам: {it['pieces_pay']} ₽")
+        if it.get("team_volume"):
+            lines.append(f"Команда: {it['team_volume']:g} шт. → командные +{it['commission']} ₽")
+        elif it.get("commission"):
+            lines.append(f"Командные: +{it['commission']} ₽")
+        if it["bonuses"]:
+            lines.append(f"Бонусы: +{it['bonuses']} ₽")
+        if it["fines"]:
+            lines.append(f"Штрафы: −{it['fines']} ₽")
+        if it["deductions"]:
+            lines.append(f"Вычеты: −{it['deductions']} ₽")
+        if amount and rate and it["role"] not in ("trainer", "instructor"):
+            net = max(0, (amount - (it["fines"] or 0) - (it["deductions"] or 0)) // rate)
+            lines.append(f"В зачёт тренеру: {net:g} шт. (({amount} − {it['fines'] or 0} − {it['deductions'] or 0}) ÷ {rate}, вниз)")
+        if it.get("internship_units"):
+            lines.append(f"В зачёт стажировки: +{it['internship_units']:g} шт.")
+        lines.append(f"<b>Итого к выплате: {it['total']} ₽</b>")
+        if it["carried_debt"]:
+            lines.append(f"Остаток долга на следующую выплату: {it['carried_debt']} ₽")
+        blocks.append("\n".join(lines))
+    messages, cur = [], head
+    for block in blocks:
+        if len(cur) + len(block) + 2 > 3500:
+            messages.append(cur)
+            cur = f"🧮 <b>РАСЧЁТ ВЫПЛАТЫ: {escape(b['title'])}</b> (продолжение, период {period})"
+        cur += "\n\n" + block
+    messages.append(cur)
+    return messages
+
+
+# ---------------------------------------------------------------- personal payout reports (ТЗ владельца 12.12)
+
+NBSP = "\u00a0"  # the thousands separator and the space before «₽»/«шт.»: a number never breaks across lines
+MINUS = "−"
+
+
+def _whole(v) -> int:
+    """Pieces and rubles sit in float columns here and there (99.0) — a report shows whole numbers."""
+    return int(round(v or 0))
+
+
+def _num(v) -> str:
+    v = v or 0
+    if isinstance(v, float) and not v.is_integer():
+        return f"{v:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"{_whole(v):,}".replace(",", NBSP)
+
+
+def _money(v) -> str:
+    return f"{_num(v)}{NBSP}₽"
+
+
+def _pcs(v) -> str:
+    return f"{_num(v)}{NBSP}шт."
+
+
+def _intern_take(it: dict) -> float:
+    """Pieces of a payout row that went into the person's internship goal: a stored item carries `internship_units`,
+    a calculated row — `internship.take`."""
+    if "internship_units" in it:
+        return float(it["internship_units"] or 0)
+    return float(((it.get("internship") or {}).get("take")) or 0)
+
+
+def credited_pieces(it: dict) -> float:
+    """The pieces of a payout row that count for the trainer or the instructor (12.12, the owner's rule):
+    (amount − fines − deductions) ÷ the person's rate, one floor at the end; an internship's pieces don't count."""
+    amount, rate = _whole(it.get("entered_amount")), _whole(it.get("rate_base"))
+    if not amount or not rate:
+        return 0.0
+    paid = max(0, (amount - _whole(it.get("fines")) - _whole(it.get("deductions"))) // rate)
+    return max(0.0, paid - _intern_take(it))
+
+
+def _band(low: int, high: int | None) -> str:
+    """One step of a ladder as the ТЗ writes it: «До 750 шт.» / «От 750 до 999 шт.» / «От 1 000 шт.»."""
+    if high is None:
+        return "Любой объём" if low <= 1 else f"От {_num(low)} шт."
+    return f"До {_num(high + 1)} шт." if low <= 1 else f"От {_num(low)} до {_num(high)} шт."
+
+
+def personal_ledger(it: dict, done: str = "Начислено") -> dict:
+    """12.12 (ТЗ владельца §1, §4): the personal result of a payout row — the pieces and the arithmetic that
+    really produced the money. Pieces = the entered amount ÷ the person's rate (вниз); the lazy tax takes its
+    pieces first; fines and deductions are withheld in rubles from what is left. Fines in whole pieces
+    («Начислено / Штрафы / К выплате») leave the calculation to the pieces paid; any other fine leaves it to all
+    the pieces and follows as its own line in rubles. Returns the lines; `own` — the money of the personal result
+    after its own fines and deductions (never below 0); `spill` — what they couldn't cover and the team's pay
+    gave; `lazy` — the lazy tax is in the lines; `earned` — there was own pay or a bonus. The lines always
+    add up to `own`."""
+    amount, n = _whole(it.get("entered_amount")), _whole(it.get("entered_units"))
+    rate, lazy_rate = _whole(it.get("rate_base")), _whole(it.get("rate_lazy"))
+    lazy = _whole(it.get("lazy_units"))
+    fines, ded = _whole(it.get("fines")), _whole(it.get("deductions"))
+    bonus, pay, total = _whole(it.get("bonuses")), _whole(it.get("pieces_pay")), _whole(it.get("total"))
+    withheld = fines + ded
+    credited = max(0, (amount - withheld) // rate) if rate and amount else 0
+    own = max(0, min(total, pay + bonus - withheld))
+    spill = max(0, withheld - pay - bonus)
+    lines, shown, whole = [], False, False
+    if n > 0:
+        held = n - credited
+        # the withheld rubles are a whole number of the person's full pieces — the ТЗ's «Штрафы: −20 шт.»
+        whole = withheld > 0 and held >= 1 and withheld == held * rate and credited >= lazy
+        lines.append(f"{done}: {_pcs(n)}")
+        if whole:
+            fine_u = fines // rate if fines and fines % rate == 0 else None
+            ded_u = ded // rate if ded and ded % rate == 0 else None
+            if fine_u is not None and ded_u is not None:
+                lines += [f"Штрафы: {MINUS}{_pcs(fine_u)}", f"Вычеты: {MINUS}{_pcs(ded_u)}"]
+            else:
+                word = "Штрафы и вычеты" if fines and ded else ("Вычеты" if ded else "Штрафы")
+                lines.append(f"{word}: {MINUS}{_pcs(held)}")
+            lines.append(f"К выплате: {_pcs(credited)}")
+        lines.append("")
+        pieces = credited if whole else n
+        if lazy and rate:
+            shown = True
+            lines.append("Разбивка по ставкам:")
+            if pieces - lazy > 0:
+                lines.append(f"- {_pcs(pieces - lazy)} × {rate} ₽ = {_money((pieces - lazy) * rate)}")
+            lines.append(f"- {_pcs(lazy)} × {lazy_rate} ₽ = {_money(lazy * lazy_rate)}")
+            verb = "оплачивается" if lazy % 10 == 1 and lazy % 100 != 11 else "оплачиваются"
+            lines.append(f"Налог на лень: {_pcs(lazy)} {verb} по пониженной ставке {lazy_rate} ₽ вместо {rate} ₽."
+                         if lazy_rate < rate else f"Налог на лень: {_pcs(lazy)} × {lazy_rate} ₽.")
+        elif rate:
+            lines += ["Расчёт:", f"{_pcs(pieces)} × {rate} ₽ = {_money(pieces * rate)}"]
+    elif pay:  # a payout of the old automatic kind: its pieces were the approved reports
+        lines.append(f"По штукам: {_money(pay)}")
+    # the owner typed the payout's base by hand — the pieces don't explain the money then
+    if None not in (it.get("base"), it.get("base_calc")) and _whole(it["base"]) != _whole(it["base_calc"]):
+        lines += ["", f"База выплаты: {_money(it['base'])} (вписана вручную)"]
+    if not whole:
+        if fines:
+            lines.append(f"Штрафы: {MINUS}{_money(fines)}")
+        if ded:
+            lines.append(f"Вычеты: {MINUS}{_money(ded)}")
+    if bonus:
+        lines.append(f"Бонусы: +{_money(bonus)}")
+    if spill and (n or pay or bonus):
+        lines.append(f"Штрафы и вычеты больше личного заработка на {_money(spill)} — удержаны из командных")
+    return {"lines": lines, "own": own, "spill": spill, "lazy": shown, "earned": bool(n or pay or bonus)}
+
+
+class PayoutReport:
+    """12.12 (ТЗ владельца): the personal financial reports of one payout — the arithmetic the wizard committed,
+    told to each person in pieces: the personal result; for a trainer or an instructor the result of their team
+    (the pieces of their people after their fines and deductions, paid by the step of the person's own ladder),
+    the way to the next step and the memo of their tariff. `people` are the payout's rows (stored items or
+    the wizard's calculated rows) — the team's pieces are summed from them; `common` is the payout's rates.
+    Nothing here decides money: it only reads back what `calculate` counted."""
+
+    def __init__(self, conn, common: dict | None, people: list[dict]):
+        self.conn = conn
+        self.book = Book.load(conn, {**pricing.current(), **(common or {})})
+        self.people = {p["user_id"]: p for p in people}
+        self.pieces = {uid: credited_pieces(p) for uid, p in self.people.items()}
+        self.included = set(self.people)
+
+    def _lead(self, uid: int):
+        """('trainer', network) — the person leads an active network; ('instructor', network) — an instructor."""
+        me = self.book.users.get(uid) or {}
+        if perms.role_of(me) == perms.INSTRUCTOR and me.get("network_id") in self.book.nets:
+            return "instructor", self.book.nets[me["network_id"]]
+        for net in self.book.nets.values():
+            if net["trainer_id"] == uid and not net["owner_led"]:
+                return "trainer", net
+        return None, None
+
+    def team(self, it: dict, alone: bool) -> dict | None:
+        """The team result of a trainer or an instructor: the lines, the money and the tariff tail (the way to
+        the next step, the memo). None — no team pay in this payout (nothing is shown then). The volume and
+        the rate are read again with the rules the payout was counted by (`rates.Book`) over the pieces of this
+        payout, and must match the payout's own team volume and money — otherwise the rate isn't printed.
+        `alone` — the block stands on its own (a leader without own work): as in the ТЗ, with the heading
+        «Результат команды:» and bullets; next to the personal block — without them."""
+        uid = it["user_id"]
+        kind, net = self._lead(uid)
+        money, volume = _whole(it.get("commission")), _whole(it.get("team_volume"))
+        if kind is None or money <= 0 or volume <= 0:
+            return None
+        me = self.book.users[uid]
+        own = me.get("personal_commission")
+        if kind == "trainer":
+            ids = {m for m, u in self.book.users.items() if u["network_id"] == net["id"]
+                   and (m != uid or net["ladder_counts_trainer"])}
+            detail = self.book.trainer_share_manual(net["id"], self.pieces, self.included)
+            steps, limit, done, whose, what = net["steps"], self.book.delta(), "командой", "команды", "команды"
+            note = ""
+        else:
+            ids = set(self.book.instructor_people(uid))
+            detail = self.book.instructor_share_manual(uid, self.pieces, self.included)
+            trainer = self.book.trainer_share_manual(net["id"], self.pieces, self.included)
+            steps, limit, done, whose, what = (net["isteps"], self.book.delta() - (trainer["rate"] if trainer else 0),
+                                               "вашими людьми", "ваших людей", "ваших людей")
+            note = (f"Ставка инструктора не больше {limit} ₽ за шт.: предел {self.book.common['piece_cap']} ₽ "
+                    f"минус ставка сотрудника и ставка тренера.") if limit < self.book.delta() else ""
+        if detail is not None and _whole(detail["volume"]) == volume and _whole(detail["amount"]) == money:
+            now = detail["rate"]
+        else:  # the settings changed after the payout was stored: the money stays theirs, the rate is derived
+            now = money // volume if money % volume == 0 else None
+        rate = now if now is not None and volume * now == money else None
+
+        def eff(r):
+            return max(0, min(r, limit))
+
+        mine = [self.people[m] for m in ids if m in self.people]
+        gross = sum(_whole(p.get("entered_units")) for p in mine)
+        intern = sum(_intern_take(p) for p in mine)
+        lost = round(gross - volume - intern, 2)  # what fines and deductions took off the team's pieces
+        worked = [p for p in mine if _whole(p.get("entered_units"))]
+        fines = sum(_whole(p.get("fines")) for p in worked)
+        deds = sum(_whole(p.get("deductions")) for p in worked)
+        word = "Штрафы и вычеты" if fines and deds else ("Вычеты" if deds else "Штрафы")
+        mark = "- " if alone else ""
+        lines = [f"Результат {what}:"] if alone else []
+        if gross > 0:
+            lines.append(f"{mark}Выполнено{'' if alone else ' ' + done}: {_pcs(gross)}")
+            if lost > 0:
+                lines.append(f"{mark}{word}: {MINUS}{_pcs(lost)}")
+            if round(intern, 2) > 0:
+                lines.append(f"{mark}В зачёт стажировки: {MINUS}{_pcs(intern)}")
+            if round(gross - volume, 2) > 0:
+                lines.append(f"{mark}Оплачиваемый объём: {_pcs(volume)}")
+        else:  # the people's rows aren't at hand (an old payout) — only the volume the money was paid for
+            lines.append(f"{mark}Оплачиваемый объём: {_pcs(volume)}")
+        lines += (["", "Расчёт командной выплаты:" if alone else "Расчёт:",
+                   f"{_pcs(volume)} × {rate} ₽ = {_money(money)}"] if rate is not None
+                  else ["", f"Командные: {_money(money)}"])
+        steps = [] if own is not None else steps
+        tail: list[str] = []  # the sections after the total, each already laid out
+        after = [s for s in steps if s["from"] > volume]
+        if after and now is not None and eff(after[0]["rate"]) > eff(now):
+            tail.append("\n".join([
+                "📈 ДО СЛЕДУЮЩЕЙ СТУПЕНИ", "",
+                f"Текущий результат: {_pcs(volume)}",
+                f"Следующий порог: {_pcs(after[0]['from'])}", "",
+                f"Не хватило всего {_pcs(after[0]['from'] - volume)} до перехода на ставку "
+                f"{eff(after[0]['rate'])} ₽ за каждую единицу!"]))
+        memo = ["📌 ПАМЯТКА ПО СИСТЕМЕ ОПЛАТЫ", ""]
+        if steps:
+            memo.append(f"Ставка зависит от общего оплачиваемого объёма {whose} за период выплаты:")
+            if steps[0]["from"] > 1:
+                memo.append(f"- {_band(1, steps[0]['from'] - 1)} — не оплачивается")
+            for i, s in enumerate(steps):
+                high = steps[i + 1]["from"] - 1 if i + 1 < len(steps) else None
+                line = f"- {_band(s['from'], high)} — {eff(s['rate'])} ₽/шт."
+                if eff(s["rate"]) != s["rate"]:
+                    line += f" (в сетке {s['rate']} ₽ — сработал предел)"
+                memo.append(line)
+            memo += ["", "Как работает система:", "",
+                     "При достижении нового порога соответствующая ставка применяется ко всему оплачиваемому объёму, "
+                     "а не только к единицам сверх порога.", "",
+                     "Важно:",
+                     f"- Штрафы и вычеты {whose} не включаются в оплачиваемый объём.",
+                     "- При переходе на следующую ступень ставка пересчитывается для всего оплачиваемого объёма.",
+                     "- Тарифные пороги и ставки индивидуальны для каждого тренера и инструктора."]
+        else:
+            flat = own if own is not None else self.book.common[
+                "trainer_commission" if kind == "trainer" else "instructor_commission"]
+            memo.append(f"Ставка с оплачиваемого объёма {whose} фиксированная: {eff(flat)} ₽/шт."
+                        + (" Личная ставка — ступени сети не применяются." if own is not None else ""))
+            memo += ["", "Важно:", f"- Штрафы и вычеты {whose} не включаются в оплачиваемый объём."]
+        if note:
+            memo.append(f"- {note}")
+        tail.append("\n".join(memo))
+        return {"lines": lines, "money": money, "tail": tail, "kind": kind}
+
+    def _paid_team(self, it: dict) -> bool:
+        """The row carries a team pay — the condition `team` shows the block by."""
+        kind, _ = self._lead(it["user_id"])
+        return kind is not None and _whole(it.get("commission")) > 0 and _whole(it.get("team_volume")) > 0
+
+    def text(self, it: dict, period: str) -> str:
+        """The message for one person: the editable template «payout_paid» filled with the report."""
+        from . import templates
+
+        uid = it["user_id"]
+        role = perms.role_of(self.book.users.get(uid) or {})
+        kind, _ = self._lead(uid)
+        lead = kind is not None or role in (perms.TRAINER, perms.INSTRUCTOR)
+        personal = personal_ledger(it, "Выполнено" if lead else "Начислено")
+        has_personal, has_team = bool(personal["lines"]), self._paid_team(it)
+        debt = []
+        if has_team and has_personal and not personal["earned"]:
+            # a leader with no own work, only a fine or a deduction: the personal block stays empty (ТЗ §4),
+            # the withheld money is shown where it was taken from — from the team's pay
+            debt, has_personal = personal["lines"], False
+        team = self.team(it, alone=not has_personal)
+        if has_team or lead:
+            instructor = kind == "instructor" or (kind is None and role == perms.INSTRUCTOR)
+            word = "ИНСТРУКТОРА" if instructor else "ТРЕНЕРА" if role == perms.TRAINER else "РУКОВОДИТЕЛЯ"
+            title = f"📊 ОТЧЁТ {word}"
+        else:
+            title = "💰 РАСЧЁТ ЗАРАБОТКА СОТРУДНИКА"
+        header = f"<b>{title}</b>" + ("\nС учётом налога на лень" if personal["lazy"] else "")
+        blocks = []
+        if has_personal:
+            body = "\n".join(personal["lines"])
+            blocks.append(f"<b>👤 ЛИЧНЫЙ РЕЗУЛЬТАТ</b>\n\n{body}" if has_team else body)
+        if has_team:
+            lines = list(team["lines"]) + (["", *debt] if debt else [])
+            blocks.append(("<b>👥 КОМАНДНЫЙ РЕЗУЛЬТАТ</b>\n\n" if has_personal else "") + "\n".join(lines))
+        after = []
+        if has_team and has_personal:
+            after = ["\n".join([f"Личный заработок: {_money(personal['own'])}",
+                                f"Командный заработок: {_money(max(0, team['money'] - personal['spill']))}"])]
+        memo = ("\n\n" + "\n\n".join(after + team["tail"])) if has_team and (after or team["tail"]) else ""
+        saved = templates.text(self.conn, "payout_paid")
+        debt_left = it.get("carried_debt") or 0
+        body = templates.render(self.conn, "payout_paid", header=header, period=period, math="\n\n".join(blocks),
+                                total=_money(it["total"]),
+                                debt=f"\nОстаток долга на следующую выплату: {_money(debt_left)}" if debt_left else "",
+                                memo=memo)
+        # a text saved before these placeholders existed still gets its title and memo
+        if "{header}" not in saved:
+            body = f"{header}\n\n{body}"
+        if "{memo}" not in saved:
+            body += memo
+        return body
+
+
+def payout_paid_text(conn, it: dict, period: str, common: dict | None = None, people: list[dict] | None = None) -> str:
+    """12.12 (ТЗ владельца): the personal financial report a person gets after the payout is committed — the
+    editable template «payout_paid» («Настройки → Тексты сообщений», preview in the wizard) filled with the report:
+    the title by role, the period, the pieces, the arithmetic, the total and, for a trainer or an instructor,
+    the way to the next step and the memo of their own tariff. `people` / `common` default to the payout's
+    stored rows and rates."""
+    batch_id = it.get("batch_id")
+    if common is None and batch_id:
+        row = conn.execute("SELECT rates FROM payout_batches WHERE id = ?", (batch_id,)).fetchone()
+        common = json.loads(row[0]) if row and row[0] else None
+    if people is None:
+        people = [dict(r) for r in conn.execute("SELECT * FROM payout_items WHERE batch_id = ? AND voided = 0",
+                                                (batch_id,))] if batch_id else []
+    people = [dict(p) for p in people]
+    if all(p["user_id"] != it["user_id"] for p in people):
+        people.append(dict(it))
+    return PayoutReport(conn, common, people).text(it, period)
 
 
 def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):

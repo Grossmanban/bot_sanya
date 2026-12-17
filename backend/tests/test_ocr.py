@@ -31,11 +31,70 @@ def test_parse_report_cleans_the_model_reply():
         {"name": "Без суммы", "amount": "—"},
     ], "\nЕсли что-то непонятно — напишите.")
     rows, dropped = ocr.parse_report(reply)
-    assert [(r["name"], r["amount"]) for r in rows] == [("Петров И.", 4950), ("Петрова Вера", 1200)]
+    # 12.12: a row whose sum the model couldn't read stays in the dialog (the owner types it) instead of vanishing
+    assert [(r["name"], r["amount"]) for r in rows] == [("Петров И.", 4950), ("Петрова Вера", 1200), ("Без суммы", 0)]
+    assert [r["no_amount"] for r in rows] == [False, False, True]
     assert dropped == ["Тренерские (Петрова)", "Итого"]  # «тренерские» and totals never reach the wizard
     with pytest.raises(svc.ServiceError) as e:
         ocr.parse_report("модель сходила с ума, массива нет")
     assert e.value.code == "ocr_no_json"
+    with pytest.raises(svc.ServiceError) as e:
+        ocr.parse_report('[{"name": "Иван Петров", "amount": 1200}, {"name": "Вера Петр')  # the reply was cut off
+    assert e.value.code == "ocr_bad_json"
+    with pytest.raises(svc.ServiceError) as e:
+        ocr.parse_report('[{"name": "", "amount": 100}]')
+    assert e.value.code == "ocr_empty"  # no person at all
+
+
+def test_a_table_written_in_parts_is_taken_whole():
+    """12.12 (хотфикс владельца: «подставило 9 из 13»): the reply is a join of the model's text parts — a table
+    that came in two arrays is read as one, in order; the bottom rows are no longer lost."""
+    reply = ("Вот первая часть:\n```json\n" + json.dumps([{"name": "Павлова Софья", "amount": "4200"}], ensure_ascii=False)
+             + "\n```\nи остальное:\n" + json.dumps([{"name": "Смирнов Кирилл", "amount": "11880"},
+                                                        {"name": "Федорова Милана", "amount": None}], ensure_ascii=False))
+    rows, dropped = ocr.parse_report(reply)
+    assert [(r["name"], r["amount"], r["no_amount"]) for r in rows] == [
+        ("Павлова Софья", 4200, False), ("Смирнов Кирилл", 11880, False), ("Федорова Милана", 0, True)]
+    assert dropped == []
+
+
+def test_the_answer_is_taken_only_when_the_model_has_finished(monkeypatch):
+    """12.12: an unfinished assistant message (no time.completed) and a text that is still changing are not
+    taken — the table used to be caught after its first part."""
+    import asyncio
+    from types import SimpleNamespace
+
+    calls = []
+
+    def assistant(text, done=True):
+        return {"type": "assistant", "time": {"created": 1, "completed": 2 if done else None},
+                "content": [{"type": "text", "text": text}]}
+
+    async def fake_oc_request(method, path, body=None):
+        calls.append(path)
+        if (method, path) == ("POST", "/api/session"):
+            return 200, {"data": {"id": "ses_1"}}
+        if path.endswith("/prompt"):
+            return 200, {"data": {"id": "msg_1"}}
+        if path.endswith("/message"):
+            n = len([c for c in calls if c.endswith("/message")])
+            if n == 1:  # the first part is ready, the second is still being written
+                return 200, {"data": [assistant(fake_reply([{"name": "A A", "amount": 1}]), done=True),
+                                      assistant('[{"name": "B B", "amount": 2', done=False)]}
+            if n == 2:  # both are ready — the text is not trusted until it stays the same
+                return 200, {"data": [assistant(fake_reply([{"name": "A A", "amount": 1}])),
+                                      assistant(fake_reply([{"name": "B B", "amount": 2}]))]}
+            return 200, {"data": [assistant(fake_reply([{"name": "A A", "amount": 1}])),
+                                  assistant(fake_reply([{"name": "B B", "amount": 2}]))]}
+        return 200, {}
+
+    monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/vision", ocr_api_key="opencode:secret"))
+    monkeypatch.setattr(ocr, "POLL_EVERY", 0)
+    rows, _ = ocr.parse_report(asyncio.run(ocr._ask(b"png-bytes", "image/png")))
+    assert [(r["name"], r["amount"]) for r in rows] == [("A A", 1), ("B B", 2)]
+    assert len([c for c in calls if c.endswith("/message")]) == 4  # not at once: twice after the model finished
 
 
 def test_matching_survives_reorder_initials_and_typos(conn, make_user):
@@ -84,6 +143,43 @@ def test_close_but_wrong_names_never_match(conn, make_user):
     assert out["Боксусова Екатерина"]["matched"] and out["Боксусова Екатерина"]["user_id"] == ek["id"]  # typo ok
     assert out["Смирнов Андрей"]["user_id"] == smirnovs[0]["id"]
     assert out["Смирнов"]["matched"] is False                  # ambiguous: two Смирновs
+
+
+def test_differently_spelled_surname_is_found_by_the_first_name(conn, make_user):
+    """12.12 (хотфикс владельца): в ведомости «Галупина Василиса», в системе «Василиса Галиуллина». Строка оставалась
+    «не сопоставлено» — 82 шт. команды не доходили тренеру. Та же первая буква фамилии и точное полное имя
+    узнают человека; пара помечается, владелец её видит. Инициала и чужого имени для этого мало."""
+    vasilisa = make_user(first="Василиса", last="Галиуллина")
+    rows = [{"name": "Галупина Василиса", "amount": 9840}, {"name": "Галупина В.", "amount": 1},
+            {"name": "Василиса Галупина", "amount": 1}, {"name": "Воронцев Вячеслав", "amount": 720}]
+    out = {r["text"]: r for r in ocr.match_rows(conn, rows, None)}
+    found = out["Галупина Василиса"]
+    assert found["matched"] and found["user_id"] == vasilisa["id"] and found["by_name"] is True
+    assert out["Василиса Галупина"]["user_id"] == vasilisa["id"] and out["Василиса Галупина"]["by_name"] is True
+    assert out["Галупина В."]["matched"] is False        # an initial doesn't carry a different surname
+    assert out["Воронцев Вячеслав"]["matched"] is False  # no such first name in the team
+    exact = ocr.match_rows(conn, [{"name": "Галиуллина Василиса", "amount": 1}], None)[0]
+    assert exact["matched"] and exact.get("by_name") is False  # the usual exact match carries no flag
+
+
+def test_the_first_name_never_pulls_another_surname(conn, make_user):
+    """The loosened rule keeps the surname's first letter: «Ильичев Никита» (another team) is not the team's only
+    Никита Панов; «Смирнов Андрей» is not «Андрей Панов» next to «Смирнов Кирилл»."""
+    make_user(first="Никита", last="Панов")
+    make_user(first="Андрей", last="Панов")
+    make_user(first="Кирилл", last="Смирнов")
+    rows = [{"name": "Ильичев Никита", "amount": 1}, {"name": "Смирнов Андрей", "amount": 1},
+            {"name": "Ливанов Александр", "amount": 1}]
+    out = {r["text"]: r for r in ocr.match_rows(conn, rows, None)}
+    assert all(r["matched"] is False for r in out.values())
+
+
+def test_two_people_fit_by_the_first_name_the_owner_picks(conn, make_user):
+    first = make_user(first="Василиса", last="Галиуллина")
+    second = make_user(first="Василиса", last="Галиулина")
+    [row] = ocr.match_rows(conn, [{"name": "Галупина Василиса", "amount": 1}], None)
+    assert row["matched"] is False and row["user_id"] is None and row["by_name"] is False
+    assert {a["user_id"] for a in row["alternatives"]} == {first["id"], second["id"]}
 
 
 def test_the_route_requires_configuration_and_parses(conn, make_user, monkeypatch):
@@ -144,7 +240,7 @@ def test_opencode_transport_makes_a_session_polls_and_cleans_up(monkeypatch):
 
     text = asyncio.run(ocr._ask(b"png-bytes", "image/png"))
     rows, dropped = ocr.parse_report(text)
-    assert rows == [{"name": "X Y", "amount": 1}] and dropped == []
+    assert rows == [{"name": "X Y", "amount": 1, "no_amount": False}] and dropped == []
     ops = {(m, p) for m, p in calls}
     assert ("POST", "/api/session") in ops and ("DELETE", "/api/session/ses_1") in ops
     assert ("POST", "/api/session/ses_1/model") in ops and ("POST", "/api/session/ses_1/prompt") in ops

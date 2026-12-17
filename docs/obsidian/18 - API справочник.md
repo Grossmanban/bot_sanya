@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-12 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-17 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -475,8 +475,16 @@ kind запроса `internship` остался для уже висящих з�
 ## LADDER (01.12, этап 1 — [[24 - LADDER (статусы, LP, достижения)]])
 
 Сотрудник: `GET /api/ladder/me` (статус, lp {total, protected, bonus}, требования следующего статуса, неделя,
-предупреждения, исключения месяца, pending-рекомендации) · `GET /api/ladder/me/history?period=week|month|all`
+предупреждения, исключения месяца, pending-рекомендации; **16.12**: `statuses` — каталог всех статусов
+{status, norm, min_activity, min_total, protected, quality_max, opens_instructor}, `instructor_from`,
+`instructor_request`, `can_apply_instructor`, `is_employee`) · `GET /api/ladder/me/history?period=week|month|all`
 (статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей) ·
+**16.12 (ТЗ заказчика)**: `POST /api/ladder/instructor-request` `{idempotency_key}` — заявка на инструкторство
+(только сотрудник, статус не ниже `ladder_instructor_from`, одна живая: 409 `status_low` / `bad_role` / `pending`) ·
+`POST /api/ladder/instructor-request/cancel` — отозвать свою pending (409 `no_pending`) ·
+`GET /api/admin/instructor-requests` и `POST /api/admin/instructor-requests/{id}/decide` `{approve, reason?, idempotency_key}` —
+только владелец (право `roles`); принятие назначает роль инструктора существующим `svc.set_role`, повторное решение — 409 `already_decided`;
+счётчик `instructor_requests` в `GET /api/admin/pending` ·
 `GET /api/ladder/leaderboard` (место/статус/LP/недельная динамика; имя — «Имя Ф.» для всех смотрящих (08.12);
 при защите не-стаффу без идентификаторов, при `ladder_hide_names` — анонимные имена; в каждой строке `mine` —
 строка самого смотрящего, 09.12, есть и при защите — идентификаторов не отдаёт). 10.12: параметр `?network=true` —

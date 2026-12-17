@@ -19,7 +19,7 @@ KEYS = ("review", "no_show", "actual_missing", "actual_overdue", "fines_pending"
         "registrations", "onboarding_new", "internship_review", "training_requests", "profile_changes", "contact_changes",
         "payment_changes",
         "urgent", "unmarked", "events_pending", "duels_pending", "no_network", "limit_requests",
-        "ladder_promotions", "ladder_demotions", "achievement_claims",
+        "ladder_promotions", "ladder_demotions", "achievement_claims", "instructor_requests",
         "alice_moderation", "alice_failed", "plus_moderation", "plus_failed")
 ALICE_GIVE_UP = 20  # alice.deliver stops retrying after this many attempts
 
@@ -124,6 +124,9 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
     if perms.can(viewer, "ladder"):  # 01.12 LADDER: status recommendations are decided by owners/admins
         for r in conn.execute("SELECT kind FROM ladder_recommendations WHERE status = 'pending'"):
             out["ladder_promotions" if r["kind"] == "promote" else "ladder_demotions"] += 1
+    if perms.can(viewer, "roles"):  # 16.12 (ТЗ заказчика): instructor requests are decided by the owner only
+        out["instructor_requests"] = conn.execute(
+            "SELECT COUNT(*) FROM instructor_requests WHERE status = 'pending'").fetchone()[0]
     if perms.can(viewer, "achievement_confirm"):  # 01.12 LADDER: achievement claims (a trainer — their network)
         ascope = scope_of("achievement_confirm")
         out["achievement_claims"] = sum(
@@ -176,6 +179,7 @@ LABELS = {
     "no_network": "🌐 Не распределены по сети", "limit_requests": "🔓 Лимиты: запросы на дополнительный выход",
     "ladder_promotions": "🪜 LADDER: повышения на подтверждение", "ladder_demotions": "🪜 LADDER: понижения на пересмотр",
     "achievement_claims": "🏅 LADDER: достижения на выдачу",
+    "instructor_requests": "🎓 Заявки на инструкторство",
     "actual_overdue": "📊 Просрочено без общего факта", "alice_moderation": "📸 «Алиса»: на модерации",
     "alice_failed": "📸 «Алиса»: не отправлено", "plus_moderation": "📸 «Яндекс Плюс»: на модерации",
     "plus_failed": "📸 «Яндекс Плюс»: не отправлено",

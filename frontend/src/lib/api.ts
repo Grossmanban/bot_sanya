@@ -58,6 +58,8 @@ export interface User {
   rating_exempt?: boolean;
   /** 10.12: «не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики */
   analytics_exempt?: boolean;
+  /** 12.12: «не учитывать в выплатах» — человек вообще не появляется в мастере выплат; долги и история остаются */
+  payout_exempt?: boolean;
   /** 11.12: «показывать объём прошлых дней» — в «Графике» виден факт прошлых дней против лимита («430 из 400») */
   limits_history?: boolean;
   /** owners only («Команда», 18.11): the accumulated «налог на лень» pool, pieces */
@@ -1006,6 +1008,8 @@ export type ReportCounts = {
   ladder_promotions?: number;
   ladder_demotions?: number;
   achievement_claims?: number;
+  /** 16.12 (ТЗ): заявки на инструкторство, решает владелец */
+  instructor_requests?: number;
   profile_changes?: number;
   contact_changes?: number;
   payment_changes?: number;
@@ -1286,6 +1290,8 @@ export interface AssignDay {
   weekday: number;
   /** 11.12: capacity_today — the limit of this very weekday; rating — the one in force on it; auto_rating — the system rates */
   points: (Point & { bonus_today: (PointBonus & { weekday_ok: boolean }) | null; taken: number;
+                    /** 16.12 (ТЗ, уточнение владельца): сумма запрошенных объёмов людей точки за дату (план) */
+                    requested: number;
                     capacity_today: number | null; rating: PointRating })[];
   auto_rating: boolean;
   items: {
@@ -1428,6 +1434,18 @@ export interface LadderMe {
   requirements: { norm: number; min_activity: number; min_total: number; quality_max: number };
   week: LadderWeek; warnings: { quality_over: number; below_activity: number; lp_below: boolean };
   exceptions: { used: number; limit: number; month: string }; pending: LadderRecommendation[];
+  /** 16.12 (ТЗ): справка по всем статусам и заявка на инструкторство */
+  statuses: { status: LadderStatus; norm: number; min_activity: number; min_total: number; protected: number;
+              quality_max: number; opens_instructor: boolean }[];
+  instructor_from: LadderStatus;
+  instructor_request: InstructorRequest | null;
+  can_apply_instructor: boolean;
+  is_employee: boolean;
+}
+export interface InstructorRequest {
+  id: number; user_id: number; name: string | null; ladder_status: LadderStatus | null;
+  status: "pending" | "accepted" | "rejected" | "cancelled";
+  created_at: string; decided_at: string | null; reason: string | null; decided_by_name: string | null;
 }
 export interface LpTx {
   id: number; user_id: number; delta: number; kind: "award" | "deduct" | "annul" | "manual"; category: string;
@@ -1725,6 +1743,8 @@ export interface ScheduleSettings {
   ladder_hide_names: boolean;
   ladder_block_profiles: boolean;
   ladder_group_tags: boolean;
+  /** 16.12 (ТЗ): с какого статуса открывается заявка на инструкторство */
+  ladder_instructor_from: LadderStatus;
   /** 10.12: новогоднее настроение — снег поверх экранов у всех */
   festive_theme: boolean;
   /** 09.12: аналитика — погрешность (часы), вычитаемая из времени сдачи отчёта при расчёте ед/час; 0 — выключена */
@@ -1978,6 +1998,10 @@ export interface PayoutRow {
   auto_pay?: number;
   /** 18.11: a trainee's internship — `take` of this payout's units goes to the goal, `left` is still missing */
   internship?: { app_id: number; target: number; left: number; take: number } | null;
+  /** 12.12: команда тренера/инструктора работала в периоде — галочка включается сама, даже если он не работал */
+  team_active?: boolean;
+  /** 12.12: оплаченные прошлыми выплатами штуки за период (три показателя: план / сделано / оплачено) */
+  paid_volume?: number;
   /** 18.11: the manual commission aggregate {volume, step_rate, rate, amount} of the included people's units */
   commission_detail?: { volume: number; step_rate: number; rate: number; amount: number } | null;
 }
@@ -2000,7 +2024,11 @@ export interface ParsedReportRow {
   /** the name as written on the photo */
   text: string;
   amount: number;
+  /** 12.12: the model saw the person but couldn't read the sum — the owner types it (amount is 0) */
+  no_amount?: boolean;
   matched: boolean;
+  /** 12.12: matched by the first name — the surname is spelled differently on the photo; the pair is flagged */
+  by_name?: boolean;
   user_id: number | null;
   name: string | null;
   role?: Role | null;
@@ -2428,6 +2456,10 @@ export const api = {
 
   // 01.12 LADDER — employee views
   ladderMe: () => request<LadderMe>("/api/ladder/me"),
+  ladderInstructorRequest: (idempotency_key: string) =>
+    post<{ request: InstructorRequest; changed: boolean }>("/api/ladder/instructor-request", { idempotency_key }),
+  ladderInstructorCancel: (idempotency_key: string) =>
+    post<{ request: InstructorRequest; changed: boolean }>("/api/ladder/instructor-request/cancel", { idempotency_key }),
   ladderHistory: (period: "week" | "month" | "all") => request<LpJournal>(`/api/ladder/me/history?period=${period}`),
   ladderStatusHistory: () => request<{ items: LadderHistoryItem[] }>("/api/ladder/me/status-history"),
   ladderLeaderboard: (network = false) =>
@@ -2585,6 +2617,8 @@ export const api = {
       post<{ user: User }>(`/api/admin/team/${userId}/rating-exempt`, { on, idempotency_key: key }),
     setAnalyticsExempt: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/analytics-exempt`, { on, idempotency_key: key }),
+    setPayoutExempt: (userId: number, on: boolean, key: string) =>
+      post<{ user: User }>(`/api/admin/team/${userId}/payout-exempt`, { on, idempotency_key: key }),
     setLimitsHistory: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/limits-history`, { on, idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
@@ -2763,6 +2797,10 @@ export const api = {
       /** 30.11: also list the blocked so their open debts can be settled (off by default) */
       show_blocked?: boolean }) =>
       post<{ rows: PayoutRow[]; rates: PayoutRates; summary: PayoutSummary }>("/api/admin/payouts/preview", body),
+    /** 12.12: предпросмотр сообщения сотруднику о выплате (редактируемый шаблон payout_paid) */
+    payoutNoticePreview: (body: { date_from: string; date_to: string; network_id: number | null; rates: PayoutRates;
+      manual?: boolean; amounts?: Record<number, number>; included?: number[]; show_blocked?: boolean }) =>
+      post<{ name: string; text: string }>("/api/admin/payouts/notice-preview", body),
     resetLazyPool: (key: string) =>
       post<{ since: string }>("/api/admin/lazy-pool/reset", { idempotency_key: key }),
     resetLazyPoolUser: (userId: number, key: string) =>
@@ -2844,6 +2882,9 @@ export const api = {
         { approve, ...(reason ? { reason } : {}), idempotency_key: key }),
     // 01.12 LADDER (docs/tz-ladder.md)
     ladder: () => request<{ items: LadderOverviewItem[] }>("/api/admin/ladder"),
+    instructorRequests: () => request<{ items: InstructorRequest[] }>("/api/admin/instructor-requests"),
+    instructorDecide: (id: number, body: { approve: boolean; reason?: string | null; idempotency_key: string }) =>
+      post<{ items: InstructorRequest[] }>(`/api/admin/instructor-requests/${id}/decide`, body),
     ladderRecommendations: (status?: string) =>
       request<{ items: LadderRecommendation[] }>(`/api/admin/ladder/recommendations${status ? `?status=${status}` : ""}`),
     ladderDecide: (id: number, approve: boolean, targetStatus: string | null, reason: string | null, key: string) =>

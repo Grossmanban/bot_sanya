@@ -2036,8 +2036,10 @@ def _paid_facts_backfill(conn: sqlite3.Connection) -> None:
             if rate <= 0:
                 continue
             paid = max(0, (it["entered_amount"] - (it["fines"] or 0) - (it["deductions"] or 0)) // rate)
-            payouts.apply_paid_facts(conn, it["user_id"], date.fromisoformat(b["period_from"]),
-                                     date.fromisoformat(b["period_to"]), paid, b["id"], b["created_by"] or 0)
+            # 12.12: миграция 65 historically lowered fact_volume; on a fresh DB there are no payouts yet,
+            # and the current rule records the paid pieces separately (paid_volume), keeping the reported fact
+            payouts.apply_paid_volumes(conn, it["user_id"], date.fromisoformat(b["period_from"]),
+                                       date.fromisoformat(b["period_to"]), paid, b["id"], b["created_by"] or 0)
 
 
 MIGRATIONS.append(_paid_facts_backfill)
@@ -2599,8 +2601,69 @@ def _polls_lifecycle(conn):
 MIGRATIONS.append(_polls_lifecycle)
 
 
+def _payout_exempt(conn: sqlite3.Connection) -> None:
+    """82 (12.12, хотфикс заказчика): «Не учитывать в выплатах» — человек вообще не появляется в мастере
+    выплат (ни в списке, ни в «Заполнить по фото»); долги и история остаются. Тумблер в «Команде»,
+    себе можно поставить самому. Миграции 85–88 — ветки финансов, при слиянии 17.12 встали после боевых 82–84."""
+    conn.execute("ALTER TABLE users ADD COLUMN payout_exempt INTEGER NOT NULL DEFAULT 0")
+
+
+MIGRATIONS.append(_payout_exempt)
+
+
+def _paid_volume(conn: sqlite3.Connection) -> None:
+    """83 (12.12, просьба заказчика): три показателя раздельно — план (shifts.volume), сделанные
+    (fact_volume из отчёта, выплатой больше НЕ перезаписывается) и оплаченные (shifts.paid_volume —
+    штуки, реально оплаченные выплатой за период). Заполнение для прошлых выплат: оплаченные штуки
+    распределяются пропорционально текущему факту смен периода (оценка для уже выплаченных периодов)."""
+    conn.execute("ALTER TABLE shifts ADD COLUMN paid_volume INTEGER CHECK (paid_volume IS NULL OR paid_volume >= 0)")
+    _paid_volume_backfill(conn)
+
+
+def _paid_volume_backfill(conn: sqlite3.Connection) -> None:
+    """Оплаченные штуки прошлых выплат — пропорционально текущему факту смен периода (оценка)."""
+    from datetime import date
+
+    from . import payouts
+    for b in conn.execute(
+            "SELECT id, period_from, period_to, created_by FROM payout_batches "
+            "WHERE status != 'annulled' AND product IS NULL ORDER BY id").fetchall():
+        for it in conn.execute(
+                "SELECT user_id, entered_amount, fines, deductions, rate_base FROM payout_items "
+                "WHERE batch_id = ? AND voided = 0 AND entered_amount > 0", (b["id"],)).fetchall():
+            rate = it["rate_base"] or 0
+            if rate <= 0:
+                continue
+            paid = max(0, (it["entered_amount"] - (it["fines"] or 0) - (it["deductions"] or 0)) // rate)
+            payouts.apply_paid_volumes(conn, it["user_id"], date.fromisoformat(b["period_from"]),
+                                       date.fromisoformat(b["period_to"]), paid, b["id"], b["created_by"] or 0)
+
+
+MIGRATIONS.append(_paid_volume)
+
+
+def _instructor_requests(conn: sqlite3.Connection) -> None:
+    """84 (16.12, ТЗ заказчика): заявка сотрудника на инструкторство — с порога статуса LADDER
+    (настройка ladder_instructor_from, по умолчанию CHAMP), решает владелец; одна живая заявка на человека."""
+    _run_script(conn, """
+    CREATE TABLE instructor_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected','cancelled')),
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        decided_by INTEGER,
+        reason TEXT
+    );
+    CREATE UNIQUE INDEX ux_instructor_req_pending ON instructor_requests (user_id) WHERE status = 'pending';
+    """)
+
+
+MIGRATIONS.append(_instructor_requests)
+
+
 def _fund_auto_sources(conn: sqlite3.Connection) -> None:
-    """82 (12.12): автоматические источники фонда. financial_transactions.customer_amount —
+    """85 (12.12): автоматические источники фонда. financial_transactions.customer_amount —
     «из них штраф заказчика» (рубли, только у штрафов, заполняет владелец при создании; существующие штрафы — NULL).
     fund_accruals.excess — внесено больше, чем теперь ожидается после изменения выплаты (задача «требует проверки»)."""
     conn.execute("ALTER TABLE financial_transactions ADD COLUMN customer_amount INTEGER "
@@ -2612,7 +2675,7 @@ MIGRATIONS.append(_fund_auto_sources)
 
 
 def _fund_collections(conn: sqlite3.Connection) -> None:
-    """83 (12.12): командные сборы (fund_collections.py). Обязательство участника — обычный вычет журнала денег
+    """86 (12.12): командные сборы (fund_collections.py). Обязательство участника — обычный вычет журнала денег
     со ссылкой link_kind/link_id (список значений link_kind в базе не ограничен — значения проверяет код;
     этап 4 добавил subscription). fund_sources пересобирается с видом collection (CHECK на месте не
     меняется), встроенный источник «Сборы» 100 %. fund_tasks.category — бюджет целевого взноса. Таблицы сборов,
@@ -2726,7 +2789,7 @@ MIGRATIONS.append(_fund_collections)
 
 
 def _fund_subscriptions(conn: sqlite3.Connection) -> None:
-    """84 (12.12): подписки (fund_subscriptions.py). Только новые таблицы, без пересборок: подписки, версии
+    """87 (12.12): подписки (fund_subscriptions.py). Только новые таблицы, без пересборок: подписки, версии
     условий, подключения людей, периоды, история. Обязательство периода — вычет журнала денег со ссылкой
     link_kind='subscription'/link_id=период (колонки с этапа 3)."""
     _run_script(conn, """
@@ -2832,7 +2895,7 @@ MIGRATIONS.append(_fund_subscriptions)
 
 
 def _fund_analytics(conn: sqlite3.Connection) -> None:
-    """85 (12.12): аналитика фонда. Таблица распределения взносов по начислениям fund_payment_parts — без неё
+    """88 (12.12): аналитика фонда. Таблица распределения взносов по начислениям fund_payment_parts — без неё
     «поступления по источникам» не посчитать (у строк inflow нет source_id). Старые взносы заполняются
     пропорционально paid начислений задачи — это оценка для взносов, сделанных до таблицы (на боевом сервере
     взносов ещё нет, система выключена по умолчанию)."""

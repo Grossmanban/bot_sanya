@@ -202,7 +202,7 @@ def test_migration_state(conn):
     assert sources[0]["percent"] == 20 and sources[1]["fixed_amount"] == 1500
     assert sources[2]["percent"] == 50 and sources[3]["percent"] == 50
     assert sources[4]["percent"] is None and sources[4]["fixed_amount"] is None
-    assert sources[5]["title"] == "Сборы" and sources[5]["percent"] == 100  # миграция 83
+    assert sources[5]["title"] == "Сборы" and sources[5]["percent"] == 100  # миграция 86
     assert conn.execute("SELECT COUNT(*) FROM fund_source_rules").fetchone()[0] == 6
     assert conn.execute("SELECT COUNT(*) FROM fund_ops").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM fund_audit").fetchone()[0] == 0
@@ -1685,7 +1685,7 @@ def test_customer_amount_validation_and_migration(client, conn, make_user):
     assert r.json()["tx"]["customer_amount"] is None
 
 
-def test_migration_82_on_existing_db(monkeypatch):
+def test_migration_85_on_existing_db(monkeypatch):
     """Миграция на базе с данными: существующий штраф получает пустое customer_amount, начисление — excess 0."""
     from app import db
 

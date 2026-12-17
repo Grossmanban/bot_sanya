@@ -164,48 +164,62 @@ def test_an_alice_payout_that_cannot_cover_the_debt_leaves_the_rest(conn, make_u
 # ---------------------------------------------------------------- the facts of a changed payout
 
 
-def test_an_edited_payout_brings_the_facts_to_what_it_pays_and_a_person_who_leaves_gets_them_back(conn, make_user):
+def test_an_edited_payout_replaces_paid_marks_and_a_person_who_leaves_loses_them(conn, make_user):
     owner, north, vera, ivan, petya = team(conn, make_user)
     did(conn, ivan, WEEK[0], 100)
     did(conn, ivan, WEEK[1], 100)
+
+    def paid_marks():
+        return [r["paid_volume"] for r in conn.execute(
+            "SELECT paid_volume FROM shifts WHERE user_id = ? ORDER BY id", (ivan["id"],))]
+
     b = commit_ivan(conn, owner, north, ivan, 18000)  # 150 units of 200
-    assert facts(conn, ivan["id"]) == [75, 75]
-    # the new version pays less — the fact follows it (before: the old lowered figure stayed)
+    assert facts(conn, ivan["id"]) == [100, 100]  # 12.12: сделанное не перезаписывается
+    assert paid_marks() == [75, 75]
+    # the new version pays less — the paid marks follow it
     payouts.edit(conn, owner, b["id"], [{"user_id": ivan["id"], "amount": 9000}], key())  # 75 units
-    assert facts(conn, ivan["id"]) == [38, 37]
-    # the new version pays more than the reports — only downward, nothing is invented
+    assert paid_marks() == [38, 37]
+    # the new version pays more than the reports — the paid pieces are recorded as they are
     payouts.edit(conn, owner, b["id"], [{"user_id": ivan["id"], "amount": 24000}], key())
-    assert facts(conn, ivan["id"]) == [100, 100]
-    # lowered again, then Ivan leaves the payout — his reported figure is back in full
+    assert paid_marks() == [100, 100]
+    # lowered again, then Ivan leaves the payout — his paid marks are cleared, the fact untouched
     payouts.edit(conn, owner, b["id"], [{"user_id": ivan["id"], "amount": 6000}], key())
-    assert facts(conn, ivan["id"]) == [25, 25]  # 50 units of 200
+    assert paid_marks() == [25, 25]  # 50 units of 200
     payouts.edit(conn, owner, b["id"], [{"user_id": vera["id"], "amount": 0}], key())
+    assert paid_marks() == [None, None]
     assert facts(conn, ivan["id"]) == [100, 100]
     assert {i["user_id"] for i in payouts.batch(conn, b["id"])["items"]} == {vera["id"]}
 
 
-def test_an_annulled_payout_returns_the_facts_it_lowered(conn, make_user):
-    from app import app_settings
+def test_an_annulled_payout_clears_its_paid_marks(conn, make_user):
+    from app import app_settings, ladder
 
     app_settings.update(conn, {"ladder_enabled": True})
     owner, north, vera, ivan, petya = team(conn, make_user)
     did(conn, ivan, WEEK[0], 100)
     did(conn, ivan, WEEK[1], 100)
+    for s in conn.execute("SELECT * FROM shifts WHERE user_id = ?", (ivan["id"],)):
+        ladder.touch_shift_week(conn, dict(s))
     b = commit_ivan(conn, owner, north, ivan, 18000)
-    assert facts(conn, ivan["id"]) == [75, 75]
-    assert conn.execute("SELECT done FROM ladder_weeks WHERE user_id = ?", (ivan["id"],)).fetchone()["done"] == 150
-    # the payout is gone — the days will be paid by another one: the fact is the reported one again
+    # 12.12: сделанное не перезаписывается — оплаченное (150) фиксируется отдельно
+    assert facts(conn, ivan["id"]) == [100, 100]
+    paid = [r["paid_volume"] for r in conn.execute("SELECT paid_volume FROM shifts WHERE user_id = ? ORDER BY id", (ivan["id"],))]
+    assert paid == [75, 75]
+    assert conn.execute("SELECT done FROM ladder_weeks WHERE user_id = ?", (ivan["id"],)).fetchone()["done"] == 200
+    # the payout is gone — its paid marks are cleared, the reported fact was never touched
     payouts.annul(conn, owner, b["id"], "Ошибка в периоде", False, key())
     assert facts(conn, ivan["id"]) == [100, 100]
+    assert conn.execute("SELECT COUNT(*) FROM shifts WHERE user_id = ? AND paid_volume IS NOT NULL", (ivan["id"],)).fetchone()[0] == 0
     assert conn.execute("SELECT done FROM ladder_weeks WHERE user_id = ?", (ivan["id"],)).fetchone()["done"] == 200
-    restored = conn.execute("SELECT COUNT(*) FROM event_logs WHERE event_type = 'FACT_RESTORED_BY_PAYOUT'").fetchone()[0]
-    assert restored == 1
-    # a fact changed by hand after the payout is left alone
+    cleared = conn.execute("SELECT COUNT(*) FROM event_logs WHERE event_type = 'PAID_CLEARED_BY_PAYOUT'").fetchone()[0]
+    assert cleared == 1
+    # a new payout records its own paid pieces; a hand-made fact change is untouched by the annul
     second = commit_ivan(conn, owner, north, ivan, 12000)  # 100 units: [50, 50]
     first_shift = conn.execute("SELECT id FROM shifts WHERE user_id = ? ORDER BY id LIMIT 1", (ivan["id"],)).fetchone()[0]
     conn.execute("UPDATE shifts SET fact_volume = 80 WHERE id = ?", (first_shift,))
     payouts.annul(conn, owner, second["id"], "Ошибка", False, key())
-    assert facts(conn, ivan["id"]) == [80, 100]  # the hand-made 80 stays, the other one returns
+    assert facts(conn, ivan["id"]) == [80, 100]  # the hand-made 80 stays
+    assert conn.execute("SELECT COUNT(*) FROM shifts WHERE user_id = ? AND paid_volume IS NOT NULL", (ivan["id"],)).fetchone()[0] == 0
 
 
 def test_an_annulment_with_the_money_sent_always_writes_the_overpayment(conn, make_user):

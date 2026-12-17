@@ -1,6 +1,6 @@
 """Аналитика фонда (11.12, ТЗ финансовой системы §16, этап 5): доступ, части взносов и их неизменность,
 поступления по источникам, ряды и шаг, динамика, расходы, распределение, резерв, ожидаемое, сравнение и сверка,
-выключатели, период, выгрузка report (те же числа, что на экране), миграция 85, summary.month.refunds."""
+выключатели, период, выгрузка report (те же числа, что на экране), миграция 88, summary.month.refunds."""
 
 import io
 import json
@@ -438,7 +438,7 @@ def test_export_report_matches_analytics(client, conn, notifier):
 # ---------------------------------------------------------------- 14. миграция
 
 
-def test_migration_85_backfills_parts(monkeypatch):
+def test_migration_88_backfills_parts(monkeypatch):
     from app import db
 
     full = list(db.MIGRATIONS)

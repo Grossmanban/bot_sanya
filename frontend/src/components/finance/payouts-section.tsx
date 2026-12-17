@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
+import { api, newKey, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
 import { addDays, dayMonth, ddmm, parseDay, plural, rub } from "@/lib/format";
@@ -147,6 +147,16 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   const [amounts, setAmounts] = useState<Record<number, string>>({});
   // the parsed report survives closing the dialog — an accidental tap must not re-run the recognition
   const [report, setReport] = useState<ParsedReport | null>(null);
+  // 12.12: «По фото» — порядок строк ведомости; ручные подсказки «кто есть кто» запоминаются в этой выплате
+  const [photoPicks, setPhotoPicks] = useState<Record<number, number | null> | null>(null);
+  const [photoOrder, setPhotoOrder] = useState<number[] | null>(null);
+  const [sortByPhoto, setSortByPhoto] = useState(false);
+  // 12.12: сообщение сотрудникам о выплате — предпросмотр и правка шаблона (как в онбординге)
+  const [noticeOpen, setNoticeOpen] = useState(false);
+  const [noticePreview, setNoticePreview] = useState<{ name: string; text: string } | null>(null);
+  const [noticeTemplate, setNoticeTemplate] = useState<string | null>(null);
+  const [noticeEditing, setNoticeEditing] = useState(false);
+  const [noticeDraft, setNoticeDraft] = useState("");
   const [photoOpen, setPhotoOpen] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const [proof, setProof] = useState<string[]>([]);
@@ -167,9 +177,9 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
       if (!res) return;
       setRows(res.rows);
       setSummary(res.summary);
-      // «не работавшие в период — галочка снята»: only people with work or open money start ticked
+      // «не работавшие в период — галочка снята»; 12.12: тренер/инструктор с работавшей командой — включён сам
       setInclude(Object.fromEntries(res.rows.map((r) => [r.user_id,
-        !!(r.personal_volume || r.plan_volume || r.bonuses || r.fines || r.deductions || r.commission)])));
+        !!(r.personal_volume || r.plan_volume || r.bonuses || r.fines || r.deductions || r.commission || r.team_active)])));
       setAmounts({});
       setStep(2);
     } catch {
@@ -178,21 +188,27 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   }
 
   /** recalculate with what is entered now: the commissions and the settling come back from the server */
+  const reqSeq = useRef(0);
   const recalc = useCallback(async (keepTicks = true, blocked = showBlocked) => {
+    const seq = ++reqSeq.current;  // 12.12: a slow earlier answer never overwrites a newer one
     try {
+      // 12.12: в расчёт идут все отмеченные галочкой, а не только те, кто уже есть в списке, — иначе первый живой
+      // пересчёт после «Подставить» не видел человека без работы в периоде, и тренерские отставали до «Пересчитать»
       const res = await api.admin.previewPayout({ date_from: from, date_to: to, network_id: network, rates,
-        manual: true, amounts: entered, included: rows.filter((r) => include[r.user_id]).map((r) => r.user_id),
+        manual: true, amounts: entered,
+        included: Object.keys(include).filter((id) => include[Number(id)]).map(Number),
         show_blocked: blocked });
+      if (seq !== reqSeq.current) return;
       setRows(res.rows);
       setSummary(res.summary);
       if (!keepTicks) {
         setInclude(Object.fromEntries(res.rows.map((r) => [r.user_id,
-          !!(r.personal_volume || r.plan_volume || r.bonuses || r.fines || r.deductions || r.commission)])));
+          !!(r.personal_volume || r.plan_volume || r.bonuses || r.fines || r.deductions || r.commission || r.team_active)])));
       }
     } catch {
       /* the grid stays as it was */
     }
-  }, [from, to, network, rates, entered, rows, include, showBlocked]);
+  }, [from, to, network, rates, entered, include, showBlocked]);
 
   // 09.12: комиссии тренера/инструктора пересчитываются сами, пока владелец вводит суммы и отмечает
   // галочки — пауза 700 мс, считает сервер по тем же ступеням, что и «Пересчитать»
@@ -236,6 +252,8 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
       const res = await run("photo", () => api.admin.parsePayoutPhoto(blob, network));
       if (res) {
         setReport(res);
+        setPhotoPicks(null);
+        setPhotoOrder(null);
         setPhotoOpen(true);
       }
     } catch {
@@ -243,11 +261,59 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
     }
   }
 
-  function applyPhoto(picked: { user_id: number; amount: number }[]) {
+  function applyPhoto(picked: { user_id: number; amount: number }[], picks: Record<number, number | null>) {
     setAmounts((cur) => ({ ...cur, ...Object.fromEntries(picked.map((r) => [r.user_id, String(r.amount)])) }));
     setInclude((cur) => ({ ...cur, ...Object.fromEntries(picked.map((r) => [r.user_id, true])) }));
+    // порядок ведомости: авто-сопоставленные и вручную подсказанные — в порядке строк фото, без повторов
+    setPhotoPicks(picks);
+    const order: number[] = [];
+    report?.rows.forEach((_, i) => {
+      const uid = picks[i];
+      if (uid != null && !order.includes(uid)) order.push(uid);
+    });
+    setPhotoOrder(order);
     setPhotoOpen(false); // the report stays — it can be reopened without paying for a new recognition
-    toast.success(`Подставлено ${picked.length} — проверьте суммы и «Пересчитайте»`);
+    // 12.12: строка ведомости без человека или без суммы не пропадает молча — её штуки не доходят и тренеру
+    const appliedUids = new Set(picked.map((p) => p.user_id));
+    const skipped = (report?.rows ?? []).filter((_, i) => {
+      const uid = picks[i];
+      return uid == null || !appliedUids.has(uid);
+    });
+    if (skipped.length) {
+      toast.warning(`Подставлено ${picked.length}, не попадут в выплату ${skipped.length} ` +
+        `${plural(skipped.length, "строка", "строки", "строк")} (без человека или без суммы). «Показать распознанное» — исправить.`);
+    } else {
+      toast.success(`Подставлено ${picked.length} — проверьте суммы: на фото людей должно быть столько же`);
+    }
+  }
+
+  /** 12.12: сообщение сотрудникам — предпросмотр на реальном человеке и правка шаблона (как в онбординге) */
+  async function refreshNotice() {
+    try {
+      const [prev, texts] = await Promise.all([
+        api.admin.payoutNoticePreview({ date_from: from, date_to: to, network_id: network, rates, manual: true,
+          amounts: entered, included: rows.filter((r) => include[r.user_id]).map((r) => r.user_id),
+          show_blocked: showBlocked }),
+        api.admin.texts(),
+      ]);
+      setNoticePreview(prev);
+      const t = texts.items.find((x) => x.key === "payout_paid");
+      setNoticeTemplate(t?.text ?? null);
+      setNoticeDraft(t?.text ?? "");
+    } catch {
+      /* toast shown */
+    }
+  }
+
+  async function saveNotice(reset: boolean) {
+    try {
+      await api.admin.saveText("payout_paid", reset ? null : noticeDraft, newKey());
+      setNoticeEditing(false);
+      await refreshNotice();
+      toast.success(reset ? "Вернут исходный текст" : "Текст сохранён — сообщение уйдёт в этом виде");
+    } catch {
+      /* toast shown */
+    }
   }
 
   return (
@@ -359,8 +425,37 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                      onChange={(e) => { setShowBlocked(e.target.checked); void recalc(true, e.target.checked); }} />
               <span className="text-muted-foreground">Показывать заблокированных</span>
             </label>
+            <label className="flex items-center gap-2 px-5 pb-3 text-sm md:px-6">
+              <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={sortByPhoto}
+                     onChange={(e) => setSortByPhoto(e.target.checked)} />
+              <span className="text-muted-foreground">Сортировка по фото — порядок строк ведомости после «Заполнить по фото»</span>
+            </label>
             {rows.length === 0 ? (
               <p className="px-5 pb-5 text-sm text-muted-foreground md:px-6">За период нет людей: ни планов, ни начислений.</p>
+            ) : sortByPhoto && photoOrder?.length ? (
+              <>
+                <p className="px-5 pb-2 text-xs text-muted-foreground md:px-6">
+                  Порядок — как в ведомости на фото (включая вручную подсказанных); кого нет на фото, но включён
+                  в выплату — в конце списка; остальные — ниже по имени.
+                </p>
+                <ul className="divide-y">
+                  {[...rows].sort((a, b) => {
+                    const ia = photoOrder.indexOf(a.user_id), ib = photoOrder.indexOf(b.user_id);
+                    if (ia !== -1 && ib !== -1) return ia - ib;
+                    if (ia !== -1) return -1;
+                    if (ib !== -1) return 1;
+                    // оба не на фото: включённые в выплату — в конец списка по фото, ниже — остальные
+                    const ca = include[a.user_id] ? 0 : 1, cb = include[b.user_id] ? 0 : 1;
+                    if (ca !== cb) return ca - cb;
+                    return a.name.localeCompare(b.name, "ru");
+                  }).map((r) => (
+                    <PayoutRowCard key={r.user_id} row={r} on={!!include[r.user_id]} total={shown(r)}
+                                   amount={amounts[r.user_id] ?? ""}
+                                   onToggle={() => setInclude({ ...include, [r.user_id]: !include[r.user_id] })}
+                                   onAmount={(v) => setAmounts({ ...amounts, [r.user_id]: v })} onMoney={() => recalc()} />
+                  ))}
+                </ul>
+              </>
             ) : (
               <PayoutGroups rows={rows} include={include} amounts={amounts} shown={shown}
                             onToggle={(id) => setInclude({ ...include, [id]: !include[id] })}
@@ -382,7 +477,63 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
 
       {photoOpen && report && (
         <PhotoDialog report={report} people={rows} busy={!!busy} onApply={applyPhoto} onClose={() => setPhotoOpen(false)}
+                     initialPicks={photoPicks}
                      onNewPhoto={() => { setPhotoOpen(false); photoInput.current?.click(); }} />
+      )}
+
+      {noticeOpen && (
+        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+             onClick={() => setNoticeOpen(false)}>
+          <section className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-card p-5 pb-24 shadow-lift sm:rounded-3xl"
+                   onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-display text-lg font-semibold">Сообщение сотрудникам</h3>
+              <button aria-label="Закрыть" onClick={() => setNoticeOpen(false)}
+                      className="press grid size-9 shrink-0 place-items-center rounded-full bg-muted">
+                <X className="size-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Такое сообщение получит каждый участник выплаты после фиксации{noticePreview ? ` (пример: ${noticePreview.name})` : ""}.
+              Стажёрам сообщение не уходит — их штуки идут в зачёт стажировки.
+            </p>
+            {noticePreview ? (
+              <div className="mt-3 rounded-xl bg-muted/50 p-3 text-sm whitespace-pre-wrap break-words [&_a]:font-semibold [&_a]:underline"
+                   dangerouslySetInnerHTML={{ __html: noticePreview.text }} />
+            ) : (
+              <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                <LoaderCircle className="size-4 animate-spin" /> Считаю пример…
+              </p>
+            )}
+            {!noticeEditing ? (
+              <Button variant="secondary" className="press mt-3 h-11 w-full rounded-xl"
+                      onClick={() => { setNoticeEditing(true); setNoticeDraft(noticeTemplate ?? ""); }}>
+                <Pencil /> Изменить текст
+              </Button>
+            ) : (
+              <div className="mt-3 space-y-2">
+                <textarea className={cn(field, "min-h-40 w-full font-mono text-xs")} value={noticeDraft}
+                          onChange={(e) => setNoticeDraft(e.target.value)} />
+                <p className="text-xs text-muted-foreground">
+                  Подстановки — их нужно оставить: {"{header}"} — заголовок по роли (сотрудник, тренер, инструктор),
+                  {"{period}"} — период, {"{math}"} — расчёт (личный результат, у тренера и инструктора — ещё и
+                  командный), {"{total}"} — итог, {"{debt}"} — остаток долга, {"{memo}"} — тренеру и инструктору:
+                  до следующей ступени и памятка их тарифа. Слова и формат вокруг них — ваши.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button className="press h-11 flex-1 rounded-xl" onClick={() => void saveNotice(false)}>
+                    <Check /> Сохранить
+                  </Button>
+                  <Button variant="secondary" className="press h-11 rounded-xl" onClick={() => void saveNotice(true)}>
+                    Вернуть исходный
+                  </Button>
+                  <Button variant="ghost" className="h-11 rounded-xl" onClick={() => setNoticeEditing(false)}>Отмена</Button>
+                </div>
+              </div>
+            )}
+            <Button variant="ghost" className="mt-2 h-11 w-full rounded-xl" onClick={() => setNoticeOpen(false)}>Закрыть</Button>
+          </section>
+        </div>
       )}
 
       {step === 3 && (
@@ -422,6 +573,10 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                 <Switch checked={notifyAll} onCheckedChange={setNotifyAll} />
               </label>
             )}
+            <Button variant="secondary" className="press h-11 w-full rounded-xl"
+                    onClick={() => { setNoticeOpen(true); setNoticeEditing(false); void refreshNotice(); }}>
+              <Pencil /> Посмотреть и изменить сообщение сотрудникам
+            </Button>
           </div>
           <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy} onClick={commit}>
             {busy === "commit" ? <LoaderCircle className="animate-spin" /> : <Check />} Зафиксировать выплату
@@ -433,28 +588,52 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
 }
 
 /** 18.11: «Заполнить по фото» — the recognized rows against our people; the owner fixes matches and applies. */
-function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto }: {
+function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initialPicks }: {
   report: ParsedReport; people: PayoutRow[]; busy: boolean;
-  onApply: (picked: { user_id: number; amount: number }[]) => void; onClose: () => void; onNewPhoto: () => void;
+  onApply: (picked: { user_id: number; amount: number }[], picks: Record<number, number | null>) => void;
+  onClose: () => void; onNewPhoto: () => void; initialPicks?: Record<number, number | null> | null;
 }) {
+  // 12.12: ручные подсказки «кто есть кто» живут в мастере до конца выплаты — при повторном открытии они на месте
   const [pick, setPick] = useState<Record<number, number | null>>(
-    () => Object.fromEntries(report.rows.map((r, i) => [i, r.user_id])));
-  const chosen = report.rows
-    .map((r, i) => ({ amount: r.amount, uid: pick[i] ?? null }))
-    .filter((r): r is { amount: number; uid: number } => r.uid != null);
+    () => initialPicks ?? Object.fromEntries(report.rows.map((r, i) => [i, r.user_id])));
+  // 12.12: сумму, которую модель не разобрала, владелец вписывает прямо здесь — строка больше не теряется
+  const [typed, setTyped] = useState<Record<number, string>>({});
+  // 12.12: один человек — одна строка. Модель может повторить в соседней строке имя из строки выше; вторая
+  // такая строка не подставляется, пока владелец не решит, кто в ней
+  const firstOf: Record<number, number> = {};
+  report.rows.forEach((_, i) => {
+    const uid = pick[i];
+    if (uid != null && !(uid in firstOf)) firstOf[uid] = i;
+  });
+  const applied = report.rows
+    .map((r, i) => {
+      const uid = pick[i] ?? null;
+      return { amount: r.no_amount ? Number(typed[i]) || 0 : r.amount, uid, twin: uid != null && firstOf[uid] !== i };
+    })
+    .filter((r) => r.uid != null && !r.twin && r.amount > 0);
+  const chosen = applied.map((r) => ({ amount: r.amount, uid: r.uid as number }));
+  const appliedUids = new Set(chosen.map((r) => r.uid));
+  // 12.12: строки ведомости, которые не попадут в выплату, — на виду
+  const skipped = report.rows.filter((_, i) => {
+    const uid = pick[i];
+    return uid == null || !appliedUids.has(uid);
+  });
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 sm:items-center sm:p-4" onClick={onClose}>
       <section className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-card p-5 pb-24 shadow-lift sm:rounded-3xl"
                onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-2">
-          <h3 className="font-display text-lg font-semibold">Распознано с фото</h3>
+          <h3 className="font-display text-lg font-semibold">
+            Распознано с фото — {report.rows.length} {plural(report.rows.length, "строка", "строки", "строк")}
+          </h3>
           <button aria-label="Закрыть" onClick={onClose} className="press grid size-9 shrink-0 place-items-center rounded-full bg-muted">
             <X className="size-4" />
           </button>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
-          Проверьте, кто есть кто (несопоставленные подсвечены — выберите человека). Подставятся только строки
-          с выбранным человеком; суммы можно поправить потом в списке.
+          Сверьте число строк с фото. Если людей на фото больше — нажмите «Другое фото» (снимите ближе и чётче)
+          или впишите суммы вручную в списке. Проверьте, кто есть кто (несопоставленные подсвечены — выберите человека);
+          суммы можно поправить потом в списке.
         </p>
         <ul className="mt-3 space-y-2">
           {report.rows.map((r, i) => {
@@ -463,13 +642,30 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto }: {
               .concat(r.user_id != null && r.name ? [[r.user_id, r.name] as [number, string]] : [])
               .concat(r.alternatives.map((a) => [a.user_id, a.name] as [number, string]))
               .concat(people.map((p) => [p.user_id, p.name] as [number, string]))).entries()];
+            const uid = pick[i] ?? null;
+            const twin = uid != null && firstOf[uid] !== i;
             return (
-              <li key={i} className={cn("flex items-center gap-2 rounded-2xl px-3 py-2", pick[i] != null ? "bg-muted/60" : "bg-wait-soft")}>
+              <li key={i} className={cn("flex items-center gap-2 rounded-2xl px-3 py-2", uid != null && !twin ? "bg-muted/60" : "bg-wait-soft")}>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold">{r.text}</span>
                   <span className="block text-xs text-muted-foreground">
-                    {rub(r.amount)}{r.matched ? ` → ${r.name}` : " — выберите человека или пропустите"}
+                    {r.no_amount ? <span className="font-semibold text-wait">сумма не распознана</span> : rub(r.amount)}
+                    {r.matched ? ` → ${r.name}` : " — выберите человека или пропустите"}
+                    {r.by_name && <span className="font-semibold text-wait"> · фамилия на фото другая — проверьте, тот ли человек</span>}
                   </span>
+                  {twin && (
+                    <span className="block text-xs font-semibold text-wait">
+                      Этот человек уже выбран в другой строке — проверьте, кто здесь, или пропустите
+                    </span>
+                  )}
+                  {r.no_amount && (
+                    <label className="mt-1.5 flex items-center gap-2 text-xs">
+                      <span className="shrink-0 font-semibold text-wait">Впишите сумму, ₽</span>
+                      <input inputMode="numeric" aria-label="Сумма вручную" placeholder="впишите" value={typed[i] ?? ""}
+                             onChange={(e) => setTyped({ ...typed, [i]: e.target.value.replace(/\D/g, "").slice(0, 8) })}
+                             className="h-8 w-28 rounded-lg border-0 bg-card px-2 text-right text-sm font-semibold tabular outline-none focus:ring-2 focus:ring-ring/25" />
+                    </label>
+                  )}
                 </span>
                 <select className="h-9 w-40 shrink-0 rounded-lg border-0 bg-card px-2 text-sm outline-none focus:ring-2 focus:ring-ring/25"
                         value={pick[i] ?? ""} onChange={(e) => setPick({ ...pick, [i]: e.target.value ? Number(e.target.value) : null })}>
@@ -483,9 +679,15 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto }: {
         {report.dropped.length > 0 && (
           <p className="mt-2 text-xs text-muted-foreground">Отброшено: {report.dropped.join("; ")}</p>
         )}
+        {skipped.length > 0 && (
+          <p className="mt-2 rounded-xl bg-wait-soft px-3 py-2.5 text-sm text-wait">
+            Не попадут в выплату {skipped.length} {plural(skipped.length, "строка", "строки", "строк")} — без человека
+            или без суммы. Человек есть в команде — выберите его справа; кого в боте нет — он останется вне этой выплаты.
+          </p>
+        )}
         <div className="mt-4 flex flex-wrap gap-2">
           <Button className="press h-11 flex-1 rounded-xl font-semibold" disabled={!chosen.length || busy}
-                  onClick={() => onApply(chosen.map((r) => ({ user_id: r.uid, amount: r.amount })))}>
+                  onClick={() => onApply(chosen.map((r) => ({ user_id: r.uid, amount: r.amount })), pick)}>
             <Check /> Подставить{chosen.length ? ` (${chosen.length})` : ""}
           </Button>
           <Button variant="secondary" className="press h-11 rounded-xl" onClick={onNewPhoto}>
@@ -506,7 +708,8 @@ function settleDebts(row: PayoutRow, amount: number) {
   // остальные по ставке человека; штрафы/вычеты гасятся уже с уменьшенной выплаты (как на сервере)
   const rate = row.rate_base ?? 0;
   const units = rate > 0 ? Math.floor(amount / rate) : 0;
-  const lazyUnits = Math.min(units, row.lazy_before ?? 0);
+  // 12.12: стажёру налог на лень не начисляется — только штрафы/вычеты уменьшают штуки
+  const lazyUnits = row.internship ? 0 : Math.min(units, row.lazy_before ?? 0);
   const pay = lazyUnits * (row.rate_lazy ?? 0) + (units - lazyUnits) * rate;
   let available = pay + (row.commission ?? 0) + (row.bonuses ?? 0);
   let fines = 0, deductions = 0, carried = 0, fineUnits = 0;
@@ -530,7 +733,8 @@ function settleDebts(row: PayoutRow, amount: number) {
 }
 
 /** 09.12: группировка шага «Команда и суммы» — сеть (тренер → инструктора со своими людьми → остальные),
- * люди без сети — отдельной группой ниже. Внутри групп — порядок сервера (по имени). */
+ * люди без сети — отдельной группой ниже. Внутри групп — порядок сервера (по имени).
+ * 12.12: два блока — «В выплате» (галочка включена) сверху, «Не в выплате» ниже; сети внутри каждого. */
 function PayoutGroups({ rows, include, amounts, shown, onToggle, onAmount, onMoney }: {
   rows: PayoutRow[]; include: Record<number, boolean>; amounts: Record<number, string>;
   shown: (r: PayoutRow) => number; onToggle: (id: number) => void; onAmount: (id: number, v: string) => void;
@@ -541,47 +745,65 @@ function PayoutGroups({ rows, include, amounts, shown, onToggle, onAmount, onMon
                    amount={amounts[r.user_id] ?? ""}
                    onToggle={() => onToggle(r.user_id)} onAmount={(v) => onAmount(r.user_id, v)} onMoney={onMoney} />
   );
-  const netIds = [...new Set(rows.map((r) => r.network_id).filter((id): id is number => id != null))];
-  const groups = netIds
-    .map((id) => ({ id, title: rows.find((r) => r.network_id === id)?.network ?? `Сеть ${id}`,
-                    people: rows.filter((r) => r.network_id === id) }))
-    .sort((a, b) => a.title.localeCompare(b.title, "ru"));
-  const noNet = rows.filter((r) => r.network_id == null);
   const head = (text: string, count: number) => (
     <p className="flex items-center gap-2 border-t bg-muted/40 px-5 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground md:px-6">
       {text} <span className="font-normal tabular">{count}</span>
     </p>
   );
+  const byNetwork = (people: PayoutRow[]) => {
+    const netIds = [...new Set(people.map((r) => r.network_id).filter((id): id is number => id != null))];
+    const groups = netIds
+      .map((id) => ({ id, title: people.find((r) => r.network_id === id)?.network ?? `Сеть ${id}`,
+                      people: people.filter((r) => r.network_id === id) }))
+      .sort((a, b) => a.title.localeCompare(b.title, "ru"));
+    const noNet = people.filter((r) => r.network_id == null);
+    return (
+      <>
+        {groups.map((g) => {
+          const trainer = g.people.find((r) => r.role === "trainer");
+          const instructors = g.people.filter((r) => r.role === "instructor");
+          const under = (i: PayoutRow) => g.people.filter((r) => r.instructor_id === i.user_id && r.role !== "trainer" && r.role !== "instructor");
+          const direct = g.people.filter((r) => r.role !== "trainer" && r.role !== "instructor"
+            && !instructors.some((i) => i.user_id === r.instructor_id));
+          return (
+            <div key={g.id}>
+              {head(`Сеть «${g.title}»`, g.people.length)}
+              {trainer && <ul className="divide-y">{card(trainer)}</ul>}
+              {instructors.map((i) => (
+                <div key={i.user_id}>
+                  <ul className="divide-y">{card(i)}</ul>
+                  {under(i).length > 0 && (
+                    <ul className="ml-5 divide-y border-l-2 border-primary/25 pl-2">{under(i).map(card)}</ul>
+                  )}
+                </div>
+              ))}
+              {direct.length > 0 && <ul className="divide-y">{direct.map(card)}</ul>}
+            </div>
+          );
+        })}
+        {noNet.length > 0 && (
+          <div>
+            {head("Без сети", noNet.length)}
+            <ul className="divide-y">{noNet.map(card)}</ul>
+          </div>
+        )}
+      </>
+    );
+  };
+  const inPay = rows.filter((r) => include[r.user_id]);
+  const outPay = rows.filter((r) => !include[r.user_id]);
+  const block = (text: string, people: PayoutRow[]) => (
+    <div>
+      <p className="flex items-center gap-2 bg-muted/60 px-5 py-2.5 text-sm font-semibold md:px-6">
+        {text} <span className="font-normal tabular text-muted-foreground">{people.length}</span>
+      </p>
+      {byNetwork(people)}
+    </div>
+  );
   return (
     <div>
-      {groups.map((g) => {
-        const trainer = g.people.find((r) => r.role === "trainer");
-        const instructors = g.people.filter((r) => r.role === "instructor");
-        const under = (i: PayoutRow) => g.people.filter((r) => r.instructor_id === i.user_id && r.role !== "trainer" && r.role !== "instructor");
-        const direct = g.people.filter((r) => r.role !== "trainer" && r.role !== "instructor"
-          && !instructors.some((i) => i.user_id === r.instructor_id));
-        return (
-          <div key={g.id}>
-            {head(`Сеть «${g.title}»`, g.people.length)}
-            {trainer && <ul className="divide-y">{card(trainer)}</ul>}
-            {instructors.map((i) => (
-              <div key={i.user_id}>
-                <ul className="divide-y">{card(i)}</ul>
-                {under(i).length > 0 && (
-                  <ul className="ml-5 divide-y border-l-2 border-primary/25 pl-2">{under(i).map(card)}</ul>
-                )}
-              </div>
-            ))}
-            {direct.length > 0 && <ul className="divide-y">{direct.map(card)}</ul>}
-          </div>
-        );
-      })}
-      {noNet.length > 0 && (
-        <div>
-          {head("Без сети", noNet.length)}
-          <ul className="divide-y">{noNet.map(card)}</ul>
-        </div>
-      )}
+      {inPay.length > 0 && block("В выплате", inPay)}
+      {outPay.length > 0 && block("Не в выплате", outPay)}
     </div>
   );
 }
@@ -593,8 +815,8 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
   const rate = row.rate_base ?? 0;
   const pool = row.lazy_before ?? 0;
   const live = settleDebts(row, Number(amount) || 0);
-  // 09.12: штуки в зачёт — штуки из суммы минус долги в штуках (как на сервере)
-  const units = rate > 0 ? Math.max(0, live.units - Math.ceil((live.fines + live.deductions) / rate)) : 0;
+  // 12.12: штуки в зачёт = (сумма − штрафы − вычеты) ÷ ставка, ОДНО округление вниз (как на сервере)
+  const units = rate > 0 ? Math.max(0, Math.floor(((Number(amount) || 0) - live.fines - live.deductions) / rate)) : 0;
   const detail = row.commission_detail;
   return (
     <li className={cn("px-5 py-4 md:px-6", on ? "bg-primary/5" : "opacity-50")}>
@@ -611,8 +833,12 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
           </p>
           <p className="text-xs text-muted-foreground">
             {ROLE_TITLES[row.role]}{row.network ? ` · ${row.network}` : ""}
-            {(row.plan_volume || row.personal_volume) ? ` · за период: план ${row.plan_volume ?? 0} / факт ${row.personal_volume} шт.` : ""}
+            {(row.plan_volume || row.personal_volume || row.paid_volume) ? ` · за период: план ${row.plan_volume ?? 0} / сделано ${row.personal_volume} / оплачено ${row.paid_volume ?? 0} шт.` : ""}
           </p>
+          {/* 12.12: человек работал по отчётам, а суммы ему нет — строка, которую легко потерять после «Подставить» */}
+          {!amount && !!row.personal_volume && (
+            <p className="text-xs font-semibold text-wait">По отчётам за период сделано {row.personal_volume} шт. — суммы нет</p>
+          )}
           <p className={cn("text-xs", row.bank ? "text-muted-foreground" : "font-semibold text-wait")}>
             {row.bank ? `${row.bank}, ${row.phone}` : "Реквизиты не заполнены"}
           </p>
@@ -642,17 +868,25 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
         <Money label="Штрафы" value={live.fines} sign="−" tone="text-cancel" />
         <Money label="Вычеты" value={live.deductions} sign="−" tone="text-final" />
         {live.lazyUnits > 0 && (
+          // 12.12 (просьба владельца): как в сообщении сотруднику — без «остальные», со сниженной ставкой рядом с полной
           <p className="col-span-4 text-wait">
-            Налог на лень: {live.lazyUnits} шт. × {row.rate_lazy} ₽ = {rub(live.lazyUnits * (row.rate_lazy ?? 0))},
-            остальные {live.units - live.lazyUnits} шт. × {rate} ₽ → по штукам {rub(live.pay)}. Копилка спишется при фиксации.
+            Оплачено {live.units} шт., из них: {live.units - live.lazyUnits > 0
+              ? <>{live.units - live.lazyUnits} шт. × {rate} ₽ = {rub((live.units - live.lazyUnits) * rate)}; </> : null}
+            {live.lazyUnits} шт. × {row.rate_lazy} ₽ = {rub(live.lazyUnits * (row.rate_lazy ?? 0))} — налог на лень
+            {(row.rate_lazy ?? 0) < rate ? ` (вместо ${rate} ₽)` : ""}. По штукам {rub(live.pay)}.
+            {" "}Копилка спишется при фиксации.
           </p>
         )}
         {!!units && <p className="col-span-4 text-muted-foreground">{units} шт. по {rate} ₽ — уйдёт в «команду» тренера{live.fines + live.deductions > 0 ? " (после вычета долгов)" : ""}.</p>}
       </div>
       {!!pool && (
+        // 12.12: подпись была неверной с 09.12 («на выплату не влияет») и копилка считалась на конец периода,
+        // а не на сегодня — ленивый день после конца периода не попадал в ближайшую выплату
         <p className="mt-2 pl-9 text-xs text-muted-foreground">
-          Копилка налога на лень: <span className="font-semibold text-foreground tabular">{pool} шт.</span>
-          {" "}— справка; на ручную выплату не влияет, платит ваша сумма.
+          Копилка налога на лень: <span className="font-semibold text-foreground tabular">{pool} шт.</span> на сегодня
+          {row.internship
+            ? " — пока идёт стажировка, не списывается."
+            : <> — при выплате до {pool} шт. пройдут по {row.rate_lazy} ₽ вместо {rate} ₽.</>}
         </p>
       )}
       {!!row.internship && (
@@ -661,6 +895,7 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
           {row.internship.take > 0
             ? <> — из этой выплаты в зачёт пойдут <span className="font-semibold text-foreground">{+row.internship.take.toFixed(2)} шт.</span>, при цели стажировка закроется сама.</>
             : " — зачёт по выплатам уже полный."}
+          {" "}Налог на лень стажёру не начисляется; закрылась стажировка — сразу работает.
         </p>
       )}
       {!!live.fineUnits && (

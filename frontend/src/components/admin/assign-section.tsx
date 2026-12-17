@@ -183,6 +183,12 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                         <MapPin className="size-4 text-muted-foreground" />
                         {place || "Без точки"}
                         <span className="text-sm font-normal text-muted-foreground">{people.length}</span>
+                        {/* 16.12 (ТЗ, уточнение владельца): сумма запрошенных объёмов людей точки за дату */}
+                        {point && (
+                          <span className="rounded-full bg-go-soft px-2 py-0.5 text-xs font-semibold text-go">
+                            Всего отзывов: {point.requested}
+                          </span>
+                        )}
                         {badge && (
                           <span className="inline-flex items-center gap-1 text-xs font-medium text-go">
                             <Coins className="size-3.5" />
@@ -233,6 +239,13 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                         <p className="min-w-0 truncate font-medium">
                           {it.name}
                           {it.trainee && <span className="ml-1.5 rounded-md bg-wait-soft px-1.5 py-0.5 text-xs font-semibold text-wait">стажёр</span>}
+                          {/* 16.12 (ТЗ): количество отзывов у имени — и до назначения точки; нет объёма — «Не задано» */}
+                          {it.shift_id && GOING.includes(it.status ?? "") && (
+                            <span className={cn("ml-1.5 rounded-md px-1.5 py-0.5 text-xs font-semibold",
+                              it.volume == null ? "bg-muted text-muted-foreground" : "bg-muted text-foreground")}>
+                              {it.volume == null ? "Не задано" : `${it.volume} ${plural(it.volume, "отзыв", "отзыва", "отзывов")}`}
+                            </span>
+                          )}
                         </p>
                         <div className="flex shrink-0 items-center gap-1.5">
                           {!past && it.shift_id && it.assignable && (!it.start_time || it.volume == null) && (

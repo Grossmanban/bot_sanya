@@ -50,6 +50,9 @@
 python3 -m venv .venv && .venv/bin/pip install -q -r backend/requirements-dev.txt
 # тесты:
 cd backend && ../.venv/bin/pytest -q
+# те же тесты параллельно — там, где есть запас ядер и памяти (ПК: 838 тестов за 2,5 мин на 8 потоках,
+# по одному ~10 мин; 12.12). На сервере рядом с живым ботом не надо: там 2 ядра и мало памяти — по одному.
+cd backend && ../.venv/bin/pytest -q -n 8
 # фронтенд (нужен Node 22):
 cd frontend && npm ci && npm run lint && npm run build
 ```
@@ -59,6 +62,9 @@ cd frontend && npm ci && npm run lint && npm run build
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/backend python:3.13-slim sh -c \
   "pip install -q -r requirements.txt pytest httpx; python -m pytest tests -q"
+# параллельно (ПК, 12.12 — 838 тестов за 2,5 мин вместо ~10 мин):
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/backend python:3.13-slim sh -c \
+  "pip install -q -r requirements-dev.txt; python -m pytest tests -q -n 8"
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/app" -w /app/frontend node:22-alpine sh -c "npm ci && npm run lint && npm run build"
 ```
 Docker — только для проверок в рабочей копии: `docker build -t bot_sanya-dev .` и одноразовые контейнеры
@@ -113,9 +119,11 @@ Dev-сессия работает под двумя подписками (main/f
 - Коммит — после зелёных тестов и сборки, сообщение по-русски, что изменилось для пользователя.
 - Пуш: `git push origin claude/schedule-bot-miniapp && git push origin claude/schedule-bot-miniapp:main`
 - **Боевой сервер с 10.12 (~19:45 МСК) — XorekCloud, Хельсинки: `root@150.241.88.183`** (ключ на машине
-  агентской сессии `/root/.ssh/xorek_server`; `sasanya.duckdns.org` указывает туда). Старый сервер
-  (`2.56.126.69`, Варшава) НЕ гасить: на нём Wakeup, ds-voice-proxy, OCR-мост и dev-сессия агента с рабочей
-  копией `/root/bot_sanya`; старый `/opt/bot_sanya` app остановлен при переезде — не запускать (двойной polling).
+  агентской сессии `/root/.ssh/xorek_server`; `sasanya.duckdns.org` указывает туда). Dev-сессия агента с 16.12
+  тоже в Хельсинки (`/root/bot_sanya`, tmux `dev`). Старый сервер (`2.56.126.69`, Варшава) НЕ гасить;
+  **с 16.12 он недоступен** — на нём лежат Wakeup, ds-voice-proxy и OCR-мост («Заполнить по фото» не работает);
+  старый `/opt/bot_sanya` app остановлен при переезде — не запускать (двойной polling). Доступность старого
+  сервера проверять с Хельсинки: с ПК провайдер подделывает ответы портов.
 - Деплой на боевой сервер (решение заказчика 18.11) агент делает сам, без вопроса заказчику — **только конвейером
   `pc-build.sh` (сборка на ПК владельца), запускаемым НА боевом сервере** (правило 10.12; серверной сборкой
   без слова владельца не подменять):
@@ -123,16 +131,17 @@ Dev-сессия работает под двумя подписками (main/f
      `pgrep -fx "bash deploy/install.sh"` на боевом пусто (чужая выкладка не идёт).
   2. Из рабочей копии выполнить (ключ уже на машине):
      `ssh -i /root/.ssh/xorek_server root@150.241.88.183 "cd /root/bot_sanya && git fetch -q origin && git reset -q --hard origin/claude/schedule-bot-miniapp && bash deploy/pc-build.sh"`
-     Конвейер собирает образ на ПК (ПК должен быть разбужен, VPN выключен), грузит его на боевой и запускает
+     Конвейер собирает образ на ПК (ПК должен быть разбужен; VPN MantaRay с исключениями Tailscale не мешает —
+     пресет «OSNOVA», см. стр. 21 дока), грузит его на боевой и запускает
      `install.sh` с `SKIP_BUILD=1` (метка образа обязана совпасть с коммитом). Запускать в фоне, ждать «Готово!».
      Вторая машина делает то же самое со своим доступом к боевому (пароль из письма хостера у владельца).
   3. Проверить результат (см. [[docs/obsidian/21 - Инфраструктура и деплой]]): на боевом `git log -1` ==
-     запушенный коммит, метка `bot.commit` == HEAD, `bot_sanya-app-1`/`caddy` Up, healthz 200. На СТАРОМ сервере
-     (`docker ps -a` по IP 2.56.126.69) должны работать Wakeup и ds-voice-proxy — смотреть, не трогать;
+     запушенный коммит, метка `bot.commit` == HEAD, `bot_sanya-app-1`/`caddy` Up, healthz 200. Когда старый
+     сервер (2.56.126.69) вернётся в сеть: на нём должны работать Wakeup и ds-voice-proxy — смотреть, не трогать;
      остановленный чужой контейнер — сразу сообщить заказчику, самому не запускать.
   4. Сообщить заказчику: что выложено, какой коммит, состояние healthz.
 - Сборка занимает несколько минут — бот на это время коротко перезапускается, это нормально. С боевым
   `/opt/bot_sanya` (на новом сервере), его контейнерами и `data/` ничего кроме install.sh не делать (в аварийном
   восстановлении — `deploy/restore.sh` по просьбе заказчика, см. «Жёсткие запреты»); рабочая копия /root/bot_sanya
-  на старом хосте и проверки в ней — можно. Подробности переезда — `docs/obsidian/21 - Инфраструктура и деплой.md`,
-  раздел «Переезд на XorekCloud».
+  в Хельсинки и проверки в ней — можно (тяжёлые тесты по одному, рядом живой бот). Подробности переезда —
+  `docs/obsidian/21 - Инфраструктура и деплой.md`, раздел «Переезд на XorekCloud».

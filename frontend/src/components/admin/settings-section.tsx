@@ -80,7 +80,10 @@ export function SettingsSection({ onOpenFund }: { onOpenFund?: () => void }) {
 
   async function save() {
     try {
-      const res = await run("save", () => api.admin.saveSettings(cfg!), "Настройки сохранены");
+      // only the changed keys: GET returns finance_* to the owner, and PATCH rejects any request
+      // carrying them (422 finance_settings_elsewhere) — echoing the whole object broke every save
+      const body = Object.fromEntries([...changed].map((k) => [k, cfg![k as keyof ScheduleSettings]])) as Partial<ScheduleSettings>;
+      const res = await run("save", () => api.admin.saveSettings(body), "Настройки сохранены");
       // the saved state becomes the reference too: «dirty» is counted against it. Earlier the reference stayed
       // the one loaded on open — the button did not go out after saving and «Всё сохранено» lied on a toggle back
       if (res) {
@@ -406,6 +409,17 @@ export function SettingsSection({ onOpenFund }: { onOpenFund?: () => void }) {
                             text="Боту нужно право «Управление тегами» (can_manage_tags) в каждой группе." onChange={(v) => set({ ladder_group_tags: v })} />
                   </>
                 )}
+                {/* 16.12 (ТЗ заказчика): порог заявки на инструкторство — справка «Карьеры» и кнопка заявки */}
+                <A k="ladder_instructor_from">
+                  <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                    Заявка на инструкторство с статуса
+                    <select className="h-10 rounded-xl border-0 bg-muted px-3 text-foreground outline-none"
+                            aria-label="Заявка на инструкторство с статуса" value={cfg.ladder_instructor_from}
+                            onChange={(e) => set({ ladder_instructor_from: e.target.value as ScheduleSettings["ladder_instructor_from"] })}>
+                      {(["BROKE", "GRINDER", "CHAMP", "HUSTLER", "PRIME"] as const).map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </label>
+                </A>
               </div>
             </div>
           </Block>

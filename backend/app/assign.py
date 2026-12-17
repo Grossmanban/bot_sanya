@@ -176,6 +176,11 @@ def day(conn, actor: dict, day: date) -> dict:
                     "bonus_today": (lambda b: {**b, "weekday_ok": day.weekday() in b["days"]})(bonuses[p["name"].casefold()])
                     if bonuses[p["name"].casefold()]["tiers"] else None,
                     "taken": sum(1 for i in items if (i["location"] or "").casefold() == p["name"].casefold()),
+                    # 16.12 (ТЗ заказчика, уточнение владельца): сумма ЗАПРОШЕННЫХ объёмов людей точки за дату —
+                    # план, не факт: 10 человек по 10 запросов = 100; не в графике и без объёма не добавляют
+                    "requested": sum(i["volume"] or 0 for i in items
+                                     if (i["location"] or "").casefold() == p["name"].casefold()
+                                     and i["status"] in (*ACTIVE, "awaiting_approval")),
                     # 11.12: the limit of this very weekday and the rating in force on it
                     "capacity_today": svc.capacity_on(p, day), "rating": ratings[p["id"]]}
                    for p in points],

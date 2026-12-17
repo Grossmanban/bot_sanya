@@ -37,6 +37,12 @@ MAX_REASON = 500
 
 # key -> (title, default text, placeholders). Placeholders are written as {ФИО_тренера} and filled by the code.
 TEXTS: dict[str, tuple[str, str, list[str]]] = {
+    "payout_paid": (
+        "Выплата: сообщение сотруднику",
+        # 12.12 (ТЗ владельца): каркас единого отчёта — заголовок по роли, период, расчёт, итог и памятка
+        # тренеру/инструктору собираются кодом (payouts.PayoutReport); здесь только их порядок и слова вокруг
+        "{header}\n\n📅 Выплата за: {period}\n\n{math}\n\n━━━━━━━━━━━━━━\nИТОГО К ВЫПЛАТЕ: {total}{debt}{memo}",
+        ["header", "period", "math", "total", "debt", "memo"]),
     "candidate_trainer": (
         "Кандидату: назначен тренер",
         "🎉 Хорошие новости!\nМы готовы рассмотреть вашу кандидатуру для дальнейшего сотрудничества.\n"

@@ -33,10 +33,14 @@ def test_candidate_from_trainer_to_the_main_group(conn, world):  # noqa: F811
     a = recruiting.get(conn, app["id"])
     assert a["status"] == "internship" and a["training_started_at"]
     assert any("Добро пожаловать на стажировку" in t for t in bot.to(7001))
-    # internship units reached → «Завершение ожидает проверки»; the trainer can't accept, the admin does
+    # 12.12: стажировка считается ОПЛАЧЕННЫМИ штуками — отчёт на 20 штук сам по себе её не завершает
     conn.execute("""INSERT INTO shifts (user_id, shift_date, start_time, end_time, volume, location, status, fact_volume,
                     report_state, created_at, updated_at, training) VALUES (?, ?, '10:00', '18:00', 20, 'Европа', 'active', 20,
                     'approved', 't', 't', 1)""", (world["cand"]["id"], today_local().isoformat()))
+    item = next(x for x in c.get("/api/training", headers=vh).json()["items"] if x["id"] == app["id"])
+    assert item["stage"] == "internship"  # сделано 20, но не оплачено — ещё стажировка
+    # the trainer says the internship is over → «Завершение ожидает проверки»; the trainer can't accept, the admin does
+    training.finish(conn, world["vera"], app["id"])
     item = next(x for x in c.get("/api/training", headers=vh).json()["items"] if x["id"] == app["id"])
     assert item["stage"] == "finish_review"
     assert c.post(f"/api/admin/onboarding/{app['id']}/stage", json={"stage": 1, "counted": 20, "bonus": 500,

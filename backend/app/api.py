@@ -331,6 +331,12 @@ class ProfileDecision(BaseModel):
     idempotency_key: str
 
 
+class InstructorDecision(BaseModel):
+    approve: bool
+    reason: str | None = None
+    idempotency_key: str
+
+
 class ContactItem(BaseModel):
     phone: str
     label: str | None = None  # «Запасной», «Секретарь» — a note for the caller (optional)
@@ -1428,6 +1434,7 @@ def public_user(user: dict) -> dict:
         "assign_exempt": bool(user.get("assign_exempt")),
         "rating_exempt": bool(user.get("rating_exempt")),
         "analytics_exempt": bool(user.get("analytics_exempt")),
+        "payout_exempt": bool(user.get("payout_exempt")),
         "limits_history": bool(user.get("limits_history")),
         "network_id": user["network_id"],
         "instructor_id": user.get("instructor_id"),  # ТЗ 27.10 §22: None — directly under the trainer
@@ -2299,6 +2306,30 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def ladder_me(user: dict = Depends(current_user)):
         return ladder.me_view(conn, user)
 
+    # 16.12 (ТЗ заказчика): заявка на инструкторство с порога статуса (ladder_instructor_from), решает владелец
+    @api.post("/ladder/instructor-request")
+    async def ladder_instructor_request(body: KeyOnly, user: dict = Depends(current_user)):
+        req, changed = ladder.request_instructor(conn, user, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.instructor_requested(req))
+        return {"request": req, "changed": changed}
+
+    @api.post("/ladder/instructor-request/cancel")
+    async def ladder_instructor_cancel(body: KeyOnly, user: dict = Depends(current_user)):
+        req, changed = ladder.cancel_instructor(conn, user, body.idempotency_key)
+        return {"request": req, "changed": changed}
+
+    @api.get("/admin/instructor-requests")
+    async def admin_instructor_requests(owner: dict = Depends(staff("roles"))):
+        return {"items": ladder.instructor_list(conn, owner)}
+
+    @api.post("/admin/instructor-requests/{request_id}/decide")
+    async def admin_instructor_decide(request_id: int, body: InstructorDecision, owner: dict = Depends(staff("roles"))):
+        req, changed = ladder.decide_instructor(conn, owner, request_id, body.approve, body.reason, body.idempotency_key)
+        if changed:
+            notifier.spawn(notifier.instructor_decided(req))
+        return {"items": ladder.instructor_list(conn, owner)}
+
     @api.get("/ladder/me/history")
     async def ladder_my_history(period: str = "all", user: dict = Depends(current_user)):
         return lp.journal(conn, user, user["id"], period)
@@ -2616,6 +2647,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_set_analytics_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
         """10.12: «Не включать в аналитику» — человек вне списка людей, командных итогов и экспорта аналитики."""
         user = svc.set_analytics_exempt(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user)}
+
+    @api.post("/admin/team/{user_id}/payout-exempt")
+    async def admin_set_payout_exempt(user_id: int, body: PriorityBody, admin: dict = Depends(staff("work_status"))):
+        """12.12: «Не учитывать в выплатах» — человек вообще не появляется в мастере выплат; долги и история остаются."""
+        user = svc.set_payout_exempt(conn, admin, user_id, body.on, body.idempotency_key)
         return {"user": public_user(user)}
 
     @api.post("/admin/team/{user_id}/limits-history")
@@ -4525,9 +4562,29 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         # 18.11: the wizard's hand-entered amounts; JSON keys are strings → int user ids
         amounts = {int(uid): rub for uid, rub in body.amounts.items()} if body.manual else None
         included = set(body.included) if body.manual else None
-        rows = payouts.calculate(conn, d_from, d_to, rates, body.network_id, amounts, included, body.show_blocked)
+        # 12.12: the wizard lists the whole active team — also the people with nothing in the period
+        rows = payouts.calculate(conn, d_from, d_to, rates, body.network_id, amounts, included, body.show_blocked,
+                                 everyone=True)
         return {"rows": [{k: v for k, v in r.items() if k != "tx_ids"} for r in rows], "rates": rates.as_dict(),
                 "summary": payouts.summary(conn, rows, d_from, d_to, body.network_id)}
+
+    @api.post("/admin/payouts/notice-preview")
+    async def admin_payout_notice_preview(body: PayoutPreview, _: dict = Depends(staff("money"))):
+        """12.12: предпросмотр сообщения сотруднику о выплате — тот же текст, что уйдёт после фиксации
+        (редактируемый шаблон «payout_paid»). Показываем на первом включённом человеке с суммой; остальные
+        включённые нужны отчёту тренера или инструктора — из них собирается его команда."""
+        rates = payouts.Rates.from_dict(body.rates.model_dump())
+        d_from, d_to = svc.parse_date(body.date_from), svc.parse_date(body.date_to)
+        amounts = {int(uid): rub for uid, rub in body.amounts.items()} if body.manual else None
+        included = set(body.included) if body.manual else None
+        rows = payouts.calculate(conn, d_from, d_to, rates, body.network_id, amounts, included, body.show_blocked)
+        if included is not None:
+            rows = [r for r in rows if r["user_id"] in included]
+        if not rows:
+            raise svc.ServiceError("Нет людей для предпросмотра — включите кого-нибудь в выплату", 422, "nobody")
+        r = next((x for x in rows if x["total"] > 0), rows[0])
+        period = f"{d_from:%d.%m}–{d_to:%d.%m}"
+        return {"name": r["name"], "text": payouts.payout_paid_text(conn, r, period, rates.as_dict(), rows)}
 
     @api.post("/admin/lazy-pool/reset")
     async def admin_lazy_pool_reset(body: ResetBody, owner: dict = Depends(staff("money"))):
