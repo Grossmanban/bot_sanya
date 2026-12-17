@@ -1,6 +1,6 @@
 # Фронтенд Mini App
 
-**Обновлено:** 2026-12-16 · **Исходники:** `frontend/` (Next.js 15, статический экспорт), вход `src/components/mini-app.tsx`, клиент `src/lib/api.ts`
+**Обновлено:** 2026-12-18 · **Исходники:** `frontend/` (Next.js 15.5.31, статический экспорт), вход `src/components/mini-app.tsx`, клиент `src/lib/api.ts`
 
 ## Устройство
 
