@@ -79,6 +79,31 @@ skip_build_check() {  # $1 — метка bot.commit образа, $2 — HEAD �
   { [ -n "$1" ] && [ "$1" = "$2" ]; } || die "SKIP_BUILD=1: образ bot_sanya-app собран из другого коммита («${1:-нет метки}» ≠ «$2») — пересоберите образ на ПК: bash deploy/pc-build.sh"
 }
 
+# 18.12 (решение владельца): на уже настроенном сервере пакеты не трогаем. Раньше apt-get update и установка git,
+# curl, sqlite3 и buildx шли на каждой выкладке — 10–30 секунд и списки пакетов (+160 МБ) всякий раз заново, хотя
+# всё давно стоит. Списки обновляются и пакеты ставятся, только когда чего-то не хватает.
+ensure_system_packages() {
+  if command -v git >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1 \
+     && command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && docker buildx version >/dev/null 2>&1; then
+    say "Docker, git и sqlite3 на месте — пакеты не трогаю"
+    return 0
+  fi
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq git curl ca-certificates sqlite3 >/dev/null
+  if ! command -v docker >/dev/null; then
+    apt-get install -y -qq docker.io >/dev/null
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 \
+      || die "не удалось поставить docker compose"
+  fi
+  # 09.12: docker.io 29 comes without buildx. With `docker builder prune` alone (every deploy since 30.11) the build
+  # cache grew by hundreds of megabytes per deploy and each prune returned 0 B (9 GB on 09.12). The plugin is small,
+  # depends on docker.io alone and is needed for `docker buildx prune` below.
+  apt-get install -y -qq docker-buildx >/dev/null 2>&1 || apt-get install -y -qq docker-buildx-plugin >/dev/null 2>&1 || true
+}
+
 # 11.12 (ТЗ «финансовая система владельца», §2): копия базы перед каждым обновлением. Новая версия меняет базу при
 # старте (миграции — список MIGRATIONS в backend/app/db.py), а ежедневная копия делается только в 04:00: сбой
 # миграции стоил бы суток данных. Копия — штатным sqlite3 (.backup: целостный снимок работающей базы, журнал WAL
@@ -130,16 +155,7 @@ else
 fi
 
 say "Устанавливаю Docker и git"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq git curl ca-certificates sqlite3 >/dev/null
-if ! command -v docker >/dev/null; then
-  apt-get install -y -qq docker.io >/dev/null
-fi
-if ! docker compose version >/dev/null 2>&1; then
-  apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 \
-    || die "не удалось поставить docker compose"
-fi
+ensure_system_packages
 # Docker Hub is sometimes unreachable from Russian networks: add Google's public mirror as a fallback.
 # 10.12 (переезд): container logs are rotated too — without a limit a chatty container grows json-file logs forever.
 if [ ! -f /etc/docker/daemon.json ]; then
@@ -147,10 +163,6 @@ if [ ! -f /etc/docker/daemon.json ]; then
   echo '{ "registry-mirrors": ["https://mirror.gcr.io"], "log-driver": "json-file", "log-opts": { "max-size": "50m", "max-file": "3" } }' > /etc/docker/daemon.json
 fi
 systemctl enable --now docker >/dev/null
-# 09.12: docker.io 29 comes without buildx. With `docker builder prune` alone (every deploy since 30.11) the build
-# cache grew by hundreds of megabytes per deploy and each prune returned 0 B (9 GB on 09.12). The plugin is small,
-# depends on docker.io alone and is needed for `docker buildx prune` below.
-apt-get install -y -qq docker-buildx >/dev/null 2>&1 || apt-get install -y -qq docker-buildx-plugin >/dev/null 2>&1 || true
 # 09.12: Docker is restarted only when daemon.json has just been written or changed. Since the first installer
 # (14.10) the restart ran on every launch — five times on 09.12 alone. A planned restart stops every container of
 # the box for some seconds, the neighbour project's (Wakeup) included; they come back by their restart policy.

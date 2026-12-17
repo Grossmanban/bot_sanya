@@ -1,0 +1,42 @@
+# 18.12 (вторая машина, решение владельца): образ бота собирает GitHub на каждый push в рабочую ветку.
+# Зачем: выкладка больше не зависит от включённого ПК, Docker Desktop, Tailscale и VPN — сервер забирает готовый
+# образ (deploy/gh-build.sh). Сервер по-прежнему ничего не собирает (правило 10.12). Репозиторий публичный, поэтому
+# минуты сборки и хранение образа бесплатны. Образ помечается bot.commit=<коммит> — эту метку сверяет install.sh
+# (SKIP_BUILD=1). Сама выкладка автоматически не запускается: её запускает агент командой из AGENTS.md.
+name: build-image
+on:
+  push:
+    branches: [claude/schedule-bot-miniapp]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: bot_sanya-app:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Собираю образ (кэш слоёв хранится в GitHub)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          labels: bot.commit=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Сверяю метку коммита
+        run: test "$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "bot.commit"}}')" = "$GITHUB_SHA"
+      - name: Складываю образ в архив
+        run: docker save "$IMAGE" | gzip -1 > image.tar.gz && ls -la image.tar.gz
+      - name: Отдаю образ серверу (архив забирает deploy/gh-build.sh)
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ github.sha }}
+          path: image.tar.gz
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
