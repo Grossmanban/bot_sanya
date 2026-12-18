@@ -62,7 +62,7 @@ export function Extra({ open, onToggle, children }: { open: boolean; onToggle: (
   return (
     <div className="rounded-2xl border border-dashed border-border p-4">
       <button type="button" aria-expanded={open} onClick={onToggle}
-              className="flex w-full items-center gap-2 text-sm font-semibold text-muted-foreground">
+              className="press flex min-h-9 w-full items-center gap-2 text-sm font-semibold text-muted-foreground">
         <ChevronDown className={cn("size-4 transition-transform duration-200", open && "rotate-180")} />
         Дополнительно
       </button>

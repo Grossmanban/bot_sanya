@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useEffect, useState } from "react";
 import { Hourglass, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -54,16 +56,18 @@ export function LadderSection({ isOwner, onChanged }: { isOwner: boolean; onChan
     <div className="space-y-4">
       <ScreenshotFill onDone={refresh} quota={data?.ocr_budget ?? null} />
       <div className="rounded-2xl bg-card p-4 shadow-lift">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="font-semibold">LADDER — статусы и рост</h2>
+        {/* 18.12 (аудит): on a phone the toggle goes under the text — side by side it squeezed the title
+            and the description into a ~90 px column */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0">
+            <h2 className="font-semibold">LADDER&nbsp;— статусы и рост</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Система рекомендует повышение/понижение, решение принимает человек. Статус меняется только в момент
               подтверждения. LP и защищённая часть — в разделе «LP».
             </p>
           </div>
           {isOwner && (
-            <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-muted/50 px-3 py-2">
+            <label className="flex shrink-0 cursor-pointer items-center gap-2 self-start rounded-2xl bg-muted/50 px-3 py-2">
               <span className="text-xs font-semibold">Ручное управление</span>
               <Switch checked={manual} onCheckedChange={setManual} />
             </label>
@@ -223,7 +227,7 @@ function ExceptionDrawer({ it, onClose, refresh }: { it: LadderOverviewItem; onC
         <div className="pb-safe space-y-4 overflow-y-auto px-5 pt-2">
           <h2 className="font-display text-xl font-semibold">Исключение · {it.user.name}</h2>
           <p className="text-sm text-muted-foreground">Неделя становится нейтральной. «Уважительная причина» расходует лимит 2/мес на статус; «мало заданий» — нет.</p>
-          <input type="date" value={week} onChange={(e) => setWeek(e.target.value)}
+          <DateInput value={week} onChange={(e) => setWeek(e.target.value)}
                  className="h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none" />
           <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1">
             {(["excused", "no_tasks"] as const).map((k) => (
@@ -402,7 +406,7 @@ function ScreenshotFill({ onDone, quota: loaded }: { onDone: () => Promise<unkno
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <input type="date" value={week} onChange={(e) => setWeek(e.target.value)}
+        <DateInput value={week} onChange={(e) => setWeek(e.target.value)}
                className="h-11 rounded-xl border-0 bg-muted px-3 text-sm outline-none" aria-label="Начало недели (понедельник)" />
         <label className="press flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-muted px-4 text-sm font-semibold">
           {files.length ? `Скриншоты: ${files.length}` : "Прикрепить скриншоты (1–3)"}

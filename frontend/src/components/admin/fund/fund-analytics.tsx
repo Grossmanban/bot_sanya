@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useState, type ReactNode } from "react";
 import { FileSpreadsheet, LoaderCircle, Power } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -124,11 +126,11 @@ export function FundAnalytics({ enabled, analyticsOn, onOpenSettings }: {
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1.5">
                 <span className="text-sm text-muted-foreground">С</span>
-                <input type="date" className={FIELD} value={from} onChange={(e) => setRange({ from: e.target.value, to })} />
+                <DateInput className={FIELD} value={from} onChange={(e) => setRange({ from: e.target.value, to })} />
               </label>
               <label className="space-y-1.5">
                 <span className="text-sm text-muted-foreground">По</span>
-                <input type="date" className={FIELD} value={to} onChange={(e) => setRange({ from, to: e.target.value })} />
+                <DateInput className={FIELD} value={to} onChange={(e) => setRange({ from, to: e.target.value })} />
               </label>
             </div>
             {!valid && (
@@ -175,17 +177,24 @@ function Results({ data: d }: { data: FundAnalyticsData }) {
       || !d.expected || !d.previous || !d.reconciliation) return null;
   const data = d as ResultsData;
   const { range, balances, inflow, expenses } = data;
+  const net = inflow.total - expenses.total + expenses.refunds;
   const prevFrom = addDays(range.from, -range.days);
   const prevTo = addDays(range.from, -1);
   return (
     <div className="space-y-4">
       <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
         <p className="text-sm text-hero-muted">{dayMonth(range.from)} — {dayMonth(range.to)}</p>
-        <p className="mt-2 font-display text-3xl font-semibold tabular">{rub(inflow.total)}</p>
-        <p className="mt-0.5 text-sm text-hero-muted">
-          поступило · {inflow.count} {plural(inflow.count, "взнос", "взноса", "взносов")} · шаг ряда — {STEP_LABEL[range.step]}
+        {/* 18.12 (аудит): the big number is the NET change of the period (поступления − расходы + возвраты),
+            signed and coloured — the bare inflow read as a plus even on a loss-making period */}
+        <p className={cn("mt-2 font-display text-3xl font-semibold tabular",
+                         net > 0 ? "text-go" : net < 0 ? "text-cancel" : "text-hero-foreground")}>
+          {net > 0 ? "+" : net < 0 ? "−" : ""}{rub(Math.abs(net))}
         </p>
-        <div className="mt-2 flex gap-5 text-sm">
+        <p className="mt-0.5 text-sm text-hero-muted">
+          итог за период · {inflow.count} {plural(inflow.count, "взнос", "взноса", "взносов")} · шаг ряда — {STEP_LABEL[range.step]}
+        </p>
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          <span className="text-hero-muted">Поступило <span className="font-semibold tabular text-hero-foreground">+{rub(inflow.total)}</span></span>
           <span className="text-hero-muted">Расходы <span className="font-semibold tabular text-hero-foreground">−{rub(expenses.total)}</span></span>
           <span className="text-hero-muted">Возвраты <span className="font-semibold tabular text-hero-foreground">+{rub(expenses.refunds)}</span></span>
         </div>

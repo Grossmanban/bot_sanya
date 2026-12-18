@@ -5,7 +5,7 @@
 единая «История» кандидата — анкета, приглашения и ответы, назначения и обучающие, отмены и неявки, доступ, стажировка,
 приём, сеть и руководитель — из журнала и таблиц, назад по времени не переписывается."""
 
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -53,6 +53,8 @@ def test_the_access_puts_the_person_into_the_network_under_an_instructor(conn, m
         w.anya["id"], w.pyotr["id"], w.ira["id"], w.north["id"])
     card = recruiting.view(conn, app)
     assert (card["network"], card["instructor"], card["manager"]) == ("Север", svc.full_name(w.ira), svc.full_name(w.ira))
+    # 18.12 (аудит): «Руководитель» opens the Telegram profile like the inviter and the trainer
+    assert card["manager_tg"] == {"telegram_id": w.ira["telegram_id"], "username": w.ira["username"]}
     assert events(conn, u["id"])[-4:] == ["TRAINING_STARTED", "INTERNSHIP_STARTED", "NETWORK_MEMBER_SET", "INSTRUCTOR_SET"]
     # the same request again — nothing new
     _, changed = training.start(conn, w.owner, w.app["id"], key())
@@ -90,6 +92,7 @@ def test_the_acceptance_may_place_too(conn, make_user):
     assert u["network_id"] == w.north["id"] and u["instructor_id"] is None
     card = recruiting.view(conn, app)
     assert (card["network"], card["instructor"], card["manager"]) == ("Север", None, svc.full_name(w.vera))
+    assert card["manager_tg"] == {"telegram_id": w.vera["telegram_id"], "username": w.vera["username"]}
     assert events(conn, u["id"])[-2:] == ["NETWORK_MEMBER_SET", "REFERRAL_STAGE1_CONFIRMED"]
     # the second stage has no window: what is passed is not written
     recruiting.confirm_stage(conn, w.owner, w.app["id"], 2, 3, 0, key(), w.north["id"], w.ira["id"])
@@ -147,11 +150,13 @@ def test_the_history_tells_the_whole_path(conn, make_user):
         "REFERRAL_STAGE1_CONFIRMED", "INSTRUCTOR_SET", "NETWORK_MEMBER_SET", "INTERNSHIP_STARTED", "TRAINING_STARTED",
         "TRAINING_ASSIGNED", "INVITATION_ANSWERED", "TRAINING_ASSIGNED", "TRAINER_ASSIGNED", "APPLICATION_SUBMITTED",
         "selected", "invitation", "cancel"])
-    # newest first: the later an event, the higher it is
-    conn.execute("UPDATE event_logs SET created_at = '2026-12-20T10:00:00+03:00' WHERE user_id = ? AND event_type = ?",
-                 (w.user["id"], "REFERRAL_STAGE1_CONFIRMED"))
-    conn.execute("UPDATE event_logs SET created_at = '2026-12-19T10:00:00+03:00' WHERE user_id = ? AND event_type = ?",
-                 (w.user["id"], "INSTRUCTOR_SET"))
+    # newest first: the later an event, the higher it is. The dates are relative to the server's today —
+    # hardcoded 19–20.12 broke once the real clock passed them (the events of the day itself are stamped at noon)
+    base = svc.now_local().date()
+    conn.execute("UPDATE event_logs SET created_at = ? WHERE user_id = ? AND event_type = ?",
+                 (f"{(base + timedelta(days=2)).isoformat()}T10:00:00+03:00", w.user["id"], "REFERRAL_STAGE1_CONFIRMED"))
+    conn.execute("UPDATE event_logs SET created_at = ? WHERE user_id = ? AND event_type = ?",
+                 (f"{(base + timedelta(days=1)).isoformat()}T10:00:00+03:00", w.user["id"], "INSTRUCTOR_SET"))
     assert [x["kind"] for x in history.items(conn, recruiting.get(conn, w.app["id"]))][:2] == [
         "REFERRAL_STAGE1_CONFIRMED", "INSTRUCTOR_SET"]
 

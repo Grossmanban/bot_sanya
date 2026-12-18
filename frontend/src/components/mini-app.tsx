@@ -42,19 +42,21 @@ const CareerScreen = dynamic(() => import("./ladder/career-screen").then((m) => 
 type Tab = "schedule" | "work" | "training" | "events" | "career" | "profile" | "admin";
 
 // ТЗ 28.10 §8 (В24): Работа, График, (Обучение), События, Профиль, Админ — unavailable ones are hidden
-const TABS: { id: Tab; label: string; icon: typeof CalendarDays }[] = [
-  { id: "work", label: "Работа", icon: Briefcase },
-  { id: "schedule", label: "График", icon: CalendarDays },
-  { id: "training", label: "Обучение", icon: GraduationCap },
-  { id: "events", label: "События", icon: Trophy },
-  { id: "career", label: "Карьера", icon: Crown },
-  { id: "profile", label: "Профиль", icon: UserRound },
-  { id: "admin", label: "Админ", icon: ShieldCheck },
+// 18.12 (аудит): `short` — the compact label of a crowded bar (5–6 tabs): a row of nameless icons was unreadable
+const TABS: { id: Tab; label: string; short: string; icon: typeof CalendarDays }[] = [
+  { id: "work", label: "Работа", short: "Работа", icon: Briefcase },
+  { id: "schedule", label: "График", short: "График", icon: CalendarDays },
+  { id: "training", label: "Обучение", short: "Учёба", icon: GraduationCap },
+  { id: "events", label: "События", short: "Событ.", icon: Trophy },
+  { id: "career", label: "Карьера", short: "Карьера", icon: Crown },
+  { id: "profile", label: "Профиль", short: "Профиль", icon: UserRound },
+  { id: "admin", label: "Админ", short: "Админ", icon: ShieldCheck },
 ];
 
 // ТЗ 28.10 §8 (В25): the staff tab is named by the role — a trainer is never shown as «Админ»
 const STAFF_TAB: Record<User["role"], string> = { owner: "Админ", admin: "Админ", trainer: "Тренер", instructor: "Инструктор",
   employee: "Админ" };
+const STAFF_TAB_SHORT: Record<User["role"], string> = { ...STAFF_TAB, instructor: "Инстр." };
 
 // role colours in the header (ТЗ №1): owner, admin, trainer, employee — the colour of the role chip
 const ROLE_INK: Record<User["role"], string> = { owner: "var(--st-final)", admin: "var(--primary)", trainer: "var(--st-wait)",
@@ -285,12 +287,13 @@ export function MiniApp() {
       && (t.id !== "events" || (me.events ?? 0) > 0 || (me.duels ?? 0) > 0 || (me.polls ?? 0) > 0)
       && (t.id !== "career" || !!me.ladder_enabled)
       && (t.id !== "work" || (me.products?.length ?? 0) > 0) && (t.id !== "training" || !!me.training || (me.manuals ?? 0) > 0))
-      .map((t) => (t.id === "admin" ? { ...t, label: STAFF_TAB[user.role] } : t));
+      .map((t) => (t.id === "admin" ? { ...t, label: STAFF_TAB[user.role], short: STAFF_TAB_SHORT[user.role] } : t));
     const working = user.work_status === "working";
     const badge = (id: Tab) => (id === "admin" ? pendingTotal : 0);
     // a remembered tab that is gone now (no events any more, no admin rights) falls back to the schedule
     const tab = tabs.some((t) => t.id === shown) ? shown : "schedule";
     const activeIndex = tabs.findIndex((t) => t.id === tab);
+    const tight = tabs.length >= 5;
     // 10.12: a second tap on the open tab is the way back to its start — the top of the screen, and in the staff
     // tab «Решения» too (the customer: from a far section there was no short way home). What is filled in on
     // the way — a mailing, a master — is not lost: the tabs and the sections stay in the page (lib/panes).
@@ -309,6 +312,7 @@ export function MiniApp() {
         {/* iPad landscape / desktop: side rail */}
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card/50 px-5 pt-8 pb-6 lg:flex">
           {me.header_image_url
+            // eslint-disable-next-line @next/next/no-img-element -- a signed media URL, next/image cannot take it in a static export
             ? <img src={me.header_image_url} alt={me.header ?? ""} className="mx-3 block h-16 w-[calc(100%-24px)] rounded-lg object-cover" />
             : <Wordmark className="block px-3 text-2xl" text={me.header} />}
           {me.global_link && <GlobalLink link={me.global_link} className="mx-3 mt-3 max-w-full self-start" />}
@@ -364,6 +368,7 @@ export function MiniApp() {
               <div className="flex items-baseline justify-between gap-3">
                 {/* 10.12: the owner's picture stands in for the wordmark; it takes the room the network leaves */}
                 {me.header_image_url
+                  // eslint-disable-next-line @next/next/no-img-element -- a signed media URL, next/image cannot take it in a static export
                   ? <img src={me.header_image_url} alt={me.header ?? ""} className="block h-16 min-w-0 flex-1 self-center rounded-lg object-cover" />
                   : <Wordmark className="block min-w-0 truncate text-xl leading-tight" text={me.header} />}
                 {/* the network used to stand after the role; the chips took the row — it has its place here and
@@ -402,7 +407,8 @@ export function MiniApp() {
           {me.festive_theme && <Snow />}
 
           {/* 10.12: every tab opened once stays here — the open one shown, the others hidden (lib/panes) */}
-          <main className="mx-auto w-full max-w-2xl flex-1 px-4 pb-36 md:px-6 lg:max-w-6xl lg:px-10 lg:pt-10 lg:pb-12">
+          {/* 18.12 (аудит): pb-40 — the floating nav capsule used to touch the last card's edge at the bottom */}
+          <main className="mx-auto w-full max-w-2xl flex-1 px-4 pb-40 md:px-6 lg:max-w-6xl lg:px-10 lg:pt-10 lg:pb-12">
             {tabs.map(({ id }) => (
               <Pane key={id} active={id === tab}>
                 {id === tab && tab === "schedule" && (
@@ -431,7 +437,7 @@ export function MiniApp() {
               className="absolute inset-y-1.5 left-1.5 rounded-[1.2rem] bg-primary transition-transform duration-300 ease-[cubic-bezier(.2,.8,.2,1)]"
               style={{ width: `calc((100% - 0.75rem) / ${tabs.length})`, transform: `translateX(${Math.max(activeIndex, 0) * 100}%)` }}
             />
-            {tabs.map(({ id, label, icon: Icon }) => (
+            {tabs.map(({ id, label, short, icon: Icon }) => (
               <button
                 key={id}
                 onClick={() => go(id)}
@@ -444,14 +450,17 @@ export function MiniApp() {
                 <span className="relative">
                   <Icon className="size-[22px]" strokeWidth={tab === id ? 2.1 : 1.8} />
                   {badge(id) > 0 && (
-                    <span className="absolute -top-1.5 left-3.5 inline-grid h-4 min-w-4 place-items-center rounded-full bg-cancel px-1 text-[10px] leading-4 font-bold text-white tabular">
+                    /* 18.12 (аудит): in a tight bar the badge sits inside the tab's own left edge — at 360 px
+                       «78» on «Админ» used to overlap the neighbouring «Профиль» */
+                    <span className={cn("absolute -top-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full bg-cancel px-1 text-[10px] leading-4 font-bold text-white tabular",
+                                        tight ? "-left-2" : "left-3.5")}>
                       {badge(id) > 99 ? "99+" : badge(id)}
                     </span>
                   )}
                 </span>
-                {/* §27: narrower than 360 px (iPhone SE with 6 tabs) — icons only, the label stays on the active tab.
-                    09.12 (BUG-9): from five tabs the same at any width — the labels of the neighbours crowded the active pill */}
-                <span className={cn("max-w-full truncate px-0.5", tab !== id && (tabs.length >= 5 ? "sr-only" : "max-[359.98px]:sr-only"))}>{label}</span>
+                {/* 18.12 (аудит): every tab keeps a label — a row of 5–6 nameless icons was unreadable;
+                    in a tight bar the labels are compact (9.5 px, short names) so they fit 360 px */}
+                <span className={cn("max-w-full truncate px-0.5 leading-tight", tight && "text-[9.5px]")}>{tight ? short : label}</span>
               </button>
             ))}
           </div>

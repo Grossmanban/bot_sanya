@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-18 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-19 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -153,7 +153,7 @@ personal}` — норма недели, сколько выходов запис
 аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` · `GET /api/admin/analytics/team` · `GET /api/admin/analytics/bounds` · `POST /api/admin/analytics/export` · `GET /api/admin/analytics/trends` ·
 `POST /api/admin/shifts/{id}/review|review-fine|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
 `POST /api/admin/violations/{id}/fine|waive` · `GET /api/media/violation/{id}/{index}` ·
-факт дня `GET /api/admin/day-actuals?days=N` (1–400, по умолчанию 14 — история за всё время, 10.12), `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
+факт дня `GET /api/admin/day-actuals?days=N` (1–400, по умолчанию 14 — история за всё время, 10.12; с 18.12 ещё `since` — граница «не требовать факт раньше даты»), `POST /api/admin/day-actuals/since` (18.12, аудит: `{since?, idempotency_key}`, пусто — сегодня, будущее — 422 `bad_date`; маршрут стоит раньше `{day}`), `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
 **«Оштрафовать» при проверке (09.12)**: `POST /api/admin/shifts/{id}/review-fine` (право `review`; тело `{units, comment?,
 idempotency_key}`) — штраф в единицах, отчёт НЕ закрывается (`report_state` остаётся `pending_review`, «Принять» доступно
 после). Ответ `{tx, changed}`; `source=review_fine` (один живой на смену, повтор заменяет), принятие/ручной результат его
@@ -382,7 +382,8 @@ idempotency_key}`: волна, обучающие и приглашения пи
 действием человек ставится в сеть и под инструктора этой сети (`networks.place`), только у кого есть право «Сети»
 (иначе 403 `owner_only`, ничего не записано); 409 `other_network` (инструктор из другой сети), `not_employee`;
 422 `network_required` (инструктор без сети); 404 `not_found` (архивная сеть, не инструктор). В карточке ответа —
-`network_id`, `network`, `instructor`, `manager`. В `GET /api/admin/onboarding` — `networks: [{id, name, trainer:
+`network_id`, `network`, `instructor`, `manager`, `manager_tg` (`{telegram_id, username}` — «Руководитель» на карточке
+открывает профиль в Telegram, как «Пригласил(а)» и «Тренер», 18.12 аудит). В `GET /api/admin/onboarding` — `networks: [{id, name, trainer:
 {id, name} | null, instructors: [{id, name}]}]` (активные сети, только держателю права «Сети», иначе `[]`) и те же
 поля в каждой карточке. `GET /api/admin/onboarding/{app}/history` — история кандидата, свежие сверху:
 `{items: [{at, kind, title, text, by}]}` (право `registrations`; 404 `not_found`) ([[10 - Обучение кандидата]]) ·

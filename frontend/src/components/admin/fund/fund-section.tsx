@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { Plus, Power, TriangleAlert, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ChipStrip } from "@/components/ui/chip-strip";
 import { fund, type FundOp, type FundSummary } from "@/lib/fund-api";
 import { rub } from "@/lib/format";
 import { useLoad } from "@/lib/hooks";
@@ -149,7 +150,7 @@ function Home({ s, go, onChanged, sources }: {
           </button>
 
           {s.open_tasks.length > 0 && (
-            <Card title="Открытые задачи" aside={<button className="press text-sm font-semibold text-primary" onClick={() => go("tasks")}>Все</button>}>
+            <Card title="Открытые задачи" aside={<button className="press -mx-2 inline-flex min-h-9 items-center rounded-lg px-2 text-sm font-semibold text-primary" onClick={() => go("tasks")}>Все</button>}>
               <ul className="divide-y">
                 {s.open_tasks.slice(0, 3).map((t) => (
                   <li key={t.id}>
@@ -167,7 +168,7 @@ function Home({ s, go, onChanged, sources }: {
             </Card>
           )}
 
-          <Card title="Последние операции" aside={<button className="press text-sm font-semibold text-primary" onClick={() => go("ops")}>Весь журнал</button>} flush>
+          <Card title="Последние операции" aside={<button className="press -mx-2 inline-flex min-h-9 items-center rounded-lg px-2 text-sm font-semibold text-primary" onClick={() => go("ops")}>Весь журнал</button>} flush>
             <ul className="divide-y border-t border-border/60">
               {s.recent_ops.slice(0, 5).map((op: FundOp) => (
                 <li key={op.id} className="flex items-center gap-3 px-5 py-2.5 md:px-6">
@@ -213,10 +214,10 @@ export function FundSection() {
     <div className="space-y-4">
       {!s ? <Loading /> : (
         <>
-          <div className="no-scrollbar -mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
+          <ChipStrip active={tab}>
             <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift">
               {TABS.map((t) => (
-                <button key={t.id} onClick={() => go(t.id)}
+                <button key={t.id} onClick={() => go(t.id)} data-active={tab === t.id || undefined}
                         className={cn("press h-10 shrink-0 rounded-xl px-3.5 text-sm font-semibold",
                                       tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
                   {t.label}
@@ -228,7 +229,7 @@ export function FundSection() {
                 </button>
               ))}
             </div>
-          </div>
+          </ChipStrip>
           {tab === "home" && <Home s={s} go={go} onChanged={changed} sources={sources.data?.items ?? []} />}
           {tab === "tasks" && <FundTasks key={task ?? "list"} entry={task} enabled={s.enabled} onChanged={changed} />}
           {tab === "expenses" && <FundExpenses enabled={s.enabled} big={s.big_expense} onChanged={changed} />}

@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, CalendarX, Check, ChevronRight, ListChecks, LoaderCircle, Minus, Plus, RotateCcw, Search, Send,
   Star } from "lucide-react";
@@ -164,7 +166,9 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
   const seeded = useRef(false);
   usePolling(reload, (data?.counts.sending ?? 0) > 0);
   useEffect(() => {  // the material comes once: the time and the place; everyone who agreed is taken by default
-    if (!data || seeded.current) return;
+    // 18.12 (аудит): canWaves is a dependency — rights arriving without a remount seed the draft too;
+    // once seeded with rights, polling does not reset the draft (the fields are hidden without canWaves)
+    if (!data || (seeded.current && canWaves)) return;
     seeded.current = true;
     setTime(data.time ?? "");
     setPlace(data.location ?? "");
@@ -173,7 +177,7 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
       for (const i of data.can.filter((i) => i.active)) draft[i.application_id] = leastLoaded(data.options, draft).id;
     }
     setPicks(draft);
-  }, [data]);
+  }, [data, canWaves]);
   const resend = async () => {
     try {
       if (await run("resend", (k) => api.admin.resendWave(id, k), "Приглашения отправляются ещё раз")) {
@@ -575,7 +579,7 @@ function WaveWizard({ onCancel, onSent }: { onCancel: () => void; onSent: (id: n
           Кандидатам придёт сообщение с кнопками «Я могу» и «Я не могу». Подходят те, у кого этот день недели в «Удобных днях».
         </p>
         <label className="mt-3 block space-y-1"><span className="block text-xs text-muted-foreground">Дата обучения</span>
-          <input type="date" aria-label="Дата обучения" min={moscowToday()} className={field} value={date}
+          <DateInput aria-label="Дата обучения" min={moscowToday()} className={field} value={date}
                  onChange={(e) => e.target.value && setDate(e.target.value)} />
         </label>
         <div className="mt-3 flex flex-wrap items-end gap-2">

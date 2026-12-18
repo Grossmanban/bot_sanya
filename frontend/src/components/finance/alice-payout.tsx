@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useState } from "react";
 import { ChevronLeft, LoaderCircle, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -68,9 +70,9 @@ export function AlicePayout({ onClose, edit, product = "alice" }: { onClose: (id
           <input className={field} value={title} onChange={(e) => setTitle(e.target.value.slice(0, 100))} /></label>
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1.5"><span className="text-sm text-muted-foreground">С</span>
-            <input type="date" className={field} value={from} disabled={!!edit} onChange={(e) => { setFrom(e.target.value); setPlan(null); }} /></label>
+            <DateInput className={field} value={from} disabled={!!edit} onChange={(e) => { setFrom(e.target.value); setPlan(null); }} /></label>
           <label className="space-y-1.5"><span className="text-sm text-muted-foreground">По</span>
-            <input type="date" className={field} value={to} disabled={!!edit} onChange={(e) => { setTo(e.target.value); setPlan(null); }} /></label>
+            <DateInput className={field} value={to} disabled={!!edit} onChange={(e) => { setTo(e.target.value); setPlan(null); }} /></label>
         </div>
         <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy} onClick={() => preview()}>
           {busy === "calc" && <LoaderCircle className="animate-spin" />} Показать сверку

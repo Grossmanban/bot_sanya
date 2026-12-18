@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Hourglass, ImagePlus, LoaderCircle, Pencil, Plus, ScanLine, X } from "lucide-react";
 import {
@@ -412,10 +414,10 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <label className="space-y-1.5"><span className="text-sm text-muted-foreground">С</span>
-              <input ref={fromRef} type="date" className={field} value={from}
+              <DateInput ref={fromRef} className={field} value={from}
                      onChange={(e) => { setFrom(e.target.value); pickPeriod(e.target.value, to); }} /></label>
             <label className="space-y-1.5"><span className="text-sm text-muted-foreground">По</span>
-              <input type="date" className={field} value={to}
+              <DateInput className={field} value={to}
                      onChange={(e) => { setTo(e.target.value); pickPeriod(from, e.target.value); }} /></label>
           </div>
           <label className="block space-y-1.5">

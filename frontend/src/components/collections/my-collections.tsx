@@ -150,18 +150,17 @@ function MyCollectionCard({ entry, onBack }: {
       <Back onBack={onBack} label="К списку сборов" />
 
       <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong">
+        {/* 18.12 (аудит): статус — семантическим цветом, вид — контуром, тип взноса — в подписи рядом с целью:
+            три одинаковых серых чипа не читались */}
         <div className="flex flex-wrap items-center gap-2">
           <ColChip status={c.status} />
-          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">
+          <span className="rounded-full border border-white/25 px-2.5 py-0.5 text-[11px] font-semibold text-hero-muted">
             {MODE_TITLE[c.mode]}
-          </span>
-          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">
-            {KIND_TITLE[c.kind]}
           </span>
         </div>
         <h3 className="mt-2 font-display text-2xl font-semibold">{c.title}</h3>
         <p className="mt-1 text-sm text-hero-muted">
-          {contributionSummary(c)}
+          {c.kind === "free" ? "Свободный взнос" : `${KIND_TITLE[c.kind]} · ${contributionSummary(c)}`}
           {c.deadline_at ? ` · до ${when(c.deadline_at, true)}` : ""}
           {c.organizer_name ? ` · орг. ${c.organizer_name}` : ""}
         </p>

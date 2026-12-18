@@ -27,10 +27,20 @@ REPORT_DUE = 0       # the shift of today — the report is not sent yet
 
 
 def freeze(monkeypatch, day: date) -> None:
-    """Noon of `day` everywhere the clock is bound by name — the seed and the rules see one «today»."""
+    """Noon of `day` everywhere the clock is bound by name — the seed and the rules see one «today».
+    18.12: every app module, not just three — training/waves/events bind now_local by name too, and the
+    [mon] variant failed on Sat/Sun when the real clock ran past the seeded training date."""
+    import importlib
+    import pkgutil
+
+    import app as app_pkg
+    from app import timeutil
+
     moment = datetime.combine(day, time(12), tzinfo=settings.tz)
     iso = moment.isoformat(timespec="seconds")
-    for module in (svc, limits, reports):
+    modules = [svc, limits, reports, stand, timeutil]
+    modules += [importlib.import_module(f"app.{m.name}") for m in pkgutil.iter_modules(app_pkg.__path__)]
+    for module in modules:
         for name, value in (("now_local", moment), ("today_local", day), ("now_iso", iso)):
             if hasattr(module, name):
                 monkeypatch.setattr(module, name, lambda v=value: v)

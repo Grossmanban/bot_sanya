@@ -276,7 +276,7 @@ function CollectionForm({ initial, onBack, onSaved }: {
                           className={cn("press h-11 rounded-2xl px-2 text-xs font-semibold",
                                         f.kind === k ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
                                         blocked && "opacity-40")}>
-                    {k === "target" ? "Целевой" : k === "fixed" ? "Фикс./рек." : "Свободный"}
+                    {k === "target" ? "Целевой" : k === "fixed" ? "Фикс. или свой" : "Свободный"}
                   </button>
                 );
               })}
@@ -516,15 +516,15 @@ function CollectionDetail({ entry, onBack, onChanged, onEdit }: {
       <Back onBack={onBack} label="К списку сборов" />
 
       <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong">
+        {/* 18.12 (аудит): статус — семантическим цветом, вид — контуром, тип взноса — в подписи рядом с целью */}
         <div className="flex flex-wrap items-center gap-2">
           <ColChip status={c.status} />
-          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">{MODE_TITLE[c.mode]}</span>
-          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">{KIND_TITLE[c.kind]}</span>
+          <span className="rounded-full border border-white/25 px-2.5 py-0.5 text-[11px] font-semibold text-hero-muted">{MODE_TITLE[c.mode]}</span>
           <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-semibold opacity-80">v{c.version}</span>
         </div>
         <h3 className="mt-2 font-display text-2xl font-semibold">{c.title}</h3>
         <p className="mt-1 text-sm text-hero-muted">
-          {contributionSummary(c)}
+          {c.kind === "free" ? "Свободный взнос" : `${KIND_TITLE[c.kind]} · ${contributionSummary(c)}`}
           {c.deadline_at ? ` · до ${when(c.deadline_at, true)}` : ""}
           {c.organizer_name ? ` · орг. ${c.organizer_name}` : ""}
         </p>
@@ -948,14 +948,16 @@ export function CollectionsSection({ onOpenFund }: { onOpenFund?: () => void }) 
   return (
     <div className="space-y-4">
       <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong">
-        <div className="flex items-start justify-between gap-3">
+        {/* 18.12 (аудит): on a phone the button goes under the description — beside the wrapped title
+            «Создать» touched the last letter */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
             <h2 className="font-display text-2xl font-semibold">Командные сборы</h2>
             <p className="mt-1 text-sm text-hero-muted">
               Добровольные сборы и платные мероприятия. Согласие в приложении создаёт вычет и удерживается из выплаты без минуса.
             </p>
           </div>
-          <Button className="press h-11 shrink-0 rounded-2xl bg-white px-4 font-semibold text-hero hover:bg-white/90"
+          <Button className="press h-11 shrink-0 self-start rounded-2xl bg-white px-4 font-semibold text-hero hover:bg-white/90"
                   onClick={openNew}>
             <Plus className="size-4" /> Создать
           </Button>

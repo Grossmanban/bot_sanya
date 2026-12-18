@@ -266,7 +266,10 @@ function Editor({ ach, conditions, onClose, reload }: { ach: Achievement | null;
           </div>
           <div className="flex items-center gap-3">
             <span className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-muted">
-              {iconUrl ? <img src={iconUrl} alt="" className="size-full object-cover" /> : <AchievementIcon icon={icon} className="size-6" />}
+              {iconUrl
+                // eslint-disable-next-line @next/next/no-img-element -- a signed media URL, next/image cannot take it in a static export
+                ? <img src={iconUrl} alt="" className="size-full object-cover" />
+                : <AchievementIcon icon={icon} className="size-6" />}
             </span>
             <label className="press flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-muted text-sm font-semibold">
               {uploading && <LoaderCircle className="size-4 animate-spin" />}

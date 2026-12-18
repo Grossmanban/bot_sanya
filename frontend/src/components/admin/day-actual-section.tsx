@@ -7,9 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type DayActual } from "@/lib/api";
 import { dayMonth, parseDay, plural, rub, WEEKDAYS } from "@/lib/format";
-import { useAction, useLoad } from "@/lib/hooks";
+import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { DateInput } from "@/components/ui/date-input";
 
 /** Owners enter the day's global actual output; the team result decides below-plan reports (ТЗ 3.5). */
 const PERIODS: [number, string][] = [[14, "2 недели"], [30, "Месяц"], [90, "3 месяца"], [400, "Всё время"]];
@@ -37,6 +38,8 @@ export function DayActualSection({ onChanged }: { onChanged: () => void }) {
         )}
       </section>
 
+      <SinceBlock since={data.since ?? null} onSaved={async () => { await reload(); onChanged(); }} />
+
       {(data.overdue?.length ?? 0) > 0 && (
         <Overdue days={data.overdue!} onSaved={async () => { await reload(); onChanged(); }} />
       )}
@@ -63,6 +66,55 @@ export function DayActualSection({ onChanged }: { onChanged: () => void }) {
         </ul>
       )}
     </div>
+  );
+}
+
+/** 18.12 (аудит): «Не требовать факт раньше даты…» — the counter «Просрочено» used to grow forever after a pause
+ * in entering the actual (53 days on the stand). A boundary like the lazy-pool reset: nothing is deleted. */
+function SinceBlock({ since, onSaved }: { since: string | null; onSaved: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [day, setDay] = useState(() => moscowToday());
+  const { busy, run } = useAction();
+  const save = async () => {
+    try {
+      if (await run("since", (k) => api.admin.dayActualSince(day, k), "Граница сохранена")) {
+        setOpen(false);
+        await onSaved();
+      }
+    } catch { /* toast shown */ }
+  };
+  return (
+    <section className="rounded-3xl bg-card p-4 shadow-lift">
+      {since && !open && (
+        <p className="text-sm text-muted-foreground">
+          Факт требуется с <b className="text-foreground">{dayMonth(since)}</b> — более старые дни не считаются просроченными.
+        </p>
+      )}
+      {!open && (
+        <button type="button" onClick={() => { tapHaptic(); setDay(since ?? moscowToday()); setOpen(true); }}
+                className="press -mx-2 inline-flex min-h-9 items-center rounded-lg px-2 text-sm font-semibold text-primary">
+          {since ? "Изменить дату…" : "Не требовать факт раньше даты…"}
+        </button>
+      )}
+      {open && (
+        <div className="space-y-3">
+          <p className="text-sm font-semibold">Не требовать факт раньше даты</p>
+          <DateInput aria-label="Дата, с которой требуется факт" className="h-11 w-full rounded-2xl border-0 bg-muted px-4 text-sm outline-none"
+                     max={moscowToday()} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
+          <p className="text-xs text-muted-foreground">
+            Дни раньше этой даты перестанут считаться «без факта» и просроченными. Введённые факты, отчёты и штрафы не меняются.
+          </p>
+          <div className="flex gap-2">
+            <Button className="press h-11 flex-1 rounded-xl font-semibold" disabled={!!busy || !day} onClick={save}>
+              {busy === "since" && <LoaderCircle className="animate-spin" />} Подтвердить
+            </Button>
+            <Button variant="secondary" className="press h-11 rounded-xl" disabled={!!busy} onClick={() => setOpen(false)}>
+              Отмена
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -12,6 +12,7 @@ import { usePaneActive } from "@/lib/panes";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { displayHtml } from "../admin/rich-editor";
+import { SafeThumb } from "../safe-thumb";
 import { PhotoPicker, PhotoThumb } from "../report/photo";
 import { Clock, useCountdown } from "./live";
 
@@ -114,10 +115,7 @@ export function DuelsScreen({ onEvents }: { onEvents: () => void }) {
                 {/* the one that waits for this person's answer says so in bold — the pill would repeat it */}
                 {!(mine.can_answer && d.phase === "offered") && <PhaseBadge duel={d} />}
               </span>
-              {d.photo_url && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={d.photo_url} alt="" loading="lazy" className="size-14 shrink-0 rounded-2xl bg-muted object-cover" />
-              )}
+              {d.photo_url && <SafeThumb src={d.photo_url} className="size-14 shrink-0 rounded-2xl bg-muted object-cover" />}
             </button>
           </li>
         );
@@ -167,8 +165,7 @@ function DuelView({ duel, onBack, onEvents, onChanged }: {
         )}
         <div className="relative mt-5 flex items-center gap-4 rounded-2xl bg-white/10 p-3">
           {duel.photo_url ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={duel.photo_url} alt="" className="size-16 shrink-0 rounded-2xl bg-white/10 object-cover" />
+            <SafeThumb src={duel.photo_url} className="size-16 shrink-0 rounded-2xl bg-white/10 object-cover" />
           ) : (
             <span aria-hidden className="grid size-16 shrink-0 place-items-center rounded-2xl bg-white/10 text-2xl">🎯</span>
           )}

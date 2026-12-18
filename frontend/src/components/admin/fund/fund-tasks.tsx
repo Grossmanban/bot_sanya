@@ -505,12 +505,15 @@ function QueueCard({ enabled, v, onChanged }: { enabled: boolean; v: number; onC
                   onClick={async () => { try { if (await run("collect", (k) => fund.createTask(null, null, k), "Задача на пополнение создана")) await done(); } catch { /* toast shown */ } }}>
             <Plus /> Собрать в задачу
           </Button>
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {/* 18.12 (аудит): separate pills with a gap — the bare links stood touch to touch and «аннулировать»
+              was easy to hit by mistake; the confirmation dialog stays */}
+          <div className="flex flex-wrap gap-2">
             {items.map((a) => (
-              <span key={a.id} className="text-sm">
-                <button className="press font-semibold text-primary" onClick={() => setAdjusting(a)}>№{a.id} — изменить</button>
-                <span className="text-muted-foreground"> · </span>
-                <button className="press font-semibold text-cancel" onClick={() => setVoiding(a)}>аннулировать</button>
+              <span key={a.id} className="inline-flex items-center gap-2">
+                <button className="press inline-flex min-h-9 items-center rounded-full bg-muted px-3 text-sm font-semibold text-primary"
+                        onClick={() => setAdjusting(a)}>№{a.id} — изменить</button>
+                <button className="press inline-flex min-h-9 items-center rounded-full bg-cancel-soft px-3 text-sm font-semibold text-cancel"
+                        onClick={() => setVoiding(a)}>аннулировать</button>
               </span>
             ))}
           </div>

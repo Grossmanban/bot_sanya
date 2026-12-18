@@ -14,6 +14,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from . import app_settings
 from . import permissions as perms
 from . import services as svc
 from .db import transaction
@@ -177,15 +178,40 @@ def history(conn: sqlite3.Connection, day: date) -> list[dict]:
             for r in conn.execute("SELECT * FROM day_actual_log WHERE day = ? ORDER BY id DESC", (day.isoformat(),))]
 
 
+def since(conn: sqlite3.Connection) -> str:
+    """18.12 (аудит): «Не требовать факт раньше даты…» — the day the owner cut the old tail off ('' — from the
+    very first entered actual). Like the lazy-pool reset: a boundary, not a deletion — entered actuals stay."""
+    return app_settings.get_raw(conn, "day_actual_since") or ""
+
+
+def set_since(conn: sqlite3.Connection, actor: dict, day: date | None, key: str) -> str:
+    """Set the boundary (None — today): days before it no longer count as missing or overdue."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return since(conn)
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "global_actual"):
+            raise ServiceError("Границу факта дня ставит только владелец", 403, "owner_only")
+        value = (day or today_local()).isoformat()
+        # app_settings.set_raw opens its own transaction — we are inside one already, so write directly
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('raw:day_actual_since', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (value,))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="DAY_ACTUAL_SINCE_SET", key=key,
+                  new={"since": value})
+    return value
+
+
 def missing_days(conn: sqlite3.Connection, today: date | None = None) -> list[date]:
     """Past days (up to yesterday, last two weeks) that had shifts but no global actual yet."""
     today = today or today_local()
-    since = today - timedelta(days=LOOKBACK_DAYS)
+    start = max((today - timedelta(days=LOOKBACK_DAYS)).isoformat(), since(conn))
     rows = conn.execute(
         f"""SELECT DISTINCT shift_date FROM shifts WHERE status IN {ACTIVE} AND start_time IS NOT NULL
             AND shift_date >= ? AND shift_date < ?
             AND shift_date NOT IN (SELECT day FROM day_actuals) ORDER BY shift_date DESC""",
-        (since.isoformat(), today.isoformat()),
+        (start, today.isoformat()),
     ).fetchall()
     return [date.fromisoformat(r[0]) for r in rows]
 

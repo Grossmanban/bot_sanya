@@ -133,7 +133,7 @@ export function EventsScreen() {
   const items = data.items;
   const current = items.find((e) => e.id === openId) ?? (items.length === 1 ? items[0] : null);
   const toArchive = (
-    <button onClick={() => { tapHaptic(); setArchive(true); }} className="press mx-auto block text-sm font-medium text-muted-foreground underline-offset-4 hover:underline">
+    <button onClick={() => { tapHaptic(); setArchive(true); }} className="press mx-auto flex min-h-9 items-center text-sm font-medium text-muted-foreground underline-offset-4 hover:underline">
       Архив прошедших событий и целей
     </button>
   );

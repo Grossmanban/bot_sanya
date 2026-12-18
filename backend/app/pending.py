@@ -163,9 +163,14 @@ def overdue_actual_days(conn: sqlite3.Connection, today: date) -> list[date]:
 
 
 def _actual_start(conn: sqlite3.Connection) -> str:
-    """Days before the first global actual ever entered never needed one (the feature didn't exist)."""
+    """Days before the first global actual ever entered never needed one (the feature didn't exist).
+    18.12 (аудит): the owner's boundary («Не требовать факт раньше даты…») cuts the old tail too —
+    the counter no longer grows forever after a pause in entering the actual."""
     row = conn.execute("SELECT MIN(day) FROM day_actuals").fetchone()
-    return row[0] if row and row[0] else "9999-12-31"
+    if not row or not row[0]:
+        return "9999-12-31"
+    boundary = day_actual.since(conn)
+    return max(row[0], boundary) if boundary else row[0]
 
 
 
@@ -178,7 +183,7 @@ LABELS = {
     "fines_draft": "💸 Штрафы без суммы", "registrations": "👤 Заявки на доступ", "onboarding_new": "🧑‍🎓 Новые анкеты",
     "internship_review": "🎯 Стажировки на проверку", "training_requests": "⏳ Обучение: ожидает согласования",
     "profile_changes": "🪪 Изменения профилей", "contact_changes": "📞 Изменения контактов", "payment_changes": "💳 Изменения реквизитов", "actual_missing": "📊 Дни без общего факта",
-    "no_network": "🌐 Не распределены по сети", "limit_requests": "🔓 Лимиты: запросы на дополнительный выход",
+    "no_network": "🌐 Не распределены по сети", "limit_requests": "🔓 Лимиты: запросы на дополнительный выход",
     "ladder_promotions": "🪜 LADDER: повышения на подтверждение", "ladder_demotions": "🪜 LADDER: понижения на пересмотр",
     "achievement_claims": "🏅 LADDER: достижения на выдачу",
     "instructor_requests": "🎓 Заявки на инструкторство",

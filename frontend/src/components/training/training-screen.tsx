@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useEffect, useState } from "react";
 import { CalendarCog, CalendarPlus, CalendarX, Check, ClipboardList, LoaderCircle, Play, Send, UserCog, UserX } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -226,7 +228,7 @@ function DateForm({ a, points, busy, onSave }: { a: Application; points: string[
     <div className="row-in space-y-2 rounded-2xl bg-muted/50 p-3">
       <div className="grid grid-cols-2 gap-2">
         <label className="min-w-0 space-y-1"><span className="text-xs text-muted-foreground">Дата</span>
-          <input type="date" className={cn(field, "min-w-0")} min={moscowToday()} value={date}
+          <DateInput className={cn(field, "min-w-0")} min={moscowToday()} value={date}
                  onChange={(e) => { setDate(e.target.value); setForced(false); }} /></label>
         <label className="min-w-0 space-y-1"><span className="text-xs text-muted-foreground">Время</span>
           <input type="time" className={cn(field, "min-w-0")} value={time} onChange={(e) => e.target.value && setTime(e.target.value)} /></label>

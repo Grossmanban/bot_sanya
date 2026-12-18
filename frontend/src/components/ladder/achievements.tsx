@@ -21,6 +21,7 @@ export function AchievementIcon({ icon, className }: { icon?: string; className?
 
 /** 10.12: своя картинка достижения (квадратная PNG владельца) вместо значка; значок — запасной вариант. */
 export function AchievementArt({ icon, url, className }: { icon?: string; url?: string | null; className?: string }) {
+  // eslint-disable-next-line @next/next/no-img-element -- a signed media URL, next/image cannot take it in a static export
   if (url) return <img src={url} alt="" draggable={false} className={`rounded-full object-cover ${className ?? ""}`} />;
   return <AchievementIcon icon={icon} className={className} />;
 }

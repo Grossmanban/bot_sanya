@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CalendarPlus, CalendarX, Check, ChevronDown, Eye, EyeOff, GraduationCap, LoaderCircle, MessageCircle, Minus, MoreHorizontal, Play, Plus, RotateCcw, Search, Send, ShieldCheck, Star, Timer, UserCog, UserX, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -12,6 +14,7 @@ import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { ChipStrip } from "@/components/ui/chip-strip";
 import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, LoadLine, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted,
   TrainingLine, WaitingBadge, agreedCard, mskShort, overLoad, requestLines, useLoadOn } from "../training/shared";
 import { byRating, byWaited, CandidateFilterRows, filtersOn, fits, noFilters, whyRating, type CandidateFilters } from "../training/candidate-filters";
@@ -115,10 +118,10 @@ export function OnboardingSection({ me }: { me: User }) {
   const trainersSorted = useMemo(() => sortedTrainers(data?.trainers ?? []), [data]);
 
   const tabs = (
-    <div className="no-scrollbar -mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
+    <ChipStrip active={tab}>
       <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift">
         {TABS.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)}
+          <button key={t.id} onClick={() => setTab(t.id)} data-active={tab === t.id || undefined}
                   className={cn("press inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold whitespace-nowrap",
                                 tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
             {t.label}
@@ -128,7 +131,7 @@ export function OnboardingSection({ me }: { me: User }) {
           </button>
         ))}
       </div>
-    </div>
+    </ChipStrip>
   );
   // 18.12 (ТЗ онбординга §8–9): «Актуализация» — its own screen under the same tabs
   if (tab === "refresh") {
@@ -422,7 +425,7 @@ function TrainingDayPanel({ canAssign }: { canAssign: boolean }) {
           предупреждение; назначить всё равно можно.
         </p>
         <label className="mt-3 block space-y-1"><span className="text-xs text-muted-foreground">Дата</span>
-          <input type="date" aria-label="Дата" className={field} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} /></label>
+          <DateInput aria-label="Дата" className={field} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} /></label>
         <div className="mt-3 flex flex-wrap gap-1.5">
           <span className={cn(chip, "bg-primary text-primary-foreground")}>Готовы · {ready.length}</span>
           <span className={cn(chip, "bg-muted text-muted-foreground")}>Рекомендуется · {data.recommended}</span>
@@ -543,7 +546,8 @@ function Candidate({ a, me, trainers, points, networks, canAssign, canConfirm, c
   const canPlace = useCan("networks");
   const place = canPlace && networks.length > 0 && !a.network_id;
   const openTg = () => openProfile(a.username, a.telegram_id, a.full_name);
-  const link = "font-semibold text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground";
+  // 18.12 (аудит): min-h-9 — the profile links were 20 px tall, below the WCAG 24 px minimum
+  const link = "press -mx-2 inline-flex min-h-9 items-center rounded-lg px-2 font-semibold text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground";
   /** Returns the error's code when the action failed (the toast is already shown) — the form decides what to do with it. */
   const act = async (name: string, fn: (k: string) => Promise<unknown>, ok: string): Promise<string | null> => {
     try {
@@ -713,7 +717,10 @@ function Candidate({ a, me, trainers, points, networks, canAssign, canConfirm, c
         {(a.status === "internship" || a.status === "done") && (
           <p className="text-muted-foreground">
             Сеть: <b className="text-foreground">{a.network ?? "не распределён"}</b>
-            {a.network && <> · Руководитель: <b className="text-foreground">{a.manager ?? "не назначен"}</b></>}
+            {a.network && <> · Руководитель:{" "}
+              {a.manager_tg
+                ? <button type="button" className={link} onClick={() => openProfile(a.manager_tg!.username, a.manager_tg!.telegram_id, a.manager ?? "")}>{a.manager}</button>
+                : <b className="text-foreground">{a.manager ?? "не назначен"}</b>}</>}
           </p>
         )}
         {a.contact_timer_at && <ContactTimer since={a.contact_timer_at} />}
@@ -1103,7 +1110,7 @@ function ScheduleOnly({ r, points, trainers, busy, onSave }: { r: TrainingReques
   return (
     <div className="row-in space-y-2 rounded-2xl bg-muted/50 p-3">
       <div className="grid grid-cols-2 gap-2">
-        <input type="date" className={field} min={moscowToday()} value={date} onChange={(e) => { setDate(e.target.value); setForced(false); }} />
+        <DateInput className={field} min={moscowToday()} value={date} onChange={(e) => { setDate(e.target.value); setForced(false); }} />
         <input type="time" className={field} value={time} onChange={(e) => e.target.value && setTime(e.target.value)} />
       </div>
       {points.length > 0 ? (
@@ -1146,7 +1153,7 @@ function TrainingForm({ a, trainers, points, busy, onSave }: {
     <div className="row-in space-y-2 rounded-2xl bg-muted/50 p-3">
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Дата</span>
-          <input type="date" className={field} min={moscowToday()} value={date} onChange={(e) => { setDate(e.target.value); setForced(false); }} /></label>
+          <DateInput className={field} min={moscowToday()} value={date} onChange={(e) => { setDate(e.target.value); setForced(false); }} /></label>
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Время</span>
           <input type="time" className={field} value={time} onChange={(e) => e.target.value && setTime(e.target.value)} /></label>
       </div>
@@ -1205,7 +1212,7 @@ function PaidUnits({ a, p, onDone }: { a: Application; p: StageProgress; onDone:
   return (
     <div className="flex items-center gap-2">
       {value === null ? (
-        <button className="text-xs font-semibold text-primary" onClick={() => setValue(String(Math.round(paid)))}>
+        <button className="press -mx-2 inline-flex min-h-9 items-center rounded-lg px-2 text-xs font-semibold text-primary" onClick={() => setValue(String(Math.round(paid)))}>
           Править зачёт ({Math.round(paid)}/{p.target})
         </button>
       ) : (

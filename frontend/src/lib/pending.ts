@@ -98,7 +98,8 @@ export const PENDING_LABELS: [keyof ReportCounts, string][] = [
   ["payment_changes", "💳 Изменения реквизитов"], ["urgent", "⚡ Срочные заявки на сегодня"],
   ["unmarked", "🗓 Не отметили день (сегодня, завтра)"], ["events_pending", "🏁 Заявки в событиях"],
   ["duels_pending", "⚔️ Заявки в дуэлях"],
-  ["no_network", "🌐 Не распределены по сети"], ["limit_requests", "🔓 Лимиты: запросы на дополнительный выход"],
+  // 18.12 (аудит): «по сети» неразрывно — на 360 px предлог «по» повисал в конце первой строки плитки
+  ["no_network", "🌐 Не распределены по сети"], ["limit_requests", "🔓 Лимиты: запросы на дополнительный выход"],
   ["ladder_promotions", "🪜 LADDER: повышения на подтверждение"], ["ladder_demotions", "🪜 LADDER: понижения на пересмотр"],
   ["achievement_claims", "🏅 LADDER: достижения на выдачу"],
   ["instructor_requests", "🎓 Заявки на инструкторство"],

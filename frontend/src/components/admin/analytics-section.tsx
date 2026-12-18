@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useMemo, useState } from "react";
 import { Check, Download, LoaderCircle, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -95,11 +97,11 @@ export function AnalyticsSection() {
       <div className="grid grid-cols-2 gap-3">
         <label className="space-y-1.5">
           <span className="text-sm text-muted-foreground">С</span>
-          <input type="date" className={field} value={r.from} onChange={(e) => e.target.value && set({ label: "", from: e.target.value, to: r.to })} />
+          <DateInput className={field} value={r.from} onChange={(e) => e.target.value && set({ label: "", from: e.target.value, to: r.to })} />
         </label>
         <label className="space-y-1.5">
           <span className="text-sm text-muted-foreground">По</span>
-          <input type="date" className={field} value={r.to} onChange={(e) => e.target.value && set({ label: "", from: r.from, to: e.target.value })} />
+          <DateInput className={field} value={r.to} onChange={(e) => e.target.value && set({ label: "", from: r.from, to: e.target.value })} />
         </label>
       </div>
     </>

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { api, type LpTemplate, type LpTx, type User } from "@/lib/api";
 import { useAction, useLoad } from "@/lib/hooks";
+import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { balanceOf, LpBalanceView, LpForm, StatusChip } from "../ladder/shared";
 
@@ -18,11 +19,19 @@ export function LpSection({ me, isOwner, onChanged }: { me: User; isOwner: boole
   const { data: team } = useLoad(() => api.admin.team(), []);
   const people = (team?.items ?? []).filter((u) => u.status === "approved" && u.account_state !== "blocked");
   const [uid, setUid] = useState<number | null>(null);
+  const [q, setQ] = useState("");
   const [period, setPeriod] = useState<"week" | "month" | "all">("all");
   const [showTemplates, setShowTemplates] = useState(false);
   const user = people.find((u) => u.id === uid) ?? null;
   const { data: journal, reload } = useLoad(() => uid ? api.admin.lpJournal(uid, period) : Promise.resolve(null), [uid, period]);
+  // 18.12 (аудит): the templates load here so the button can carry their count without opening the block
+  const tpl = useLoad(() => isOwner ? api.admin.lpTemplates() : Promise.resolve(null), [isOwner]);
   const { busy, run } = useAction();
+  // 18.12 (аудит): a searchable picker instead of the native select — the same way as «Команда» and «Рассылка»
+  const needle = q.trim().toLowerCase();
+  const found = needle
+    ? people.filter((u) => u.name.toLowerCase().includes(needle) || (u.username ?? "").toLowerCase().includes(needle))
+    : people;
 
   const canAnnul = (tx: LpTx) => tx.status === "active" && tx.kind !== "annul" &&
     (isOwner || me.role === "admin" || me.role === "trainer" || tx.created_by === me.telegram_id);
@@ -38,11 +47,24 @@ export function LpSection({ me, isOwner, onChanged }: { me: User; isOwner: boole
           Начисление и списание — только вручную. Защищённые LP несгораемы, списываются лишь бонусные.
           LP не деньги и не обмениваются на материальное.
         </p>
-        <select value={uid ?? ""} onChange={(e) => setUid(e.target.value ? +e.target.value : null)}
-                className="mt-3 h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none">
-          <option value="">Выберите сотрудника…</option>
-          {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-        </select>
+        {!user && (
+          <div className="mt-3 space-y-2">
+            <input value={q} onChange={(e) => setQ(e.target.value.slice(0, 40))} placeholder="Найти сотрудника…"
+                   aria-label="Найти сотрудника" className="h-11 w-full rounded-2xl border-0 bg-muted px-4 text-sm outline-none focus:ring-2 focus:ring-ring/25" />
+            <ul className="max-h-72 space-y-0.5 overflow-y-auto">
+              {found.slice(0, 40).map((u) => (
+                <li key={u.id}>
+                  <button type="button" onClick={() => { tapHaptic(); setUid(u.id); setQ(""); }}
+                          className="press flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold hover:bg-muted">
+                    <span className="truncate">{u.name}</span>
+                    <StatusChip status={u.ladder_status ?? "BROKE"} />
+                  </button>
+                </li>
+              ))}
+              {found.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">Сотрудника с таким именем нет.</li>}
+            </ul>
+          </div>
+        )}
       </div>
 
       {user && (
@@ -50,7 +72,13 @@ export function LpSection({ me, isOwner, onChanged }: { me: User; isOwner: boole
           <div className="row-in space-y-3 rounded-2xl bg-card p-4 shadow-lift">
             <div className="flex items-center justify-between gap-3">
               <p className="font-semibold">{user.name}</p>
-              <StatusChip status={user.ladder_status ?? "BROKE"} />
+              <span className="flex shrink-0 items-center gap-2">
+                <StatusChip status={user.ladder_status ?? "BROKE"} />
+                <button type="button" onClick={() => { tapHaptic(); setUid(null); }}
+                        className="press inline-flex min-h-9 items-center rounded-lg px-2 text-xs font-semibold text-muted-foreground hover:text-foreground">
+                  Сменить
+                </button>
+              </span>
             </div>
             <LpBalanceView lp={balanceOf(user.ladder_status, user.lp_total)} />
             <LpForm userId={user.id} onDone={async () => { await reload(); onChanged(); }} />
@@ -85,7 +113,7 @@ export function LpSection({ me, isOwner, onChanged }: { me: User; isOwner: boole
                     {tx.created_at.slice(0, 16).replace("T", " ")}{tx.author_name ? ` · ${tx.author_name}` : ""} · баланс {tx.balance_after}
                   </p>
                   {canAnnul(tx) && (
-                    <button className="press text-xs font-semibold text-cancel" disabled={!!busy} onClick={() => annul(tx)}>
+                    <button className="press -mx-2 inline-flex min-h-9 items-center rounded-lg px-2 text-xs font-semibold text-cancel" disabled={!!busy} onClick={() => annul(tx)}>
                       {busy === `annul-${tx.id}` ? "Аннулирование…" : "Аннулировать"}
                     </button>
                   )}
@@ -99,19 +127,18 @@ export function LpSection({ me, isOwner, onChanged }: { me: User; isOwner: boole
 
       {isOwner && (
         <div className="rounded-2xl bg-card shadow-lift">
-          <button className="flex w-full items-center justify-between gap-2 p-4 text-left font-semibold" onClick={() => setShowTemplates(!showTemplates)}>
-            Шаблоны категорий
+          <button className="flex min-h-11 w-full items-center justify-between gap-2 p-4 text-left font-semibold" onClick={() => setShowTemplates(!showTemplates)}>
+            <span>Шаблоны категорий{tpl.data ? ` · ${tpl.data.items.length}` : ""}</span>
             <ChevronRight className={cn("size-4 transition-transform", showTemplates && "rotate-90")} />
           </button>
-          {showTemplates && <Templates />}
+          {showTemplates && <Templates data={tpl.data} reload={tpl.reload} />}
         </div>
       )}
     </div>
   );
 }
 
-function Templates() {
-  const { data, reload } = useLoad(() => api.admin.lpTemplates(), []);
+function Templates({ data, reload }: { data: { items: LpTemplate[] } | null; reload: () => Promise<void> }) {
   const { busy, run } = useAction();
   const [kind, setKind] = useState<"award" | "deduct">("award");
   const [title, setTitle] = useState("");

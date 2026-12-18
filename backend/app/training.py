@@ -271,9 +271,12 @@ def _placement(conn: sqlite3.Connection, app: dict) -> dict:
         if who.get("network_id") else None
     instructor = svc.get_user(conn, who["instructor_id"]) if who.get("instructor_id") else None
     trainer = svc.get_user(conn, net["trainer_id"]) if net and net["trainer_id"] else None
+    manager = instructor or trainer
     return {"network_id": who.get("network_id"), "network": net["name"] if net else None,
             "instructor": svc.full_name(instructor) if instructor else None,
-            "manager": svc.full_name(instructor or trainer) if (instructor or trainer) else None}
+            "manager": svc.full_name(manager) if manager else None,
+            # 18.12 (аудит): «Руководитель» on the card opens the Telegram profile like «Пригласил(а)» and «Тренер»
+            "manager_tg": {"telegram_id": manager["telegram_id"], "username": manager["username"]} if manager else None}
 
 
 def _invitations(conn: sqlite3.Connection, app_id: int) -> list[dict]:

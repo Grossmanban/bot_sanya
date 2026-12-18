@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Ban, Camera, Eye, EyeOff, LoaderCircle, Pencil, Plus, RotateCcw, Undo2, Wallet } from "lucide-react";
 import {
@@ -134,7 +136,7 @@ function ExpenseForm({ subcategories, big, onClose, onSaved }: {
             <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-muted-foreground">₽</span>
           </span>
         </Field>
-        <Field label="Дата"><input type="date" className={FIELD} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        <Field label="Дата"><DateInput className={FIELD} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
         <Field label="Статус" hint={status === "posted" ? "Уменьшит остаток бюджета сразу" : status === "planned" ? "Остаток не меняет, пока не проведёте" : "Просто запись — можно дополнить позже"}>
           <Segmented value={status} onChange={setStatus}
                      options={[{ id: "draft", label: "Черновик" }, { id: "planned", label: "Запланирован" }, { id: "posted", label: "Проведён" }]} />
@@ -502,7 +504,7 @@ function ExpenseEdit({ e, subcategories, onClose, onSaved }: {
               <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-muted-foreground">₽</span>
             </span>
           </Field>
-          <Field label="Дата"><input type="date" className={FIELD} value={date} onChange={(ev) => setDate(ev.target.value)} /></Field>
+          <Field label="Дата"><DateInput className={FIELD} value={date} onChange={(ev) => setDate(ev.target.value)} /></Field>
         </>
       )}
       <Field label="Описание"><textarea rows={2} className={FIELD_AREA} value={description} onChange={(ev) => setDescription(ev.target.value.slice(0, 500))} /></Field>

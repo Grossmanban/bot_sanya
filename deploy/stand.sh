@@ -160,7 +160,13 @@ if [ -n "$OLD" ] && [ "$OLD" = "$HASH" ]; then
 else
   [ -n "$OLD" ] && echo "==> Фронтенд изменился — пересобираю" || echo "==> Собранного фронтенда в томе ещё нет — собираю"
   T_BUILD=$(now)
-  tree_tar | docker run -i --rm --name "bot_sanya-stand-front-$$" \
+  # 18.12: на хосте с малой памятью (боевой сервер 4 ГБ рядом с живым ботом) сборка next без ограничения
+  # вызывала глобальный OOM — контейнер ограничивается, куча node — 1 ГБ; на ПК (8+ ГБ) без ограничений
+  MEMFLAGS=()
+  if [ "$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 99999)" -lt 8000 ]; then
+    MEMFLAGS=(--memory=1500m --memory-swap=2500m -e NODE_OPTIONS=--max-old-space-size=1024)
+  fi
+  tree_tar | docker run -i --rm --name "bot_sanya-stand-front-$$" "${MEMFLAGS[@]}" \
     -e "STAND_WWW_HASH=$HASH" -v "$WWW_VOL:/www" "$NODE_IMAGE" sh -c \
     'mkdir -p /app && tar -xf - -C /app && cd /app/frontend && npm run build && rm -rf /www/out && cp -r /app/frontend/out /www/out && printf "%s\n" "$STAND_WWW_HASH" > /www/frontend.sha256' \
     || { echo "stand.sh: сборка фронтенда не прошла (npm run build)" >&2; exit 3; }

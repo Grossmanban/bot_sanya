@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, ExternalLink, History, ImageUp, LoaderCircle, RotateCcw, Save, Trash2, UserPlus, X } from "lucide-react";
 import {
@@ -110,8 +112,8 @@ function Queue({ product, people, onChanged }: { product: Product; people: { id:
           <option value="">Все сотрудники</option>
           {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
-        <input type="date" aria-label="С" className={field} value={from} onChange={(e) => setFrom(e.target.value)} />
-        <input type="date" aria-label="По" className={field} value={to} onChange={(e) => setTo(e.target.value)} />
+        <DateInput aria-label="С" className={field} value={from} onChange={(e) => setFrom(e.target.value)} />
+        <DateInput aria-label="По" className={field} value={to} onChange={(e) => setTo(e.target.value)} />
       </div>
       {!data ? <Skeleton className="h-40 rounded-3xl" /> : data.items.length === 0 ? (
         <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift">Здесь пусто.</p>
@@ -423,8 +425,8 @@ function Stats({ product }: { product: Product }) {
   return (
     <div className="space-y-3">
       <div className="flex gap-2">
-        <input type="date" aria-label="С" className={field} value={from} onChange={(e) => setFrom(e.target.value)} />
-        <input type="date" aria-label="По" className={field} value={to} onChange={(e) => setTo(e.target.value)} />
+        <DateInput aria-label="С" className={field} value={from} onChange={(e) => setFrom(e.target.value)} />
+        <DateInput aria-label="По" className={field} value={to} onChange={(e) => setTo(e.target.value)} />
       </div>
       {!data ? <Skeleton className="h-40 rounded-3xl" /> : (
         <>

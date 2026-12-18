@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ChevronLeft, ImageOff, LoaderCircle } from "lucide-react";
 import { initData } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { ChipStrip } from "@/components/ui/chip-strip";
 import { TONE_CHIP, type Tone } from "@/lib/tone";
 import type { MemberStatus, PeriodStatus, SubscriptionStatus } from "@/lib/subscriptions-api";
 
@@ -154,18 +155,18 @@ export function FilterStrip<T extends string>({ value, options, onChange }: {
   value: T; options: readonly { id: T; label: string; n?: number }[]; onChange: (v: T) => void;
 }) {
   return (
-    <div className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4 py-1 md:mx-0 md:px-0">
+    <ChipStrip active={value} innerClassName="flex gap-1.5 py-1">
       {options.map((o) => {
         const on = value === o.id;
         return (
-          <button key={o.id} onClick={() => onChange(o.id)}
+          <button key={o.id} onClick={() => onChange(o.id)} data-active={on || undefined}
                   className={cn("press h-9 shrink-0 rounded-full px-3.5 text-sm font-semibold",
                                 on ? "bg-primary text-primary-foreground" : "bg-card text-muted-foreground shadow-lift")}>
             {o.label}{o.n != null && <span className={cn("ml-1 tabular", on ? "opacity-70" : "opacity-60")}>{o.n}</span>}
           </button>
         );
       })}
-    </div>
+    </ChipStrip>
   );
 }
 

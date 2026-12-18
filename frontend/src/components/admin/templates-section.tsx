@@ -273,6 +273,7 @@ export function HeaderTitleCard({ bare = false }: { bare?: boolean } = {}) {
           /* the header shows the picture as a strip ~5:1 (64 px tall next to the network name), not 16:9 —
              the preview must crop the same way, otherwise a 16:9 picture looks whole here and cut in the header */
           <span className="block aspect-[5/1] w-full overflow-hidden rounded-lg">
+            {/* eslint-disable-next-line @next/next/no-img-element -- a local blob preview, next/image cannot take it */}
             <img src={previewUrl} alt={shownInPreview ?? ""} className="size-full object-cover" />
           </span>
         ) : (

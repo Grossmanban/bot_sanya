@@ -307,7 +307,7 @@ function PointRow({ point, auto, onChanged }: { point: AdminPoint; auto: boolean
       <div className="space-y-2.5 rounded-2xl bg-muted/50 p-3">
         <div className="flex items-center justify-between gap-3">
           <span className="min-w-0 text-sm font-medium">Оценка по дням недели</span>
-          <button type="button" className="press shrink-0 text-xs font-semibold text-muted-foreground" aria-expanded={ratingOpen}
+          <button type="button" className="press -mx-2 inline-flex min-h-9 shrink-0 items-center rounded-lg px-2 text-xs font-semibold text-muted-foreground" aria-expanded={ratingOpen}
                   onClick={() => setRatingOpen((v) => !v)}>{ratingOpen ? "Свернуть" : auto ? "Подробнее" : "Изменить"}</button>
         </div>
         <span className="block text-xs text-muted-foreground">
@@ -324,7 +324,7 @@ function PointRow({ point, auto, onChanged }: { point: AdminPoint; auto: boolean
       <div className="space-y-2.5 rounded-2xl bg-muted/50 p-3">
         <div className="flex items-center justify-between gap-3">
           <span className="min-w-0 text-sm font-medium">Лимит по дням недели</span>
-          <button type="button" className="press shrink-0 text-xs font-semibold text-muted-foreground" aria-expanded={limitsOpen}
+          <button type="button" className="press -mx-2 inline-flex min-h-9 shrink-0 items-center rounded-lg px-2 text-xs font-semibold text-muted-foreground" aria-expanded={limitsOpen}
                   onClick={() => setLimitsOpen((v) => !v)}>{limitsOpen ? "Свернуть" : "Изменить"}</button>
         </div>
         <span className="block text-xs text-muted-foreground">

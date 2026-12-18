@@ -65,7 +65,8 @@ function Ladder({ status, onPick }: { status: LadderStatus; onPick: (s: LadderSt
               <span className={cn("rounded-full p-0.5", state === "current" && "bg-primary/10 ring-2 ring-primary/50")}>
                 <StatusEmblem status={s} size={state === "current" ? 44 : 34} animated={false} />
               </span>
-              <span className={cn("text-[9px] font-bold tracking-wide", state === "current" ? "text-foreground" : "text-muted-foreground")}>{s}</span>
+              {/* 18.12 (аудит): 10 px, tight tracking — at 9 px GRINDER and HUSTLER were unreadable on a phone */}
+              <span className={cn("text-[10px] font-bold tracking-tight", state === "current" ? "text-foreground" : "text-muted-foreground")}>{s}</span>
             </button>
           </li>
         );

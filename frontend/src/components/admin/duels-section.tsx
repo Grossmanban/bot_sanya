@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useEffect, useRef, useState } from "react";
 import { Check, LoaderCircle, Plus, X } from "lucide-react";
 import { toast } from "sonner";
@@ -12,6 +14,7 @@ import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
 import { PhotoPicker, PhotoThumb } from "../report/photo";
+import { SafeThumb } from "../safe-thumb";
 
 /** 10.12: «Дуэль» (Админ → Дуэли): a challenge to two people, the results on check, the stake. The duel is on
  * only when both press «Принять» in their app; the stake is applied by itself when the result is known. */
@@ -147,8 +150,7 @@ function DuelCard({ duel, moneyMan, onDone }: { duel: Duel; moneyMan: boolean; o
           )}
         </div>
         {duel.photo_url ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={duel.photo_url} alt="" loading="lazy" className="size-14 shrink-0 rounded-2xl bg-muted object-cover" />
+          <SafeThumb src={duel.photo_url} className="size-14 shrink-0 rounded-2xl bg-muted object-cover" />
         ) : (
           <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-2xl bg-muted text-2xl">⚔️</span>
         )}
@@ -395,7 +397,7 @@ function DuelForm({ me, moneyMan, events, onDone }: {
       {source === "report" && (
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="space-y-1"><span className="text-xs text-muted-foreground">День смены</span>
-            <input type="date" aria-label="День смены" className={field} value={day} max={today} min={addDays(today, -30)}
+            <DateInput aria-label="День смены" className={field} value={day} max={today} min={addDays(today, -30)}
                    onChange={(e) => setDay(e.target.value)} /></label>
           <label className="space-y-1"><span className="text-xs text-muted-foreground">Итог не позже</span>
             <input type="datetime-local" aria-label="Итог не позже" className={field} value={deadline}

@@ -202,7 +202,8 @@ function HintRow({ limits, onDismiss }: { limits: boolean; onDismiss: () => void
       <div className="flex items-center gap-3">
         <Info className="size-4 shrink-0 text-muted-foreground" />
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="min-w-0 flex-1 text-left">
-          <span className="block truncate text-sm font-semibold">Как пользоваться графиком</span>
+          {/* 18.12 (аудит): the shorter title fits 360 px whole — «Как пользоваться графиком» cut mid-word */}
+          <span className="block truncate text-sm font-semibold">Подсказка по графику</span>
           <span className="block truncate text-xs text-muted-foreground">{open ? "Свернуть" : "Нажми на день — запишешься"}</span>
         </button>
         <button type="button" aria-label="Подробнее" onClick={() => setOpen(!open)}

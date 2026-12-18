@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import {
@@ -10,6 +12,7 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ChipStrip } from "@/components/ui/chip-strip";
 import { api, type AdminDay, type AdminShift, type Capability, type Product, type ReportCounts, type StatsItem, type UnmarkedPerson, type User } from "@/lib/api";
 import { TONE_CHIP } from "@/lib/tone";
 import {
@@ -205,38 +208,23 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   useEffect(() => {
     void refreshPending();
   }, [version, section]);
-  // ТЗ 29.10 §2: the active group / section pill is brought into view only when the section changes, and only by
-  // scrolling its own horizontal strip. (A scrollIntoView in a ref ran on every re-render — the 30-second counts, any
-  // action — and scrolled the whole page back up to this menu.)
-  const groupStrip = useRef<HTMLDivElement>(null);
-  const sectionStrip = useRef<HTMLDivElement>(null);
+  // 18.12 (аудит): three rows of chips ate ~31 % of the phone screen — the top group row folds away while
+  // the person scrolls down and comes back on the way up (the section row stays: it is the local navigation).
+  // The active pill of each strip is brought into view by ChipStrip itself (the old revealInStrip lived here).
+  const [groupsHidden, setGroupsHidden] = useState(false);
   useEffect(() => {
-    // 10.12: a hidden pane has no width to measure — the strips are set right when the tab is shown again
     if (!tabActive) return;
-    const run = () => {
-      for (const strip of [groupStrip.current, sectionStrip.current]) revealInStrip(strip);
+    let last = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (y < 80) setGroupsHidden(false);
+      else if (y > last + 4) setGroupsHidden(true);
+      else if (y < last - 4) setGroupsHidden(false);
+      last = y;
     };
-    run();
-    // 10.12: the pills change width after the first measure — the real font arrives, the counters come from the
-    // server — and the active pill ended up half-hidden behind the edge («Карьера», «Статистика», «Связь и
-    // настройки»). While the strips settle (four seconds) every change of their content sets them right again;
-    // after that the person may scroll them as they like and the counters no longer pull them back.
-    const stop: (() => void)[] = [];
-    const until = setTimeout(() => stop.forEach((fn) => fn()), 4000);
-    for (const strip of [groupStrip.current, sectionStrip.current]) {
-      const content = strip?.firstElementChild;
-      if (!content || typeof ResizeObserver === "undefined") continue;
-      const observer = new ResizeObserver(run);
-      observer.observe(content);
-      stop.push(() => observer.disconnect());
-    }
-    window.addEventListener("resize", run);
-    return () => {
-      clearTimeout(until);
-      stop.forEach((fn) => fn());
-      window.removeEventListener("resize", run);
-    };
-  }, [section, tabActive]);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [tabActive]);
 
   /** The content of one section (asked for the open one only; the pane keeps it for the next time). */
   function screen(id: Section) {
@@ -286,7 +274,9 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
     <ProductsEnabledContext.Provider value={productsEnabled}>
     <div className="mx-auto max-w-3xl space-y-5">
       <nav className="space-y-2">
-        <div ref={groupStrip} className="no-scrollbar -mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
+        <div className={cn("transition-all duration-300", groupsHidden ? "max-h-0 overflow-hidden opacity-0" : "max-h-24 opacity-100")}
+             inert={groupsHidden}>
+        <ChipStrip active={group?.id}>
           <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift lg:w-full lg:flex-wrap">
             {groups.map((g) => {
               const active = group?.id === g.id;
@@ -311,9 +301,10 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
               );
             })}
           </div>
+        </ChipStrip>
         </div>
         {group && group.sections.length > 1 && (
-          <div ref={sectionStrip} className="no-scrollbar -mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
+          <ChipStrip active={section}>
             <div className="flex w-max gap-1.5">
               {group.sections.map((id) => (
                 <button
@@ -333,7 +324,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
                 </button>
               ))}
             </div>
-          </div>
+          </ChipStrip>
         )}
       </nav>
 
@@ -363,16 +354,6 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   );
 }
 
-/** Scrolls a horizontal strip so its active pill is visible — the page itself never moves. */
-function revealInStrip(strip: HTMLElement | null) {
-  const el = strip?.querySelector<HTMLElement>("[data-active]");
-  if (!strip || !el || strip.clientWidth === 0) return;
-  const pad = 16;
-  const left = el.offsetLeft - strip.offsetLeft;
-  if (left - pad < strip.scrollLeft) strip.scrollTo({ left: Math.max(0, left - pad) });
-  else if (left + el.offsetWidth + pad > strip.scrollLeft + strip.clientWidth)
-    strip.scrollTo({ left: left + el.offsetWidth + pad - strip.clientWidth });
-}
 
 function Count({ n, active, red }: { n: number; active: boolean; red: boolean }) {
   if (n <= 0) return null;
@@ -742,7 +723,7 @@ function DaySection({ version, onEdit }: { version: number; onEdit: EditFn }) {
               {c.label}
             </button>
           ))}
-          <input type="date" aria-label="Другая дата" className="h-9 min-w-0 max-w-full rounded-full border-0 bg-muted px-4 text-sm outline-none"
+          <DateInput aria-label="Другая дата" className="h-9 min-w-0 max-w-full rounded-full border-0 bg-muted px-4 text-sm outline-none"
                  value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
         </div>
         <h2 className="mt-5 font-display text-xl font-semibold break-words sm:text-2xl">{WEEKDAYS[weekday]}, {dayMonth(day)}</h2>
@@ -1105,11 +1086,11 @@ function StatsSection({ version, onEdit }: { version: number; onEdit: EditFn }) 
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1.5">
             <span className="text-sm text-muted-foreground">С</span>
-            <input type="date" className={field} value={range.from} onChange={(e) => e.target.value && setRange({ label: "", from: e.target.value, to: range.to })} />
+            <DateInput className={field} value={range.from} onChange={(e) => e.target.value && setRange({ label: "", from: e.target.value, to: range.to })} />
           </label>
           <label className="space-y-1.5">
             <span className="text-sm text-muted-foreground">По</span>
-            <input type="date" className={field} value={range.to} onChange={(e) => e.target.value && setRange({ label: "", from: range.from, to: e.target.value })} />
+            <DateInput className={field} value={range.to} onChange={(e) => e.target.value && setRange({ label: "", from: range.from, to: e.target.value })} />
           </label>
         </div>
       </section>

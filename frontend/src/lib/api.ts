@@ -504,6 +504,8 @@ export interface Application {
   network?: string | null;
   instructor?: string | null;
   manager?: string | null;
+  /** 18.12 (аудит): «Руководитель» opens the Telegram profile like the inviter and the trainer */
+  manager_tg?: { telegram_id: number; username: string | null } | null;
 }
 
 /** 18.12 (ТЗ онбординга, этап 8): where to put the person on «Выдать доступ» and «Принять в команду» — the network
@@ -2991,8 +2993,11 @@ export const api = {
       post<{ ok: boolean }>("/api/admin/export", { date_from, date_to, user_id }),
     reports: (kind: QueueKind, day?: string) =>
       request<{ items: QueueItem[]; counts: ReportCounts }>(`/api/admin/reports?kind=${kind}${day ? `&day=${day}` : ""}`),
-    dayActuals: (days?: number) => request<{ items: DayActual[]; missing: string[]; overdue?: string[] }>(
+    dayActuals: (days?: number) => request<{ items: DayActual[]; missing: string[]; overdue?: string[]; since?: string | null }>(
       `/api/admin/day-actuals${days ? `?days=${days}` : ""}`),
+    /** 18.12 (аудит): «Не требовать факт раньше даты…» — null/undefined = today */
+    dayActualSince: (since: string | null, key: string) =>
+      post<{ since: string }>("/api/admin/day-actuals/since", { since, idempotency_key: key }),
     setDayActual: (day: string, actual: number, key: string) =>
       post<{ changed: boolean; met: boolean; approved: number; fined: { shift_id: number; amount: number }[] }>(
         `/api/admin/day-actuals/${day}`, { actual, idempotency_key: key }),

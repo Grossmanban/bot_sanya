@@ -724,6 +724,11 @@ class AnnulBody(BaseModel):
     idempotency_key: str
 
 
+class DayActualSinceBody(BaseModel):
+    since: str | None = None  # None = today; «Не требовать факт раньше даты…» (18.12, аудит)
+    idempotency_key: str
+
+
 class NormBody(BaseModel):
     norm: int | None = None  # None = the common norm
     idempotency_key: str
@@ -4971,7 +4976,16 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                 _: dict = Depends(staff("global_actual"))):
         return {"items": day_actual.overview(conn, days=days), "missing": [d.isoformat() for d in day_actual.missing_days(conn)],
                 # В56: older than two weeks and still without the global actual — «просрочено», shown apart
-                "overdue": [d.isoformat() for d in pending.overdue_actual_days(conn, today_local())]}
+                "overdue": [d.isoformat() for d in pending.overdue_actual_days(conn, today_local())],
+                "since": day_actual.since(conn) or None}
+
+    # 18.12 (аудит): the boundary route stands before {day} — «since» is not a date
+    @api.post("/admin/day-actuals/since")
+    async def admin_day_actual_since(body: DayActualSinceBody, owner: dict = Depends(staff("global_actual"))):
+        d = svc.parse_date(body.since) if body.since else None
+        if d and d > today_local():
+            raise svc.ServiceError("Граница не может быть позже сегодня", 422, "bad_date")
+        return {"since": day_actual.set_since(conn, owner, d, body.idempotency_key)}
 
     @api.post("/admin/day-actuals/{day}")
     async def admin_set_day_actual(day: str, body: ActualBody, owner: dict = Depends(staff("global_actual"))):

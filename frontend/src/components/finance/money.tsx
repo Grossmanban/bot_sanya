@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useState } from "react";
 import { Gift, HeartHandshake, LoaderCircle, MinusCircle, Receipt, Undo2 } from "lucide-react";
 import { toast } from "sonner";
@@ -380,7 +382,7 @@ export function TxForm({ userId, initial = "fine", rate = null, onDone }: {
         <div className="space-y-2">
           <label className="flex items-center gap-2 text-sm text-muted-foreground">
             День
-            <input type="date" max={moscowToday()} value={day} onChange={(e) => e.target.value && setDay(e.target.value)}
+            <DateInput max={moscowToday()} value={day} onChange={(e) => e.target.value && setDay(e.target.value)}
                    className={cn(input, "w-auto flex-none")} />
           </label>
           <p className="text-xs text-muted-foreground">

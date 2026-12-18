@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useState } from "react";
 import { Ban, CircleCheck, LoaderCircle, Plus, Target, TrendingUp, Users } from "lucide-react";
 import { toast } from "sonner";
@@ -430,10 +432,10 @@ function GoalForm({ me, everyone, types, initial, onDone, onCancel }: {
         <input inputMode="numeric" className={cn(field, "tabular")} value={target} onChange={(e) => setTarget(e.target.value.replace(/\D/g, "").slice(0, 7))} /></label>
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1"><span className="text-xs text-muted-foreground">С</span>
-          <input type="date" className={field} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+          <DateInput className={field} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         {!(kind === "point" && forever) && (
           <label className="space-y-1"><span className="text-xs text-muted-foreground">По</span>
-            <input type="date" className={field} value={to} onChange={(e) => setTo(e.target.value)} /></label>
+            <DateInput className={field} value={to} onChange={(e) => setTo(e.target.value)} /></label>
         )}
       </div>
       {editing && Number(target) > (initial?.target ?? 0) && initial?.status === "completed" && (

@@ -21,6 +21,13 @@ cd "$ROOT" || exit 2
 
 usage() { sed -n '6,10p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
+# 18.12: на Linux cygpath нет — пути и так понятны Docker; на Windows (Git Bash) переводим в mixed/Windows
+if command -v cygpath >/dev/null 2>&1; then
+  mpath() { cygpath -m "$1"; }; wpath() { cygpath -w "$1"; }
+else
+  mpath() { printf '%s' "$1"; }; wpath() { printf '%s' "$1"; }
+fi
+
 TAG="${1:-}"; [ $# -gt 0 ] && shift
 MODE="overview"
 case "${1:-}" in overview|script) MODE="$1"; shift ;; esac
@@ -120,19 +127,19 @@ case "$OUT" in
 esac
 mkdir -p "$OUT"
 rm -f "$OUT"/*.png "$OUT"/метрики.json
-OUT_W="$(cygpath -m "$OUT")"
-WORK_W="$(cygpath -m "$ROOT/deploy/shots")"
+OUT_W="$(mpath "$OUT")"
+WORK_W="$(mpath "$ROOT/deploy/shots")"
 PYFILE="/work/overview.py"; MOUNTS=(-v "$WORK_W:/work:ro")   # набор помощников и обзор — только чтение
 if [ "$MODE" = script ]; then
   # Свой скрипт лежит рядом с /work (в read-only каталог файл не смонтировать); помощники доступны через PYTHONPATH.
   PYFILE="/script/script.py"
   case "$SCRIPT" in /*|[A-Za-z]:*) S="$SCRIPT" ;; *) S="$ROOT/$SCRIPT" ;; esac
   mkdir -p "$(dirname "$S")" 2>/dev/null
-  MOUNTS+=(-v "$(cygpath -m "$S"):/script/script.py:ro")
+  MOUNTS+=(-v "$(mpath "$S"):/script/script.py:ro")
 fi
 
 docker run --rm --name "bot_sanya-shots-$$" --network "container:$NAME" \
   -e "SHOTS_BASE=http://127.0.0.1:$PORT_IN" -e "SHOTS_OUT=/out" -e "SHOTS_ROLES=$ROLES" -e "SHOTS_ONLY=$ONLY" -e "SHOTS_OPTS=$OPTS" \
   -e "PYTHONPATH=/work" -v "$OUT_W:/out" "${MOUNTS[@]}" "$SHOTS_IMAGE" python "$PYFILE" ${PASS[@]+"${PASS[@]}"} \
   || { echo "shots.sh: съёмка не прошла (код $?)" >&2; exit 3; }
-echo "==> Готово — $(spent "$(now)" "$START"): $(cygpath -w "$OUT")"
+echo "==> Готово — $(spent "$(now)" "$START"): $(wpath "$OUT")"

@@ -86,7 +86,8 @@ export function CancelCounter({ a }: { a: Application }) {
   return (
     <div className="text-xs">
       <button type="button" onClick={() => setOpen((v) => !v)}
-              className={cn("font-semibold underline-offset-2 hover:underline", n >= a.cancel_limit ? "text-cancel" : n ? "text-wait" : "text-muted-foreground")}>
+              className={cn("press -mx-2 inline-flex min-h-9 items-center rounded-lg px-2 font-semibold underline-offset-2 hover:underline",
+                            n >= a.cancel_limit ? "text-cancel" : n ? "text-wait" : "text-muted-foreground")}>
         Отмены обучения: {n}/{a.cancel_limit}
       </button>
       {open && n > 0 && (
@@ -256,7 +257,7 @@ export function AttemptsHistory({ a }: { a: Application }) {
   return (
     <div className="text-xs">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
-              className="inline-flex items-center gap-1 font-semibold text-muted-foreground underline-offset-2 hover:underline">
+              className="press -mx-2 inline-flex min-h-9 items-center gap-1 rounded-lg px-2 font-semibold text-muted-foreground underline-offset-2 hover:underline">
         История попыток обучения: {list.length}
         <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
       </button>

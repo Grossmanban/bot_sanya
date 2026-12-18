@@ -1,5 +1,7 @@
 "use client";
 
+import { DateInput } from "@/components/ui/date-input";
+
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   CalendarPlus, Check, ChevronDown, ChevronRight, History, LoaderCircle, Megaphone, MessageCircle, PhoneOff, Search, X,
@@ -222,7 +224,7 @@ export function CallListSection({ me, caps, onChanged }: { me: User; caps: Capab
               {c.label}
             </button>
           ))}
-          <input type="date" aria-label="Другая дата" value={day} onChange={(e) => e.target.value && setDay(e.target.value)}
+          <DateInput aria-label="Другая дата" value={day} onChange={(e) => e.target.value && setDay(e.target.value)}
                  className="h-9 min-w-0 max-w-full rounded-full border-0 bg-muted px-4 text-sm outline-none" />
         </div>
         <h2 className="mt-4 font-display text-xl font-semibold break-words">{WEEKDAYS[weekday]}, {dayMonth(day)}</h2>
@@ -541,7 +543,7 @@ function ScheduleSheet({ person, day, today, onClose, onDone }: {
                   {c.label}
                 </button>
               ))}
-              <input type="date" aria-label="Другая дата" min={today} value={date} onChange={(e) => e.target.value && setDate(e.target.value)}
+              <DateInput aria-label="Другая дата" min={today} value={date} onChange={(e) => e.target.value && setDate(e.target.value)}
                      className="h-9 min-w-0 max-w-full rounded-full border-0 bg-muted px-4 text-sm outline-none" />
             </div>
             <div className="grid grid-cols-2 gap-3">
