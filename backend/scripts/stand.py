@@ -83,9 +83,11 @@ CANDIDATES = {
     # 18.12 (окончательный выбор): taken on the date by the staff — her «могу» was the confirmation
     "chosen": {"id": 1028, "first_name": "Кира", "last_name": "Орлова", "username": "kira_o"},
     # 18.12 (переход в штат): two who got the access to the app — «hired» is in the team but in no network yet,
-    # «placed» was put into «Север» under the instructor at once
+    # «placed» was put into «Север» under the instructor at once; «helper» — holds one partial onboarding right
+    # («Подтверждение обучения и выхода»), so the toggles and the narrowed «Онбординг» can be looked at on the stand
     "hired": {"id": 1032, "first_name": "Лев", "last_name": "Тихонов", "username": "lev_t"},
     "placed": {"id": 1033, "first_name": "Алиса", "last_name": "Горева", "username": "alisa_g"},
+    "helper": {"id": 1036, "first_name": "Олег", "last_name": "Помощников", "username": "oleg_p"},
 }
 
 
@@ -511,8 +513,13 @@ def seed(conn, admin: bool = False) -> dict:
         training.assign_trainer(conn, owner, app["id"], trainer["id"], svc.new_key())
         training.schedule(conn, owner, app["id"], day(4), "15:00", "Азия", trainer["id"], svc.new_key(), True)
         training.start(conn, owner, app["id"], svc.new_key(), north["id"] if placed else None, ira["id"] if placed else None)
-    # the four do not work yet and are out of the rating: the marathon keeps its nine, the rating — its picture
-    conn.execute("UPDATE users SET rating_exempt = 1, work_status = 'not_working' WHERE telegram_id IN (1032, 1033, 1034, 1035)")
+    # 18.12 (ТЗ онбординга §16): one employee with a partial onboarding right («Подтверждение обучения и выхода») —
+    # «Личные разрешения» show the four toggles with «Кандидаты — просмотр» implied, and «Онбординг» hides the rest
+    oleg = person(1036, "Олег", "Помощников", "oleg_p")
+    networks.set_member(conn, owner, oleg["id"], net["id"], svc.new_key())
+    svc.set_grants(conn, owner, oleg["id"], {"training_confirm": True}, svc.new_key())
+    # the five do not work yet and are out of the rating: the marathon keeps its nine, the rating — its picture
+    conn.execute("UPDATE users SET rating_exempt = 1, work_status = 'not_working' WHERE telegram_id IN (1032, 1033, 1034, 1035, 1036)")
     fund_demo(conn, owner, day)                                              # «Фонд»: the owner's finance section
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)

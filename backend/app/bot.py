@@ -886,9 +886,10 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
 
     @router.callback_query(F.data.startswith("trq:"))
     async def request_decide(call: CallbackQuery, state: FSMContext):
-        """«Ожидает согласования» in the bot: approve at once, reject — with a reason (§4)."""
+        """«Ожидает согласования» in the bot: approve at once, reject — with a reason (§4).
+        18.12 (ТЗ онбординга §16): also for the holders of «Подтверждение обучения и выхода»."""
         _, verdict, request_id = call.data.split(":")
-        actor = allowed(call.from_user.id, "registrations")
+        actor = allowed(call.from_user.id, "training_confirm")
         if actor is None:
             return await deny(call)
         if verdict == "r":
@@ -908,7 +909,7 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
 
     async def finish_request(tg_id: int, request_id: int, approve: bool, reason: str | None,
                              call: CallbackQuery | None, message: Message | None = None) -> None:
-        actor = allowed(tg_id, "registrations")
+        actor = allowed(tg_id, "training_confirm")
         reply = (lambda t: call.answer(t, show_alert=True)) if call else (lambda t: message.answer(t))
         if actor is None:
             await reply("Недостаточно прав")

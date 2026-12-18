@@ -79,6 +79,14 @@ CAN = {
     "settings": {OWNER, ADMIN},
     "points": {OWNER, ADMIN},
     "registrations": {OWNER, ADMIN},
+    # 18.12 (ТЗ онбординга §16; the owner's decision of 18.12, question 4): the rights of onboarding as personal
+    # toggles. By role the owner and the administrator have them all through «Онбординг»; a trainer or an instructor
+    # gets one only when it is granted. They divide the section: to look, to assign the training by hand, to send the
+    # waves of invitations, to confirm the training and the exit into the team
+    "candidates_view": {OWNER, ADMIN},   # the lists, the questionnaires, the history and the load — no actions
+    "training_assign": {OWNER, ADMIN},   # the trainer, the date, the time and the place by hand; the list of a date
+    "training_waves": {OWNER, ADMIN},    # the waves of invitations on a date and the final choice
+    "training_confirm": {OWNER, ADMIN},  # the trainers' requests, the access to the app, the acceptance into the team
     "profiles": {OWNER, ADMIN},
     "contacts": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 10.12: contacts for calls — confirm the numbers; a trainer/instructor — their people
     "manuals": {OWNER, ADMIN},      # ТЗ 28.10 §12: create, upload, edit, give and take back manuals     # ТЗ 28.10 §7: approve, reject and edit employees' profiles (payment details — money)
@@ -122,8 +130,17 @@ GRANTABLE = (frozenset(CAN) | {"lp_manage"}) - {"roles", "grants", "ladder", "lp
 OWNER_ONLY_GRANTS = {"lp_manage"}
 
 # a granted capability may open related ones: «Рассылка всем» also opens the «Рассылка» section itself; the toggle
-# «Дуэли — вся команда» without the right to arrange them would promise what the person can't do (10.12)
-GRANT_IMPLIES = {"broadcast_all": ("broadcast_network",), "duels_all": ("duels",)}
+# «Дуэли — вся команда» without the right to arrange them would promise what the person can't do (10.12).
+# 18.12: «Онбординг» is all four of its rights, and each of the three acting ones opens the view of the candidates —
+# there is nothing to assign, to send or to confirm without the lists
+GRANT_IMPLIES = {
+    "broadcast_all": ("broadcast_network",),
+    "duels_all": ("duels",),
+    "registrations": ("candidates_view", "training_assign", "training_waves", "training_confirm"),
+    "training_assign": ("candidates_view",),
+    "training_waves": ("candidates_view",),
+    "training_confirm": ("candidates_view",),
+}
 
 # the granting UI reads this catalog (GET /api/admin/grants-catalog): Russian title, hint, group
 GRANT_GROUPS = ("Финансы", "Смены и график", "Люди", "Связь", "Настройки и материалы")
@@ -144,7 +161,12 @@ GRANT_CATALOG = {
     "pause": ("Пауза", "Ставить и снимать паузу любому сотруднику", "Смены и график"),
     "global_actual": ("Факт дня", "Глобальный факт дня и массовое аннулирование штрафов за день", "Смены и график"),
     "export": ("Выгрузка", "Экспорт таблицы смен по всей команде", "Смены и график"),
-    "registrations": ("Онбординг", "Анкеты, обучение и приём в команду — без согласования с админом", "Люди"),
+    "registrations": ("Онбординг", "Анкеты, обучение и приём в команду — без согласования с админом; включает все четыре права онбординга", "Люди"),
+    # 18.12 (ТЗ онбординга §16): the rights of onboarding one by one — for those who lead only a part of it
+    "candidates_view": ("Кандидаты — просмотр", "Список кандидатов, анкеты, история кандидата, приглашения и нагрузка обучающих — без действий", "Люди"),
+    "training_assign": ("Назначение обучения", "Назначать обучающего, дату, время и место, вести список обучающих на дату, отменять обучение; кандидаты — просмотр", "Люди"),
+    "training_waves": ("Массовые приглашения", "Волны приглашений на дату и окончательный выбор; кандидаты — просмотр", "Люди"),
+    "training_confirm": ("Подтверждение обучения и выхода", "Запросы обучающих, доступ к приложению и приём в команду; кандидаты — просмотр", "Люди"),
     "profiles": ("Профили", "Правка данных сотрудников и решение заявок на изменения", "Люди"),
     "contacts": ("Контакты для связи", "Подтверждать и править номера телефонов сотрудников после звонка", "Люди"),
     "remind_profiles": ("Напоминания о профиле", "«Напомнить о заполнении» по всей команде", "Люди"),

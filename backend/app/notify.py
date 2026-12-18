@@ -1373,7 +1373,8 @@ class Notifier:
                 rows.insert(0, [InlineKeyboardButton(text="📅 Назначить в приложении", web_app=WebAppInfo(url=settings.webapp_url))])
             markup = InlineKeyboardMarkup(inline_keyboard=rows)
         text = self._request_text(req)
-        for chat in svc.onboarding_telegram_ids(self.conn):  # 18.11: personal onboarding grants decide too
+        # 18.11: personal onboarding grants decide too; 18.12 — also the right «Подтверждение обучения и выхода»
+        for chat in svc.training_confirm_telegram_ids(self.conn):
             if self.bot is None:
                 log.info("[request → %s] %s", chat, text[:80])
                 continue
@@ -1601,11 +1602,12 @@ class Notifier:
         name = escape(svc.fio_text(app["full_name"]))
         if digest.on(self.conn):
             await self.to_onboarding(f"🎯 {name}: тренер отметил стажировку завершённой — "
-                                     "ждёт проверки («Онбординг» → «Принять в команду»)", category="onboarding")
+                                     "ждёт проверки («Онбординг» → «Принять в команду»)", category="onboarding",
+                                     confirmers=True)
             return
         await self.to_onboarding(f"🎯 <b>{name}</b>: тренер отметил, что стажировка завершена. "
                                  "Ожидает проверки администратора — «Онбординг» → «Принять в команду».",
-                                 _open_admin(), category="onboarding")
+                                 _open_admin(), category="onboarding", confirmers=True)
 
     async def group_invite_button(self, user: dict, kind: str, inv: dict, text: str) -> bool:
         """§6: a personal invitation with a button (the link only sends a join request — the bot approves it for
@@ -1750,9 +1752,11 @@ class Notifier:
             await self.send(chat, text, markup)
 
     async def to_onboarding(self, text: str, markup: InlineKeyboardMarkup | None = None, exclude: int | None = None,
-                            category: str | None = None):
-        """Owners, admins and the personal onboarding grants (18.11) — they decide questionnaires and training."""
-        chats = [c for c in svc.onboarding_telegram_ids(self.conn) if c != exclude]
+                            category: str | None = None, confirmers: bool = False):
+        """Owners, admins and the personal onboarding grants (18.11) — they decide questionnaires and training.
+        18.12: with `confirmers` — also the holders of «Подтверждение обучения и выхода»: the cards they decide."""
+        ids = svc.training_confirm_telegram_ids(self.conn) if confirmers else svc.onboarding_telegram_ids(self.conn)
+        chats = [c for c in ids if c != exclude]
         if category:
             await self.staff_notice(chats, text, category, markup)
             return

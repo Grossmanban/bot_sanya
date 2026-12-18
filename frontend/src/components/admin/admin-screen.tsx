@@ -120,9 +120,11 @@ const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events", "duels"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
 ];
+// 18.12 (ТЗ онбординга §16): any of the five onboarding rights opens «Онбординг» (what is inside depends on the right)
+const ONBOARDING: Capability[] = ["registrations", "candidates_view", "training_assign", "training_waves", "training_confirm"];
 // «Решения» is shown to whoever decides anything at all (the same capabilities pending.counts looks at)
-const DECIDES: Capability[] = ["review", "schedule", "registrations", "global_actual", "approve_fines", "fine_direct",
-  "profiles", "money", "alice", "settings", "ladder", "achievement_confirm", "duels"];
+const DECIDES: Capability[] = ["review", "schedule", "global_actual", "approve_fines", "fine_direct",
+  "profiles", "money", "alice", "settings", "ladder", "achievement_confirm", "duels", ...ONBOARDING];
 const RED: Section[] = ["reports", "discipline"];
 const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s))!.id;
 
@@ -136,6 +138,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   // 18.11: «Алиса»/«Яндекс Плюс» are switched off — their sections vanish (the server refuses them anyway)
   const sections = SECTIONS.filter((s) => ((s.id === "alice" || s.id === "plus") && !productsEnabled) ? false
     : (s.id === "decisions" ? DECIDES.some((c) => caps.includes(c))
+      : s.id === "onboarding" ? ONBOARDING.some((c) => caps.includes(c))
       : s.id === "lp" ? (caps.includes("lp") || !!me.grants?.includes("lp_manage"))
       : caps.includes(s.need)));
   const visible = new Set(sections.map((s) => s.id));

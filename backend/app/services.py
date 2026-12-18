@@ -282,6 +282,12 @@ def onboarding_telegram_ids(conn: sqlite3.Connection) -> list[int]:
     return sorted(granted_telegram_ids(conn, "registrations") | set(admin_telegram_ids(conn)))
 
 
+def training_confirm_telegram_ids(conn: sqlite3.Connection) -> list[int]:
+    """18.12 (ТЗ онбординга §16): who confirms the training and the exit into the team — the onboarding people and
+    the holders of the personal right «Подтверждение обучения и выхода»; the cards they decide go to them too."""
+    return sorted(set(onboarding_telegram_ids(conn)) | granted_telegram_ids(conn, "training_confirm"))
+
+
 def create_registration(conn, telegram_id: int, username: str | None, first_name: str, last_name: str) -> tuple[dict, bool]:
     first_name, last_name = first_name.strip()[:100], last_name.strip()[:100]
     if not first_name or not last_name:

@@ -6,6 +6,8 @@
 
 ## История изменений
 
+- 2026-12-18 — этап 9 ТЗ онбординга (§16): 33 маршрута онбординга, `GET /api/training-day` и `GET /api/admin/team` разнесены по правам `candidates_view`, `training_assign`, `training_waves`, `training_confirm` и `registrations`.
+
 - 2026-12-18 — этап 8 ТЗ онбординга (§12, §15): `start-training` и `stage` (этап 1) принимают `network_id` / `instructor_id` и коды отказа; в доске онбординга — `networks` и поля сети на карточке; новый `GET /api/admin/onboarding/{app}/history`; уточнён ключ `no_network`.
 
 - 2026-12-18 — этап 7 ТЗ онбординга (§5): маршруты `POST /api/admin/training-waves/{id}/select` и `…/close`; в карточке волны — `options`, `seats`, у приглашения — `ended`; в `/api/me` кандидата — `training.training_confirmed_at`.

@@ -383,7 +383,7 @@ idempotency_key}`: волна, обучающие и приглашения пи
 поля в каждой карточке. `GET /api/admin/onboarding/{app}/history` — история кандидата, свежие сверху:
 `{items: [{at, kind, title, text, by}]}` (право `registrations`; 404 `not_found`) ([[10 - Обучение кандидата]]) ·
 `GET /api/admin/onboarding/{app}/trainer-preview` ·
-`POST /api/admin/onboarding/{app}/trainer|trainer-message|timer-reset|priority|hide|remind-referrer|training|reject|cancel-training|start-training|cancel-ack|return|contact|internship|stage|internship-units`
+`POST /api/admin/onboarding/{app}/trainer|trainer-message|timer-reset|priority|hide|remind-referrer|training|reject|cancel-training|start-training|cancel-ack|return|contact|internship|stage|internship-units` — 18.12 (ТЗ онбординга §16): права по маршрутам: чтение доски, истории, актуализации, `GET /api/training-day` и `GET /api/admin/training-waves*` — `candidates_view` (открывается любым правом онбординга); `trainer*`, `timer-reset`, `priority`, `remind-referrer`, `training`, `cancel-training`, `cancel-ack`, `return`, `contact`, `PUT /api/admin/training-day` — `training_assign`; `POST /api/admin/training-waves`, `resend`, `select`, `close` — `training_waves`; `start-training`, `internship`, `stage`, `internship-units`, `training-requests/{id}/decide` — `training_confirm`; `refresh` (POST), `reject`, `return`, `hide`, `training-access`, `team/{id}/access` — `registrations`
 (`internship-units`, 18.11: `{units}` — правка зачёта стажировки владельцем; цель закрывает стажировку;
 `priority`, 19.11: `{on}` — приоритетное обучение на любой анкете;
 `hide`, 19.11: `{on}` — «Скрыть»/«Вернуть» завершённой анкеты, только `done`, иначе 409 `bad_status`) ·

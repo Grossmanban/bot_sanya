@@ -284,7 +284,7 @@ def set_internship_units(conn: sqlite3.Connection, actor: dict, app_id: int, val
     with transaction(conn):
         if _seen(conn, key):
             return get(conn, app_id), False
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_confirm")
         user = svc.get_user(conn, app["user_id"])
         if app["status"] not in ("internship", "done") or app["stage2_at"] or user is None:
             raise ServiceError("Корректировать можно идущую стажировку", 409, "bad_status")
@@ -697,12 +697,12 @@ def set_ref_hidden(conn: sqlite3.Connection, actor: dict, app_id: int, on: bool,
 # ---------------------------------------------------------------- staff actions
 
 
-def _load(conn: sqlite3.Connection, actor: dict, app_id: int) -> tuple[dict, dict]:
+def _load(conn: sqlite3.Connection, actor: dict, app_id: int, capability: str = "registrations") -> tuple[dict, dict]:
     app = get(conn, app_id)
     if app is None:
         raise ServiceError("Анкета не найдена", 404, "not_found")
     actor = _fresh_actor(conn, actor)
-    if not perms.can(actor, "registrations"):
+    if not perms.can(actor, capability):
         raise ServiceError("Недостаточно прав", 403, "forbidden")
     return actor, app
 
@@ -717,7 +717,7 @@ def assign_training(conn: sqlite3.Connection, actor: dict, app_id: int, day: dat
     location = _text(location, "Место")
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if _seen(conn, key):
             return app, False
         if app["status"] not in OPEN:
@@ -783,7 +783,7 @@ def set_priority(conn: sqlite3.Connection, actor: dict, app_id: int, on: bool, k
     with transaction(conn):
         if _seen(conn, key):
             return get(conn, app_id), False
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if bool(app["priority"]) == bool(on):
             return app, False
         conn.execute("UPDATE applications SET priority = ?, priority_at = ?, priority_by = ? WHERE id = ?",
@@ -799,7 +799,7 @@ def cancel_training(conn: sqlite3.Connection, actor: dict, app_id: int, key: str
     """«Отменить обучение»: back to «Ожидают рассмотрения», the training details are cleared. Not a refusal."""
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if _seen(conn, key) or app["status"] == "new":
             return app, False
         if app["status"] != "scheduled":
@@ -837,7 +837,7 @@ def contact(conn: sqlite3.Connection, actor: dict, app_id: int, manager: str | N
     if not manager or not all(c.isalnum() or c == "_" for c in manager):
         raise ServiceError("Укажите @username менеджера", 422, "manager_required")
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if app["status"] not in OPEN:
             raise ServiceError("Связаться можно с кандидатом, ещё не начавшим стажировку", 409, "bad_status")
         conn.execute("""UPDATE applications SET contact_manager = ?, contacted_at = ?, contact_answer = NULL,
@@ -876,7 +876,7 @@ def start_internship(conn: sqlite3.Connection, actor: dict, app_id: int, key: st
     Since 10.12 training.start does this by itself; the manual path stays for those who already have app access."""
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_confirm")
         if _seen(conn, key) or app["status"] == "internship":
             return app, False
         if app["status"] != "scheduled" or not app["trainer_id"]:
@@ -898,7 +898,7 @@ def confirm_stage(conn: sqlite3.Connection, actor: dict, app_id: int, stage: int
         raise ServiceError("Этап 1 или 2", 422, "bad_stage")
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_confirm")
         if _seen(conn, key):
             return app, None, False
         if stage == 1 and app["status"] != "internship":

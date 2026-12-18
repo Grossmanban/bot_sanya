@@ -185,7 +185,7 @@ def create(conn: sqlite3.Connection, actor: dict, day: str | None, at: str | Non
             wave, again = _again(conn, key)
             return wave, again, False
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "registrations"):
+        if not perms.can(actor, "training_waves"):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
         fitting = {a["id"]: a["user_id"] for a in pool(conn, day)}
         if [i for i in ids if i not in fitting]:
@@ -252,7 +252,7 @@ def resend(conn: sqlite3.Connection, actor: dict, wave_id: int, key: str) -> lis
         if _seen(conn, key):
             return []
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "registrations"):
+        if not perms.can(actor, "training_waves"):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
         wave = conn.execute("SELECT * FROM training_waves WHERE id = ?", (wave_id,)).fetchone()
         if wave is None:
@@ -335,7 +335,7 @@ def select(conn: sqlite3.Connection, actor: dict, wave_id: int, at: str | None, 
         if _seen(conn, key):
             return wave_view(conn, wave_id), [], [], False
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "registrations"):
+        if not perms.can(actor, "training_waves"):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
         w = _wave(conn, wave_id)
         if w["status"] != "sent":
@@ -398,7 +398,7 @@ def close(conn: sqlite3.Connection, actor: dict, wave_id: int, key: str) -> tupl
         if _seen(conn, key):
             return wave_view(conn, wave_id), [], False
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "registrations"):
+        if not perms.can(actor, "training_waves"):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
         w = _wave(conn, wave_id)
         if w["status"] != "sent":

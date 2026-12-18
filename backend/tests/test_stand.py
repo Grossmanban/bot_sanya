@@ -479,8 +479,8 @@ def test_demo_calls(conn):
     tomorrow = svc.today_local() + DAY
     view = calllist.day_view(conn, people["owner"], tomorrow)
     names = {u["id"]: f"{u['first_name']} {u['last_name']}" for u in view["users"]}
-    # everyone but the caller: the team and the four of the staffing demo (18.12), without numbers
-    assert len(view["users"]) == 13 and people["owner"]["id"] not in names
+    # everyone but the caller: the team and the five of the onboarding demo (18.12), without numbers
+    assert len(view["users"]) == 14 and people["owner"]["id"] not in names
     called = {names[uid]: calllist.TITLES[c["result"]] for uid, c in view["calls"].items()}
     assert called == {"Артём Соколов": "Выйдет", "Мария Лебедева": "Не выйдет", "Пётр Ильин": "Перезвонить",
                       "Ольга Морозова": "Не берёт", "Вера Кузнецова": "Выйдет", "Никита Орлов": "Не берёт"}
@@ -759,6 +759,17 @@ def test_demo_placement(conn):
     (assigned,) = [x for x in items if x["title"].startswith("Назначены дата и время")]
     assert assigned["text"] == f"Азия · обучающий: {name(1006)}"
     assert client.get(f"/api/admin/onboarding/{kira}/history", headers={"X-Telegram-Init-Data": init["chosen"]}).status_code == 403
+    # 18.12 (ТЗ онбординга §16): Олег Помощников держит только «Подтверждение обучения и выхода» —
+    # «Онбординг» открывается ему на чтение + подтверждение, без назначения обучения, волн и актуализации
+    hh = {"X-Telegram-Init-Data": init["helper"]}
+    assert validate_init_data(init["helper"], settings.bot_token, 3600)["id"] == stand.CANDIDATES["helper"]["id"]
+    caps = set(client.get("/api/me", headers=hh).json()["capabilities"])
+    assert {"candidates_view", "training_confirm"} <= caps and not {"registrations", "training_assign", "training_waves"} & caps
+    assert client.get("/api/admin/onboarding?tab=new", headers=hh).status_code == 200
+    assert client.get("/api/admin/training-waves", headers=hh).status_code == 200
+    assert client.post("/api/admin/onboarding/refresh", headers=hh, json={"ids": None, "idempotency_key": svc.new_key()}).status_code == 403
+    assert client.put("/api/admin/training-day", headers=hh,
+                      json={"date": (svc.today_local() + timedelta(days=2)).isoformat(), "trainers": [], "idempotency_key": svc.new_key()}).status_code == 403
 
 
 async def page(scope, receive, send):

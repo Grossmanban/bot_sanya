@@ -94,7 +94,9 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
         out["registrations"] = conn.execute(
             f"""SELECT COUNT(*) FROM users u WHERE u.status = 'pending' AND NOT EXISTS (
                     SELECT 1 FROM applications a WHERE a.user_id = u.id AND a.status IN {recruiting.OPEN})""").fetchone()[0]
+    if perms.can(viewer, "candidates_view"):
         out["onboarding_new"] = conn.execute("SELECT COUNT(*) FROM applications WHERE status = 'new'").fetchone()[0]
+    if perms.can(viewer, "training_confirm"):
         # 19.11: a finished internship whose second stage was never checked is not a decision anyone waits for —
         # only a running internship (the goal reached, the trainer asked to finish) counts here
         out["internship_review"] = sum(

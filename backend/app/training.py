@@ -478,7 +478,7 @@ def _save_day_list(conn, actor: dict, day: str, wanted: dict[int, int], key: str
 def set_day(conn: sqlite3.Connection, actor: dict, day: str | None, trainers: list[tuple[int, int | None]],
             key: str) -> dict:
     """«Обучающие на дату»: the named ones replace the old list for the date (who is not named is no longer ready);
-    each with the recommended number of candidates. Right — «Онбординг»."""
+    each with the recommended number of candidates. Right — «Назначение обучения» (or «Онбординг»)."""
     _check_key(key)
     day = _day(day)
     if date.fromisoformat(day) < now_local().date():
@@ -488,7 +488,7 @@ def set_day(conn: sqlite3.Connection, actor: dict, day: str | None, trainers: li
         if _seen(conn, key):
             return day_view(conn, day)
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "registrations"):
+        if not perms.can(actor, "training_assign"):
             raise ServiceError("Недостаточно прав", 403, "forbidden")
         if [i for i in wanted if i not in {u["id"] for u in day_pool(conn, day)}]:
             raise ServiceError("На дату отмечают владельцев, тренеров и тех, у кого есть доступ к «Обучению»",
@@ -500,8 +500,8 @@ def set_day(conn: sqlite3.Connection, actor: dict, day: str | None, trainers: li
 # ---------------------------------------------------------------- the admin's direct actions
 
 
-def _load(conn, actor: dict, app_id: int) -> tuple[dict, dict]:
-    return recruiting._load(conn, actor, app_id)
+def _load(conn, actor: dict, app_id: int, capability: str = "registrations") -> tuple[dict, dict]:
+    return recruiting._load(conn, actor, app_id, capability)
 
 
 def _bump(conn, app_id: int, **fields) -> None:
@@ -528,7 +528,7 @@ def assign_trainer(conn: sqlite3.Connection, actor: dict, app_id: int, trainer_i
     """§2: the candidate's trainer — any active employee; the date comes later. Returns (app, changed, previous)."""
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if _seen(conn, key):
             return app, False, None
         if app["status"] not in recruiting.OPEN:
@@ -559,7 +559,7 @@ def reset_timer(conn: sqlite3.Connection, actor: dict, app_id: int, key: str) ->
     """§2: start the 48 hours again without touching the status (the history stays)."""
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if _seen(conn, key):
             return app
         if app["status"] != "scheduled":
@@ -584,7 +584,7 @@ def schedule(conn: sqlite3.Connection, actor: dict, app_id: int, day: date, at: 
     location = recruiting._text(location, "Место")
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if _seen(conn, key):
             return app, False, None
         if app["status"] not in recruiting.OPEN:
@@ -693,7 +693,7 @@ def cancel(conn: sqlite3.Connection, actor: dict, app_id: int, reason: str | Non
     reason = templates.require_reason(reason, "Укажите причину отмены")
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if _seen(conn, key):
             return app, False
         before = _cancel(conn, app, actor["telegram_id"],
@@ -762,7 +762,7 @@ def ack_cancellations(conn: sqlite3.Connection, actor: dict, app_id: int, key: s
     """§5: at 3/3 the admin decides «Продолжить обучение» — the warning goes until the next cancellation."""
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_assign")
         if _seen(conn, key):
             return app
         n = conn.execute("SELECT COUNT(*) FROM training_cancellations WHERE application_id = ?", (app_id,)).fetchone()[0]
@@ -781,7 +781,7 @@ def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str, network_
     for who holds the right «Сети» (`networks.check_place`, before anything is written)."""
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id)
+        actor, app = _load(conn, actor, app_id, "training_confirm")
         if _seen(conn, key) or app["training_started_at"]:
             return app, False
         # «internship» here is a legacy row: the internship was started by hand before the access was granted
@@ -945,8 +945,8 @@ def decide(conn: sqlite3.Connection, actor: dict, request_id: int, approve: bool
             raise ServiceError("Запрос не найден", 404, "not_found")
         r = dict(row)
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "registrations"):
-            raise ServiceError("Решают владелец и администраторы", 403, "forbidden")
+        if not perms.can(actor, "training_confirm"):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
         if r["status"] != "pending":
             return request_view(conn, r), False, None
         app = get(conn, r["application_id"])

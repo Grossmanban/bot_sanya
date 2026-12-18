@@ -50,6 +50,9 @@ const byDays = (dir: Dir) => (a: Application, b: Application) => {
 
 /** «Онбординг» (the customer's module 3): candidates from the questionnaire → training → internship → bonuses. */
 export function OnboardingSection({ me }: { me: User }) {
+  const canAssign = useCan("training_assign");
+  const canConfirm = useCan("training_confirm");
+  const canFull = useCan("registrations");
   const [tab, setTab] = useState<Tab>("new");
   // «Актуализация», «Обучающие» and «Приглашения» have their own requests; the tab's data still carries the pills and the trainers
   const { data, reload } = useLoad(() => api.admin.onboarding(tab === "refresh" || tab === "day" || tab === "waves" ? "new" : tab), [tab]);
@@ -129,10 +132,10 @@ export function OnboardingSection({ me }: { me: User }) {
   );
   // 18.12 (ТЗ онбординга §8–9): «Актуализация» — its own screen under the same tabs
   if (tab === "refresh") {
-    return <div className="space-y-4">{tabs}<RefreshPanel onDone={reload} /></div>;
+    return <div className="space-y-4">{tabs}<RefreshPanel onDone={reload} canSend={canFull} /></div>;
   }
   if (tab === "day") {
-    return <div className="space-y-4">{tabs}<TrainingDayPanel /></div>;
+    return <div className="space-y-4">{tabs}<TrainingDayPanel canAssign={canAssign} /></div>;
   }
   if (tab === "waves") {
     return <div className="space-y-4">{tabs}<WavesPanel onDone={reload} /></div>;
@@ -242,7 +245,7 @@ export function OnboardingSection({ me }: { me: User }) {
       </details>
 
       {data && data.requests.length > 0 && (
-        <Requests items={data.requests} trainers={trainersSorted} points={data.points} onDone={reload} />
+        <Requests items={data.requests} trainers={trainersSorted} points={data.points} canDecide={canConfirm} onDone={reload} />
       )}
 
       {!data ? <Skeleton className="h-48 rounded-3xl" /> : (
@@ -262,7 +265,8 @@ export function OnboardingSection({ me }: { me: User }) {
                 </li>
               )}
               {shown.map((a) => (
-                <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} networks={data.networks} onDone={reload} />
+                <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} networks={data.networks}
+                           canAssign={canAssign} canConfirm={canConfirm} canFull={canFull} onDone={reload} />
               ))}
             </ul>
           )}
@@ -274,7 +278,8 @@ export function OnboardingSection({ me }: { me: User }) {
               </summary>
               <ul className="space-y-3 border-t p-4 md:p-5">
                 {hiddenItems.map((a) => (
-                  <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} networks={data.networks} onDone={reload} />
+                  <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} networks={data.networks}
+                             canAssign={canAssign} canConfirm={canConfirm} canFull={canFull} onDone={reload} />
                 ))}
               </ul>
             </details>
@@ -290,7 +295,7 @@ type Panel = "trainer" | "training" | "reject" | "contact" | "stage" | "cancel" 
 /** 18.12 (ТЗ онбординга §8–9): «Актуализация» — old questionnaires without the experience block. The request to
  * update goes to everyone who can still be asked, or to the chosen ones; under it — how each sent one stands:
  * when it went and how long ago, the reminder, «Просрочено», and the answer (updated / refused). */
-function RefreshPanel({ onDone }: { onDone: () => void }) {
+function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolean }) {
   const { data, reload } = useLoad(() => api.admin.onboardingRefresh(), []);
   const { busy, run } = useAction();
   const active = usePaneActive();
@@ -324,9 +329,15 @@ function RefreshPanel({ onDone }: { onDone: () => void }) {
           Кандидаты заполнили анкету до того, как в ней появился раздел «Предыдущий опыт работы». Просьба обновить приходит
           в бот с кнопками «Обновить анкету» и «Отказаться»; прежние ответы уже подставлены.
         </p>
-        <Button className="mt-3 h-11 rounded-xl" disabled={!!busy || c.pool === 0} onClick={() => send(null)}>
-          {busy === "send" ? <LoaderCircle className="animate-spin" /> : <Send />} Разослать всем · {c.pool}
-        </Button>
+        {canSend ? (
+          <Button className="mt-3 h-11 rounded-xl" disabled={!!busy || c.pool === 0} onClick={() => send(null)}>
+            {busy === "send" ? <LoaderCircle className="animate-spin" /> : <Send />} Разослать всем · {c.pool}
+          </Button>
+        ) : (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Отправлять просьбы обновить анкету могут те, у кого есть полный «Онбординг».
+          </p>
+        )}
         <div className="mt-3 flex flex-wrap gap-1.5">
           <span className={cn(chip, "bg-wait-soft text-wait")}>Ждут ответа · {c.pending}</span>
           <span className={cn(chip, c.overdue ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>Просрочено · {c.overdue}</span>
@@ -344,8 +355,10 @@ function RefreshPanel({ onDone }: { onDone: () => void }) {
                     {a.age} {plural(a.age, "год", "года", "лет")} · м. {a.metro} · анкета от {ddmm(a.created_at.slice(0, 10))}
                   </p>
                 </div>
-                <Button size="sm" variant="secondary" className="h-9 shrink-0 rounded-xl" disabled={!!busy}
-                        onClick={() => send([a.id])}>Отправить</Button>
+                {canSend && (
+                  <Button size="sm" variant="secondary" className="h-9 shrink-0 rounded-xl" disabled={!!busy}
+                          onClick={() => send([a.id])}>Отправить</Button>
+                )}
               </li>
             ))}
           </ul>
@@ -377,7 +390,7 @@ function RefreshPanel({ onDone }: { onDone: () => void }) {
 /** 18.12 (ТЗ онбординга §4): «Обучающие» — who is ready to teach on the date and how many candidates each one is
  * recommended (1 by default); under it — who is already assigned on the date. The load is the training already
  * assigned: past the recommended number the assignment warns («Всё равно назначить»), it never blocks. */
-function TrainingDayPanel() {
+function TrainingDayPanel({ canAssign }: { canAssign: boolean }) {
   const [day, setDay] = useState(moscowToday());
   const { data, reload } = useLoad(() => api.trainingDay(day), [day]);
   const { busy, run } = useAction();
@@ -420,6 +433,11 @@ function TrainingDayPanel() {
             <AlertTriangle className="mt-px size-3.5 shrink-0" /> На эту дату записано больше рекомендуемого.
           </p>
         )}
+        {!canAssign && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Менять список обучающих на дату могут те, у кого есть право «Назначение обучения».
+          </p>
+        )}
         <ul className="mt-4 space-y-2 border-t pt-4">
           {data.trainers.map((t) => (
             <li key={t.id} className={cn("rounded-2xl bg-muted/50 px-4 py-3", t.ready && "bg-go-soft")}>
@@ -429,12 +447,18 @@ function TrainingDayPanel() {
                           onClick={() => openProfile(t.username, t.telegram_id, t.name)}>{t.name}</button>
                   <p className="text-xs text-muted-foreground">{DAY_ROLE[t.role]} · записано: {t.current}</p>
                 </div>
-                <label className="flex shrink-0 items-center gap-2 text-sm font-semibold">
-                  <Switch checked={t.ready} disabled={!!busy} onCheckedChange={() => toggle(t)} />
-                  Готов
-                </label>
+                {canAssign ? (
+                  <label className="flex shrink-0 items-center gap-2 text-sm font-semibold">
+                    <Switch checked={t.ready} disabled={!!busy} onCheckedChange={() => toggle(t)} />
+                    Готов
+                  </label>
+                ) : (
+                  <span className="shrink-0 text-xs font-semibold text-muted-foreground">
+                    {t.ready ? `Готов · до ${t.recommended}` : "Не отмечен"}
+                  </span>
+                )}
               </div>
-              {t.ready && (
+              {t.ready && canAssign && (
                 <div className="mt-2 flex items-center justify-between gap-3">
                   <span className="text-sm text-muted-foreground">Рекомендуется</span>
                   <div className="flex items-center gap-1" role="group" aria-label="Рекомендуемое число кандидатов">
@@ -506,8 +530,9 @@ function RefreshRow({ a }: { a: Application }) {
   );
 }
 
-function Candidate({ a, me, trainers, points, networks, onDone }: {
-  a: Application; me: User; trainers: Trainer[]; points: string[]; networks: PlacementNetwork[]; onDone: () => void;
+function Candidate({ a, me, trainers, points, networks, canAssign, canConfirm, canFull, onDone }: {
+  a: Application; me: User; trainers: Trainer[]; points: string[]; networks: PlacementNetwork[];
+  canAssign: boolean; canConfirm: boolean; canFull: boolean; onDone: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>(null);
   const [broken, setBroken] = useState(false);
@@ -537,83 +562,84 @@ function Candidate({ a, me, trainers, points, networks, onDone }: {
   const [more, setMore] = useState(false);
 
   // §27 (согласовано 29.10): all the card's actions, in order; 2–3 main ones for the stage stay in sight, the rest — «Ещё…»
+  // 18.12 (ТЗ онбординга §16): each button follows the right it needs on the server
   const all: { id: string; el: React.ReactNode }[] = [];
   const add = (show: unknown, id: string, el: React.ReactNode) => { if (show) all.push({ id, el }); };
-  add(open, "trainer",
+  add(canAssign && open, "trainer",
     <Button size="sm" className="h-9 rounded-xl" onClick={() => toggle("trainer")}>
       <UserCog /> {a.trainer ? "Сменить тренера" : "Назначить тренера"}
     </Button>);
-  add(scheduled, "training",
+  add(canAssign && scheduled, "training",
     <Button size="sm" variant="secondary" className="h-9 rounded-xl" onClick={() => toggle("training")}>
       <CalendarPlus /> {a.training_date ? "Изменить обучение" : "Назначить дату"}
     </Button>);
-  add(scheduled && a.trainer && !a.training_started_at, "start",
+  add(canConfirm && scheduled && a.trainer && !a.training_started_at, "start",
     <Button size="sm" variant="secondary" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => (place ? toggle("access")
               : act("start", (k) => api.admin.startTraining(a.id, null, k), "Доступ открыт, стажировка началась"))}>
       {busy === "start" ? <LoaderCircle className="animate-spin" /> : <Play />} Выдать доступ к приложению
     </Button>);
   // 10.12: доступ к приложению сам начинает стажировку; кнопка осталась только для тех, кому доступ выдали раньше
-  add(scheduled && a.trainer && a.training_started_at, "intern",
+  add(canConfirm && scheduled && a.trainer && a.training_started_at, "intern",
     <Button size="sm" className="h-9 rounded-xl bg-go text-white hover:bg-go/90" disabled={!!busy}
             onClick={() => act("intern", (k) => api.admin.startInternship(a.id, k), "Стажировка началась: у кандидата цель по стажировке")}>
       {busy === "intern" ? <LoaderCircle className="animate-spin" /> : <GraduationCap />} Начать стажировку
     </Button>);
-  add(a.status === "internship" || (a.status === "done" && !a.stage2_at), "stage",
+  add(canConfirm && (a.status === "internship" || (a.status === "done" && !a.stage2_at)), "stage",
     <Button size="sm" className={cn("h-9 rounded-xl", (p?.review || a.finish_requested_at) && "bg-go text-white hover:bg-go/90")}
             onClick={() => toggle("stage")}>
       <Check /> {a.status === "internship" ? "Принять в команду" : "Проверить второй этап"}
     </Button>);
   // 19.11: a finished card can be hidden — out of «Завершённые», and back from «Скрытые»
-  add(a.status === "done" && !a.hidden, "hide",
+  add(canFull && a.status === "done" && !a.hidden, "hide",
     <Button variant="ghost" size="sm" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => act("hide", (k) => api.admin.hideApplication(a.id, true, k), "Скрыто: карточка внизу списка, в «Скрытых»")}>
       <EyeOff /> Скрыть из списка
     </Button>);
-  add(a.status === "done" && !!a.hidden, "unhide",
+  add(canFull && a.status === "done" && !!a.hidden, "unhide",
     <Button variant="secondary" size="sm" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => act("unhide", (k) => api.admin.hideApplication(a.id, false, k), "Возвращено в «Завершённые»")}>
       <Eye /> Вернуть в список
     </Button>);
-  add(a.status === "rejected", "return",
+  add(canFull && a.status === "rejected", "return",
     <Button variant="secondary" size="sm" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => act("return", (k) => api.admin.returnApplication(a.id, k), a.reject_side === "candidate"
               ? "Возвращён в резерв: бот попросит заполнить анкету заново"
               : "Возвращён в резерв: блокировка снята, бот попросит заполнить анкету заново")}>
       {busy === "return" ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Вернуть в резерв
     </Button>);
-  add(scheduled && a.trainer, "resend",
+  add(canAssign && scheduled && a.trainer, "resend",
     <Button variant="secondary" size="sm" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => act("resend", (k) => api.admin.trainerMessage(a.id, k), "Сообщение отправлено ещё раз, отсчёт заново")}>
       <Send /> Написать о тренере ещё раз
     </Button>);
-  add(scheduled && a.trainer && a.contact_timer_at, "reset",
+  add(canAssign && scheduled && a.trainer && a.contact_timer_at, "reset",
     <Button variant="ghost" size="sm" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => act("reset", (k) => api.admin.timerReset(a.id, k), "Таймер сброшен")}>
       <Timer /> Сбросить таймер
     </Button>);
-  add(scheduled && a.trainer && a.referrer, "ref",
+  add(canAssign && scheduled && a.trainer && a.referrer, "ref",
     <Button variant="ghost" size="sm" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => act("ref", (k) => api.admin.remindReferrer(a.id, k), "Пригласивший получил просьбу помочь")}>
       <Users /> Напомнить пригласившему
     </Button>);
   // 19.11: the training priority — the candidate's own mark or this switch, on any questionnaire
-  add(true, "priority",
+  add(canAssign, "priority",
     <Button variant={a.priority ? "secondary" : "ghost"} size="sm" className="h-9 rounded-xl" disabled={!!busy}
             onClick={() => act("priority", (k) => api.admin.setPriority(a.id, !a.priority, k),
               a.priority ? "Приоритет снят" : "Приоритет включён: анкета наверху списка, в сообщениях тренеру — ⭐")}>
       {busy === "priority" ? <LoaderCircle className="animate-spin" /> : <Star className={cn("size-4", a.priority && "fill-current text-primary")} />}
       {a.priority ? "Снять приоритет" : "Сделать приоритетной"}
     </Button>);
-  add(open, "contact",
+  add(canAssign && open, "contact",
     <Button variant="ghost" size="sm" className="h-9 rounded-xl" onClick={() => toggle("contact")}>
       <MessageCircle /> Контакт вручную
     </Button>);
-  add(scheduled, "cancel",
+  add(canAssign && scheduled, "cancel",
     <Button variant="secondary" size="sm" className="h-9 rounded-xl" onClick={() => toggle("cancel")}>
       <CalendarX /> Отменить обучение
     </Button>);
-  add(open || a.status === "internship", "reject",
+  add(canFull && (open || a.status === "internship"), "reject",
     <Button variant="ghost" size="sm" className="h-9 rounded-xl text-cancel hover:bg-cancel-soft hover:text-cancel" onClick={() => toggle("reject")}>
       <UserX /> {scheduled ? "Отказать в обучении" : "Отказать"}
     </Button>);
@@ -708,9 +734,16 @@ function Candidate({ a, me, trainers, points, networks, onDone }: {
       </div>
 
       {scheduled && <TrainingLine a={a} />}
-      {scheduled && a.trainer && !a.training_started_at && !a.network_id && !place && (
+      {scheduled && a.trainer && !a.training_started_at && !a.network_id && !place && canConfirm && (
         <p className="text-xs text-muted-foreground">
           {canPlace ? "Активных сетей нет — человек останется без сети, назначить можно позже в «Команде»" : "Сеть и руководителя назначит владелец"}
+        </p>
+      )}
+      {((scheduled && a.trainer && !a.training_started_at) || a.status === "internship") && !canConfirm && (
+        <p className="text-xs text-muted-foreground">
+          {a.status === "internship"
+            ? "Принять в команду могут те, у кого есть право «Подтверждение обучения и выхода»."
+            : "Выдать доступ к приложению могут те, у кого есть право «Подтверждение обучения и выхода»."}
         </p>
       )}
       <AgreementMark a={a} />
@@ -720,11 +753,17 @@ function Candidate({ a, me, trainers, points, networks, onDone }: {
         </p>
       )}
       <CancelWarning a={a}>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" className="h-9 rounded-xl" disabled={!!busy}
-                  onClick={() => act("ack", (k) => api.admin.cancelAck(a.id, k), "Обучение продолжается")}>Продолжить обучение</Button>
-          <Button size="sm" variant="ghost" className="h-9 rounded-xl text-cancel" onClick={() => setPanel("reject")}>Отказать</Button>
-        </div>
+        {(canAssign || canFull) && (
+          <div className="flex flex-wrap gap-2">
+            {canAssign && (
+              <Button size="sm" className="h-9 rounded-xl" disabled={!!busy}
+                      onClick={() => act("ack", (k) => api.admin.cancelAck(a.id, k), "Обучение продолжается")}>Продолжить обучение</Button>
+            )}
+            {canFull && (
+              <Button size="sm" variant="ghost" className="h-9 rounded-xl text-cancel" onClick={() => setPanel("reject")}>Отказать</Button>
+            )}
+          </div>
+        )}
       </CancelWarning>
       {a.contacted_at && a.status !== "rejected" && (
         <p className="text-xs text-muted-foreground">
@@ -753,24 +792,27 @@ function Candidate({ a, me, trainers, points, networks, onDone }: {
             {a.stage1_counted != null ? ` · стажировка засчитана: ${a.stage1_counted}` : ""}
           </p>
           {/* 18.11: the owner corrects the paid counter by hand; the target closes the internship */}
-          {p.stage === 1 && a.status === "internship" && <PaidUnits a={a} p={p} onDone={onDone} />}
+          {canConfirm && p.stage === 1 && a.status === "internship" && <PaidUnits a={a} p={p} onDone={onDone} />}
         </div>
       )}
 
-      <div className="-mx-1 flex flex-wrap gap-1.5">
-        {main.map((x) => <Fragment key={x.id}>{x.el}</Fragment>)}
-        {rest.length > 0 && (
-          <Button variant="ghost" size="sm" className="h-9 rounded-xl" aria-expanded={more} onClick={() => setMore(!more)}>
-            <MoreHorizontal /> {more ? "Скрыть" : "Ещё…"}
-          </Button>
-        )}
-      </div>
-      {more && rest.length > 0 && (
-        <div className="row-in -mx-1 flex flex-wrap gap-1.5 border-t pt-3">
-          {rest.map((x) => <Fragment key={x.id}>{x.el}</Fragment>)}
-        </div>
+      {all.length > 0 && (
+        <>
+          <div className="-mx-1 flex flex-wrap gap-1.5">
+            {main.map((x) => <Fragment key={x.id}>{x.el}</Fragment>)}
+            {rest.length > 0 && (
+              <Button variant="ghost" size="sm" className="h-9 rounded-xl" aria-expanded={more} onClick={() => setMore(!more)}>
+                <MoreHorizontal /> {more ? "Скрыть" : "Ещё…"}
+              </Button>
+            )}
+          </div>
+          {more && rest.length > 0 && (
+            <div className="row-in -mx-1 flex flex-wrap gap-1.5 border-t pt-3">
+              {rest.map((x) => <Fragment key={x.id}>{x.el}</Fragment>)}
+            </div>
+          )}
+        </>
       )}
-
       {panel === "trainer" && <TrainerForm a={a} trainers={trainers} busy={!!busy}
                                            onSave={(id, send) => act("trainer", (k) => api.admin.assignTrainer(a.id, id, send, k),
                                              send ? "Тренер назначен, кандидат получил сообщение" : "Тренер назначен")} />}
@@ -965,18 +1007,22 @@ function CancelForm({ busy, hasDate, onSave }: { busy: boolean; hasDate: boolean
 }
 
 /** «Ожидает согласования» (§3–§4): the trainers' and candidates' requests — the same list the bot's /pending counts. */
-function Requests({ items, trainers, points, onDone }: { items: TrainingRequest[]; trainers: Trainer[]; points: string[]; onDone: () => void }) {
+function Requests({ items, trainers, points, canDecide, onDone }: {
+  items: TrainingRequest[]; trainers: Trainer[]; points: string[]; canDecide: boolean; onDone: () => void;
+}) {
   return (
     <section className="space-y-3 rounded-3xl bg-wait-soft p-4 md:p-5">
       <h3 className="font-semibold text-wait">Ожидает согласования: {items.length}</h3>
       <ul className="space-y-2">
-        {items.map((r) => <RequestCard key={r.id} r={r} trainers={trainers} points={points} onDone={onDone} />)}
+        {items.map((r) => <RequestCard key={r.id} r={r} trainers={trainers} points={points} canDecide={canDecide} onDone={onDone} />)}
       </ul>
     </section>
   );
 }
 
-function RequestCard({ r, trainers, points, onDone }: { r: TrainingRequest; trainers: Trainer[]; points: string[]; onDone: () => void }) {
+function RequestCard({ r, trainers, points, canDecide, onDone }: {
+  r: TrainingRequest; trainers: Trainer[]; points: string[]; canDecide: boolean; onDone: () => void;
+}) {
   const [mode, setMode] = useState<null | "reject" | "schedule">(null);
   // 18.12 (ТЗ онбординга §4): after the server's warning about the trainer's load the same button approves anyway
   const [forced, setForced] = useState(false);
@@ -1008,18 +1054,24 @@ function RequestCard({ r, trainers, points, onDone }: { r: TrainingRequest; trai
       </p>
       {requestLines(r).map((l) => <p key={l} className="text-sm">{l}</p>)}
       {r.reason && <p className="text-sm">Причина: {r.reason}</p>}
-      <div className="flex flex-wrap gap-2">
-        {needsDate ? (
-          <Button size="sm" className="h-9 rounded-xl" onClick={() => setMode(mode === "schedule" ? null : "schedule")}>
-            <CalendarPlus /> Назначить новую дату
-          </Button>
-        ) : (
-          <Button size="sm" className="h-9 rounded-xl" disabled={!!busy} onClick={approve}>
-            {busy === "decide" ? <LoaderCircle className="animate-spin" /> : <Check />} {forced ? "Одобрить всё равно" : "Одобрить"}
-          </Button>
-        )}
-        <Button size="sm" variant="secondary" className="h-9 rounded-xl" onClick={() => setMode(mode === "reject" ? null : "reject")}>Отклонить</Button>
-      </div>
+      {canDecide ? (
+        <div className="flex flex-wrap gap-2">
+          {needsDate ? (
+            <Button size="sm" className="h-9 rounded-xl" onClick={() => setMode(mode === "schedule" ? null : "schedule")}>
+              <CalendarPlus /> Назначить новую дату
+            </Button>
+          ) : (
+            <Button size="sm" className="h-9 rounded-xl" disabled={!!busy} onClick={approve}>
+              {busy === "decide" ? <LoaderCircle className="animate-spin" /> : <Check />} {forced ? "Одобрить всё равно" : "Одобрить"}
+            </Button>
+          )}
+          <Button size="sm" variant="secondary" className="h-9 rounded-xl" onClick={() => setMode(mode === "reject" ? null : "reject")}>Отклонить</Button>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Решение по запросу принимают те, у кого есть право «Подтверждение обучения и выхода».
+        </p>
+      )}
       {mode === "reject" && (
         <ReasonForm kind="reject_request" busy={!!busy} confirm="Отклонить запрос"
                     onSave={(reason) => decide({ approve: false, reason }, "Запрос отклонён")} />

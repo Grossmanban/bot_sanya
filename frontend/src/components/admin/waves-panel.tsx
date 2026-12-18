@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ApiError, api, type Application, type Invitation, type Wave, type WaveCounts, type WaveCandidate,
   type WaveOption } from "@/lib/api";
+import { useCan } from "@/lib/caps";
 import { addDays, dayMonth, plural } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
@@ -52,6 +53,7 @@ function soon(minutes: number): string {
 /** 18.12 (ТЗ онбординга §5): «Приглашения» — the waves on dates. A wave is one message with «Я могу» / «Я не могу» to
  * every chosen candidate; the list follows the delivery and the answers, a wave opens into the lists by the answer. */
 export function WavesPanel({ onDone }: { onDone: () => void }) {
+  const canWaves = useCan("training_waves");
   const { data, reload } = useLoad(() => api.admin.waves(), []);
   const [view, setView] = useState<{ kind: "list" } | { kind: "wave"; id: number } | { kind: "new" }>({ kind: "list" });
   usePolling(reload, (data?.items ?? []).some((w) => w.counts.sending > 0));
@@ -68,7 +70,7 @@ export function WavesPanel({ onDone }: { onDone: () => void }) {
     <section className={card}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-semibold">Приглашения на дату</h3>
-        <Button className="h-10 rounded-xl" onClick={() => setView({ kind: "new" })}><Send /> Новая волна</Button>
+        {canWaves && <Button className="h-10 rounded-xl" onClick={() => setView({ kind: "new" })}><Send /> Новая волна</Button>}
       </div>
       <p className="mt-2 text-sm text-muted-foreground">
         Волна — одно приглашение на дату всем выбранным кандидатам: в боте они отвечают кнопками «Я могу» и «Я не могу».
@@ -147,6 +149,8 @@ function leastLoaded(options: WaveOption[], draft: Record<number, number>): Wave
  *  wave is open — the final choice (ТЗ онбординга §5): whom to take on the date and the trainer for each. Those who
  *  can go by the rating (§6) — the switch returns the pure answer time. */
 function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; onChanged: () => void }) {
+  const canWaves = useCan("training_waves");
+  const canAssign = useCan("training_assign");
   const { data, reload } = useLoad(() => api.admin.wave(id), [id]);
   const { busy, run } = useAction();
   const [byTime, setByTime] = useState(false);
@@ -165,7 +169,7 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
     setTime(data.time ?? "");
     setPlace(data.location ?? "");
     const draft: Record<number, number> = {};
-    if (data.status === "sent" && data.options.length > 0) {
+    if (canWaves && data.status === "sent" && data.options.length > 0) {
       for (const i of data.can.filter((i) => i.active)) draft[i.application_id] = leastLoaded(data.options, draft).id;
     }
     setPicks(draft);
@@ -209,7 +213,8 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
   if (!data) return <Skeleton className="h-64 rounded-3xl" />;
   const c = data.counts;
   const open = data.status === "sent";
-  const canTake = (i: Invitation) => open && i.active && (i.status === "can" || i.status === "invited");
+  const canChoose = open && canWaves;
+  const canTake = (i: Invitation) => canChoose && i.active && (i.status === "can" || i.status === "invited");
   const mine = [...data.can, ...data.waiting].filter((i) => canTake(i) && picks[i.application_id] != null);
   // every trainer with this choice: what is on the date already and what is chosen now
   const load = data.options.map((option) => ({ option, now: mine.filter((i) => picks[i.application_id] === option.id).length }));
@@ -254,7 +259,7 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
               setTrainer: (trainerId: number) => setPicks({ ...picks, [i.application_id]: trainerId }),
               options: data.options,
             } : undefined}
-            onCancel={i.status === "selected" && i.late_answer === "cannot" && !i.ended ? () => setCancel(i.application_id) : undefined}
+            onCancel={canAssign && i.status === "selected" && i.late_answer === "cannot" && !i.ended ? () => setCancel(i.application_id) : undefined}
             form={cancel === i.application_id ? (
               <ReasonForm kind="cancel_training" tone="cancel" busy={!!busy} confirm="Да, отменить обучение"
                           note="Кандидат вернётся в «Ожидают рассмотрения» и сможет попасть на другую дату." onSave={cancelIt} />
@@ -282,9 +287,11 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
                 они заблокировали бота. Приглашение не потеряно.
               </span>
             </p>
-            <Button size="sm" className="h-9 rounded-xl" disabled={!!busy || c.sending > 0} onClick={resend}>
-              {busy === "resend" ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Повторить недоставленным · {c.undelivered}
-            </Button>
+            {canWaves && (
+              <Button size="sm" className="h-9 rounded-xl" disabled={!!busy || c.sending > 0} onClick={resend}>
+                {busy === "resend" ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Повторить недоставленным · {c.undelivered}
+              </Button>
+            )}
           </div>
         )}
         {data.trainers.length > 0 && (
@@ -297,7 +304,7 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
           <p className="mt-2 text-sm text-muted-foreground">Волна закрыта без выбора — на эту дату из неё никто не записан.</p>
         )}
       </section>
-      {open && (
+      {canChoose && (
         <section className={card}>
           <h3 className="font-semibold">Окончательный выбор</h3>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -348,7 +355,12 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
           </div>
         </section>
       )}
-      {group("Я могу", can.filter((i) => i.active), byTime
+      {open && !canWaves && (
+        <p className="px-1 text-xs text-muted-foreground">
+          Окончательный выбор и отправку волн делают те, у кого есть право «Массовые приглашения».
+        </p>
+      )}
+      {group("Я могу", can.filter((i) => i.active), !canChoose ? undefined : byTime
         ? "Сверху — кто ответил раньше. Отметьте галочками, кого берёте."
         : "Сверху — приоритетные анкеты, дальше по рейтингу (опыт, общение, удобные дни, ожидание); при равном — кто ответил раньше. Отметьте галочками, кого берёте.",
         (
@@ -361,9 +373,9 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
               </button>
             ))}
           </div>
-        ), open)}
+        ), canChoose)}
       {group("Я не могу", data.cannot.filter((i) => i.active), "Кандидаты остаются в онбординге — им предложат другую дату.")}
-      {group("Ждут ответа", data.waiting.filter((i) => i.active), undefined, undefined, open)}
+      {group("Ждут ответа", data.waiting.filter((i) => i.active), undefined, undefined, canChoose)}
       {group("Больше не в онбординге", left, "Этим кандидатам напоминания не уходят.")}
       {group("Итог выбора", data.rest, "Выбранным назначено обучение — как при обычном назначении: те же подтверждения и напоминания.")}
       <AlertDialog open={askClose} onOpenChange={(o) => !o && setAskClose(false)}>

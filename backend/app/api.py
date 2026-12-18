@@ -2527,7 +2527,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.get("/admin/team")
     async def admin_team(admin: dict = Depends(admin_user)):
         people = svc.team(conn)
-        if not perms.can(admin, "registrations"):
+        if not perms.can(admin, "candidates_view"):
             people = [u for u in people if u["status"] == "approved"]
         nets = networks.names(conn)
         money = perms.can(admin, "money")
@@ -3969,7 +3969,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {**recruiting.view(conn, a), "avatar_url": media.photo_url(a["user_id"], kind="avatar")}
 
     @api.get("/admin/onboarding")
-    async def admin_onboarding(tab: str = "new", admin: dict = Depends(staff("registrations"))):
+    async def admin_onboarding(tab: str = "new", admin: dict = Depends(staff("candidates_view"))):
         # §2: any active employee may train a candidate (the inviter is put first on each card); 18.11: the
         # owners and the trainers/instructors are marked and sorted first in the picker
         people = [{"id": u["id"], "name": svc.full_name(u), "username": u["username"], "role": perms.role_of(u)}
@@ -3993,7 +3993,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"application": application_out(recruiting.get(conn, app_id))}
 
     @api.get("/admin/onboarding/{app_id}/history")
-    async def admin_onboarding_history(app_id: int, _: dict = Depends(staff("registrations"))):
+    async def admin_onboarding_history(app_id: int, _: dict = Depends(staff("candidates_view"))):
         """18.12 (ТЗ онбординга §15): the unified history of the candidate — one list, newest first."""
         a = recruiting.get(conn, app_id)
         if a is None:
@@ -4001,7 +4001,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"items": candidate_history.items(conn, a)}
 
     @api.get("/admin/onboarding/refresh")
-    async def admin_refresh_list(_: dict = Depends(staff("registrations"))):
+    async def admin_refresh_list(_: dict = Depends(staff("candidates_view"))):
         """18.12 (ТЗ онбординга §8–9): «Актуализация» — whom the request can still go to and how the sent ones stand."""
         return {"pool": [application_out(a) for a in recruiting.refresh_pool(conn)],
                 "items": [application_out(a) for a in recruiting.refresh_listing(conn)],
@@ -4017,7 +4017,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"sent": sent, "counts": counts}
 
     @api.get("/admin/onboarding/{app_id}/trainer-preview")
-    async def admin_trainer_preview(app_id: int, trainer_id: int, _: dict = Depends(staff("registrations"))):
+    async def admin_trainer_preview(app_id: int, trainer_id: int, _: dict = Depends(staff("training_assign"))):
         """§2: what the candidate will get — shown before anything is sent (no accidental sends)."""
         trainer = svc.get_user(conn, trainer_id)
         if trainer is None:
@@ -4025,7 +4025,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"text": notifier.trainer_message_text(trainer)}
 
     @api.post("/admin/onboarding/{app_id}/trainer")
-    async def admin_assign_trainer(app_id: int, body: TrainerBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_assign_trainer(app_id: int, body: TrainerBody, admin: dict = Depends(staff("training_assign"))):
         a, changed, previous = training.assign_trainer(conn, admin, app_id, body.trainer_id, body.idempotency_key)
         if changed:
             delivered = await notifier.trainer_assigned(a, previous, body.send)
@@ -4034,7 +4034,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/trainer-message")
-    async def admin_trainer_message(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+    async def admin_trainer_message(app_id: int, body: KeyOnly, admin: dict = Depends(staff("training_assign"))):
         """§2: send «свяжитесь с тренером» again — a new 48-hour count, the earlier sends stay in the history."""
         a = recruiting.get(conn, app_id)
         if a is None or a["status"] != "scheduled" or not a["trainer_id"]:
@@ -4044,12 +4044,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/timer-reset")
-    async def admin_timer_reset(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+    async def admin_timer_reset(app_id: int, body: KeyOnly, admin: dict = Depends(staff("training_assign"))):
         training.reset_timer(conn, admin, app_id, body.idempotency_key)
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/priority")
-    async def admin_application_priority(app_id: int, body: PriorityBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_application_priority(app_id: int, body: PriorityBody, admin: dict = Depends(staff("training_assign"))):
         """Приоритетное обучение on any questionnaire: the candidate's own toggle or the staff's switch."""
         recruiting.set_priority(conn, admin, app_id, body.on, body.idempotency_key)
         return app_out(app_id)
@@ -4061,7 +4061,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/remind-referrer")
-    async def admin_remind_referrer(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+    async def admin_remind_referrer(app_id: int, body: KeyOnly, admin: dict = Depends(staff("training_assign"))):
         """§2: the inviter is asked to help the candidate reach the trainer."""
         a = recruiting.get(conn, app_id)
         if a is None or not a["referrer_id"] or not a["trainer_id"]:
@@ -4073,7 +4073,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/training")
-    async def admin_training(app_id: int, body: TrainingBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_training(app_id: int, body: TrainingBody, admin: dict = Depends(staff("training_assign"))):
         a, changed, previous = training.schedule(conn, admin, app_id, svc.parse_date(body.date), body.time, body.location,
                                                  body.trainer_id, body.idempotency_key, body.force)
         if changed:
@@ -4094,14 +4094,14 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"application": application_out(a)}
 
     @api.post("/admin/onboarding/{app_id}/cancel-training")
-    async def admin_training_cancel(app_id: int, body: CancelBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_training_cancel(app_id: int, body: CancelBody, admin: dict = Depends(staff("training_assign"))):
         a, changed = training.cancel(conn, admin, app_id, body.reason, body.idempotency_key, body.kind)
         if changed:
             notifier.spawn(notifier.training_cancelled(a))
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/start-training")
-    async def admin_training_start(app_id: int, body: StartBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_training_start(app_id: int, body: StartBody, admin: dict = Depends(staff("training_confirm"))):
         a, changed = training.start(conn, admin, app_id, body.idempotency_key, body.network_id, body.instructor_id)
         if changed:
             notifier.spawn(notifier.internship_started(a))
@@ -4111,7 +4111,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/cancel-ack")
-    async def admin_training_continue(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+    async def admin_training_continue(app_id: int, body: KeyOnly, admin: dict = Depends(staff("training_assign"))):
         training.ack_cancellations(conn, admin, app_id, body.idempotency_key)
         return app_out(app_id)
 
@@ -4123,20 +4123,20 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"application": application_out(a)}
 
     @api.post("/admin/onboarding/{app_id}/contact")
-    async def admin_application_contact(app_id: int, body: ContactBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_application_contact(app_id: int, body: ContactBody, admin: dict = Depends(staff("training_assign"))):
         a = recruiting.contact(conn, admin, app_id, body.manager)
         notifier.spawn(notifier.application_contact(a))
         return {"application": application_out(a)}
 
     @api.post("/admin/onboarding/{app_id}/internship")
-    async def admin_internship(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+    async def admin_internship(app_id: int, body: KeyOnly, admin: dict = Depends(staff("training_confirm"))):
         a, changed = recruiting.start_internship(conn, admin, app_id, body.idempotency_key)
         if changed:
             notifier.spawn(notifier.internship_started(a))
         return {"application": application_out(a)}
 
     @api.post("/admin/onboarding/{app_id}/stage")
-    async def admin_stage(app_id: int, body: StageBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_stage(app_id: int, body: StageBody, admin: dict = Depends(staff("training_confirm"))):
         """Stage 1 is «Принять в команду» (§6): the internship is counted and the main group invitation goes out."""
         before = recruiting.progress(conn, recruiting.get(conn, app_id) or {"status": None})
         a, tx, changed = recruiting.confirm_stage(conn, admin, app_id, body.stage, body.counted, body.bonus,
@@ -4148,7 +4148,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"application": application_out(a)}
 
     @api.post("/admin/onboarding/{app_id}/internship-units")
-    async def admin_internship_units(app_id: int, body: InternshipUnits, admin: dict = Depends(staff("registrations"))):
+    async def admin_internship_units(app_id: int, body: InternshipUnits, admin: dict = Depends(staff("training_confirm"))):
         """18.11: the owner corrects the internship's paid counter by hand; reaching the target closes it."""
         a, closed = recruiting.set_internship_units(conn, admin, app_id, body.units, body.idempotency_key)
         if closed:
@@ -4157,7 +4157,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"application": application_out(a), "closed": closed}
 
     @api.post("/admin/training-requests/{request_id}/decide")
-    async def admin_training_decide(request_id: int, body: DecideBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_training_decide(request_id: int, body: DecideBody, admin: dict = Depends(staff("training_confirm"))):
         """«Ожидает согласования»: the same decision as the buttons in the bot."""
         payload = {k: v for k, v in body.model_dump(include={"date", "time", "location", "trainer_id", "force"}).items() if v}
         req, changed, effect = training.decide(conn, admin, request_id, body.approve, body.reason,
@@ -4201,8 +4201,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return user
 
     def day_reader(user: dict = Depends(current_user)) -> dict:
-        """18.12 (ТЗ онбординга §4): «Обучающие на дату» — who leads the onboarding or has «Обучение»."""
-        if not (perms.can(user, "registrations") or training.has_access(conn, user)):
+        """18.12 (ТЗ онбординга §4): «Обучающие на дату» — who may look at the candidates or has «Обучение»."""
+        if not (perms.can(user, "candidates_view") or training.has_access(conn, user)):
             raise svc.ServiceError("Недостаточно прав", 403, "forbidden")
         return user
 
@@ -4212,34 +4212,34 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return training.day_view(conn, day or None)
 
     @api.put("/admin/training-day")
-    async def admin_training_day(body: TrainingDayBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_training_day(body: TrainingDayBody, admin: dict = Depends(staff("training_assign"))):
         """18.12: mark the trainers ready for the date (with the recommended number of candidates)."""
         return training.set_day(conn, admin, body.date, [(t.id, t.recommended) for t in body.trainers], body.idempotency_key)
 
     # 18.12 (ТЗ онбординга §5): invitations on a date — «волна»: the new one's material, sending, answers, the repeat
 
     @api.get("/admin/training-waves")
-    async def admin_waves(_: dict = Depends(staff("registrations"))):
+    async def admin_waves(_: dict = Depends(staff("candidates_view"))):
         """The waves — the latest first, each with its counters and trainers."""
         return {"items": waves.listing(conn)}
 
     @api.get("/admin/training-waves/new")
-    async def admin_wave_new(date: str = "", _: dict = Depends(staff("registrations"))):
+    async def admin_wave_new(date: str = "", _: dict = Depends(staff("candidates_view"))):
         """The material of a new wave: who fits the date (and who is invited on it already), the trainers of the
         date, the time and the place of the last wave."""
         return waves.wizard(conn, date or None)
 
     @api.get("/admin/training-waves/preview")
-    async def admin_wave_preview(date: str, time: str = "", location: str = "", _: dict = Depends(staff("registrations"))):
+    async def admin_wave_preview(date: str, time: str = "", location: str = "", _: dict = Depends(staff("candidates_view"))):
         """The message as the candidate will read it."""
         return {"text": waves.preview_text(conn, svc.parse_date(date).isoformat(), time or None, location or None)}
 
     @api.get("/admin/training-waves/{wave_id}")
-    async def admin_wave(wave_id: int, _: dict = Depends(staff("registrations"))):
+    async def admin_wave(wave_id: int, _: dict = Depends(staff("candidates_view"))):
         return waves.wave_view(conn, wave_id)
 
     @api.post("/admin/training-waves")
-    async def admin_wave_send(body: WaveBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_wave_send(body: WaveBody, admin: dict = Depends(staff("training_waves"))):
         """«Отправить»: the wave is written at once; the messages go out one by one in the background, and what
         Telegram said about each is recorded (the screen follows it)."""
         wave, chosen, created = waves.create(conn, admin, body.date, body.time, body.location, body.candidates,
@@ -4249,7 +4249,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"wave": wave, "queued": len(chosen) if created else 0}
 
     @api.post("/admin/training-waves/{wave_id}/resend")
-    async def admin_wave_resend(wave_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+    async def admin_wave_resend(wave_id: int, body: KeyOnly, admin: dict = Depends(staff("training_waves"))):
         """«Повторить недоставленным»: those the bot could not write to get their invitation again."""
         chosen = waves.resend(conn, admin, wave_id, body.idempotency_key)
         if chosen:
@@ -4257,7 +4257,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"queued": len(chosen), "wave": waves.wave_view(conn, wave_id)}
 
     @api.post("/admin/training-waves/{wave_id}/select")
-    async def admin_wave_select(wave_id: int, body: WaveSelectBody, admin: dict = Depends(staff("registrations"))):
+    async def admin_wave_select(wave_id: int, body: WaveSelectBody, admin: dict = Depends(staff("training_waves"))):
         """«Сформировать список»: the final choice — everything is written at once; the messages (the assignment to
         the chosen, «мест не хватило» to the rest) go out one by one in the background."""
         wave, taken, rest, created = waves.select(conn, admin, wave_id, body.time, body.location,
@@ -4268,7 +4268,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"wave": wave, "queued": len(taken) + len(rest) if created else 0}
 
     @api.post("/admin/training-waves/{wave_id}/close")
-    async def admin_wave_close(wave_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+    async def admin_wave_close(wave_id: int, body: KeyOnly, admin: dict = Depends(staff("training_waves"))):
         """«Закрыть без выбора»: nobody is scheduled; those who agreed learn that the date is closed."""
         wave, rest, closed = waves.close(conn, admin, wave_id, body.idempotency_key)
         if closed:

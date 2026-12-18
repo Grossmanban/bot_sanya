@@ -1228,6 +1228,11 @@ function Grants({ user, onUpdated }: { user: User; onUpdated: (u: User) => void 
     }
   };
   if (!catalog) return <Skeleton className="mt-4 h-24 rounded-2xl" />;
+  // 18.12 (ТЗ онбординга §16): a right implied by an already granted wider one (e.g. «Кандидаты — просмотр» through
+  // «Назначение обучения» or «Онбординг») shows as on and names the wider toggle; turning the wider one off frees it
+  const byTitle = (cap: Capability) => catalog.items.find((i) => i.capability === cap)?.title ?? cap;
+  const impliedBy = (cap: Capability) =>
+    catalog.items.filter((i) => i.capability !== cap && state.includes(i.capability) && i.implies.includes(cap));
   return (
     <div className="mt-4 rounded-2xl bg-muted/50 px-4 py-3">
       <div className="flex items-center justify-between gap-2">
@@ -1238,7 +1243,7 @@ function Grants({ user, onUpdated }: { user: User; onUpdated: (u: User) => void 
       <div className="mt-2 space-y-2">
         {catalog.groups.map((group) => {
           const items = catalog.items.filter((i) => i.group === group);
-          const granted = items.filter((i) => state.includes(i.capability)).length;
+          const granted = items.filter((i) => state.includes(i.capability) || impliedBy(i.capability).length > 0).length;
           const isOpen = open[group] ?? granted > 0;
           return (
             <div key={group} className="rounded-xl bg-background/60">
@@ -1252,19 +1257,28 @@ function Grants({ user, onUpdated }: { user: User; onUpdated: (u: User) => void 
               </button>
               {isOpen && (
                 <div className="space-y-2.5 px-3 pb-3">
-                  {items.map((item) => (
-                    <label key={item.capability} className="flex cursor-pointer items-center gap-3">
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[15px]">
-                          {item.title}
-                          {item.danger && <span className="ml-1.5 text-xs text-destructive">опасное</span>}
+                  {items.map((item) => {
+                    const via = impliedBy(item.capability);
+                    const on = state.includes(item.capability) || via.length > 0;
+                    return (
+                      <label key={item.capability} className={cn("flex items-center gap-3", via.length === 0 && "cursor-pointer")}>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[15px]">
+                            {item.title}
+                            {item.danger && <span className="ml-1.5 text-xs text-destructive">опасное</span>}
+                          </span>
+                          <span className="block text-xs text-muted-foreground">{item.hint}</span>
+                          {via.length > 0 && (
+                            <span className="block text-xs font-medium text-primary/80">
+                              Включено через «{via.map((x) => byTitle(x.capability)).join("», «")}»
+                            </span>
+                          )}
                         </span>
-                        <span className="block text-xs text-muted-foreground">{item.hint}</span>
-                      </span>
-                      <Switch checked={state.includes(item.capability)} disabled={!!busy}
-                              onCheckedChange={(v) => (v && item.danger ? setConfirm(item) : flip(item, v))} />
-                    </label>
-                  ))}
+                        <Switch checked={on} disabled={!!busy || via.length > 0}
+                                onCheckedChange={(v) => (v && item.danger ? setConfirm(item) : flip(item, v))} />
+                      </label>
+                    );
+                  })}
                 </div>
               )}
             </div>
