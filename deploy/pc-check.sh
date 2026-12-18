@@ -63,7 +63,10 @@ else
     || git -C "$ROOT" bundle create -q "$WORK/snap.bundle" "$REF"
 fi
 "${SCP[@]}" "$WORK/snap.bundle" "$PC:$PC_REPO/pc-check.bundle" || die "не получилось передать снимок на ПК"
-"${SSH[@]}" "git -C $PC_REPO fetch -q pc-check.bundle $REF && git -C $PC_REPO checkout -q --detach FETCH_HEAD && del /q $PC_REPO/pc-check.bundle" \
+# пути для cmd.exe — с обратными наклонными: «del /q C:/Users/…» принимает /Users за ключ команды и падает.
+# Бандл удаляется до переключения: не переключился клон — файл всё равно не остаётся. chcp 65001 — ответы cmd по-русски в UTF-8.
+pc_win="${PC_REPO//\//\\}"
+"${SSH[@]}" "chcp 65001 >nul && git -C $PC_REPO fetch -q pc-check.bundle $REF && del /q ${pc_win}\\pc-check.bundle && git -C $PC_REPO checkout -q --detach FETCH_HEAD" \
   || die "ПК не смог переключиться на снимок (сборочный клон занят или в нём есть незакоммиченные правки)"
 
 say "Проверки на ПК"
@@ -76,7 +79,7 @@ else
   remote="\"C:\Program Files\Git\bin\bash.exe\" -lc \"cd /$pc_unix && if [ -f ~/.local/bin/bot-check ]; then bash ~/.local/bin/bot-check all; else echo NO_BOT_CHECK; exit 3; fi\""
   need_bot_check=1
 fi
-"${SSH[@]}" "cd /d $PC_REPO && $remote"
+"${SSH[@]}" "chcp 65001 >nul && cd /d $PC_REPO && $remote"
 rc=$?
 [ "$rc" -ne 3 ] || [ "${need_bot_check:-}" != 1 ] || die "в снимке нет deploy/check.sh, а на ПК не установлена команда bot-check. Один раз на ПК: mkdir -p ~/.local/bin && cp deploy/bot-check deploy/bot-check.cmd ~/.local/bin/"
 say "Проверки на ПК: $([ "$rc" -eq 0 ] && echo пройдены || echo "НЕ пройдены (код $rc)")"
