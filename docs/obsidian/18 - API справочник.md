@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-16 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-18 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -20,7 +20,7 @@
 | `POST /api/register` | анкета кандидата |
 | `GET /api/me/referrals` · `/qr` | реферальная ссылка (TTL, секунды), QR SVG, список приглашённых; 19.11: у каждого `hidden` и `bonuses [{stage, amount, paid, status}]` — бонус «ждёт выплаты» (`active`) / «выплачен» (`offset`), статус меняет только выплата |
 | `POST /api/me/referrals/{app}/hide` | 19.11: `{on}` — пригласивший скрывает своего реферала из списка (чужой — 403 `forbidden`) |
-| `PATCH /api/me/work-status` | «Работаю/Не работаю» (18.11: сам сотрудник больше не переключает — 403; персонал свой статус меняет) |
+| `PATCH /api/me/work-status` | «Работаю/Не работаю» (18.11: сам сотрудник не переключает — 403; персонал свой статус меняет) |
 | `PATCH /api/me/notifications` | включить/выключить напоминания |
 | `POST /api/profile-link` | карточка человека без username (в чат с ботом) |
 | `GET /api/points` | справочник точек; 24.11: каждая несёт `bonus {tiers: [{from, amount}], days: [0..6]}` (пустые `tiers` — надбавки нет); 11.12: `capacity_days {"6": 1}` — лимиты людей по дням недели |
@@ -230,12 +230,12 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `POST /api/admin/payouts/parse-photo?network_id=` (18.11: raw-картинка ведомости → строки с сопоставлением; 409 `ocr_not_configured`) ·
 продуктовые выплаты `POST /api/admin/alice/payout/preview|commit`.
 
-## Админ: финансы владельца (11.12, ТЗ финансовой системы — [[28 - Финансы владельца]])
+## Админ: финансы владельца (11.12 — [[28 - Финансы владельца]])
 
 Префикс `/api/admin/finance`, право `finance` — **только владелец** (грантом не выдаётся; грант `finance`
 игнорируется даже при прямой записи в `user_grants`). **Чтение всегда возвращает настоящие данные**, в каждом
 списке поле `enabled`; изменяющие при выключенной системе — 409 `finance_disabled` + `idempotency_key` (кроме настроек).
-**Контракт списков** (правки 11.12): `limit` (по умолчанию 50, максимум 200 — большее обрезается), `offset`
+**Контракт списков**: `limit` (по умолчанию 50, максимум 200 — большее обрезается), `offset`
 (по умолчанию 0), ответ `{"items": [...], "total": N, "enabled": true|false}`, `total` — по всем строкам фильтра;
 суммы (`sums`) — по всем строкам фильтра, не по странице; у задач `status=open` — открытые (pending+partial).
 **Ключ идемпотентности, занятый другим действием** (фонда или чужого модуля), — 409 `idempotency_key_reused`.
@@ -308,7 +308,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 Ответ действий — `{duel}` или `{duel, changed}`. `GET /api/admin/pending`: ключ `duels_pending`. Каталог грантов
 `GET /api/admin/grants-catalog`: `duels` («Дуэли — может устраивать»), `duels_all` («Дуэли — вся команда»), `all_people`
-переименован в «События и цели — вся команда». События журнала: `DUEL_CREATED`, `DUEL_ACCEPTED`, `DUEL_DECLINED`,
+— «События и цели — вся команда». События журнала: `DUEL_CREATED`, `DUEL_ACCEPTED`, `DUEL_DECLINED`,
 `DUEL_CANCELLED`, `DUEL_ENTRY`, `DUEL_ENTRY_CONFIRMED`, `DUEL_ENTRY_REJECTED`, `DUEL_FINISHED`, `DUEL_STAKE`, `DUEL_TRANSFER`.
 
 ## Админ: онбординг и обучение
@@ -325,7 +325,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 **10.12:** `start-training` открывает доступ к приложению И сразу начинает стажировку (`training.start` →
 `recruiting._internship_begin`, одна транзакция; кандидату уходит приветствие стажировки); одобрение запроса `start`
 делает то же. `internship` — ручной запуск для легаси-стадии «Обучение начато» (доступ выдан до 10.12, стажировка нет);
-kind запроса `internship` остался для уже висящих запросов — тренерская кнопка убрана.
+kind запроса `internship` — для уже висящих запросов; тренерской кнопки нет.
 
 Аналитика (10.12): `GET/POST /api/admin/analytics/requests?from=&to=` — «Запрошено/Выдано/Недобор» за период
 (запрос автоматом из смен; POST `{date_from, date_to, issued, idempotency_key}` сохраняет выдачу, 422 `bad_issued`;
@@ -373,7 +373,7 @@ kind запроса `internship` остался для уже висящих з�
 Настройки: `GET/PATCH /api/admin/settings` · `GET/POST/PATCH /api/admin/reasons(/{id})` · `GET/PUT /api/admin/texts/{key}` ·
 `GET/PUT/DELETE /api/admin/header-title` (10.12: в ответе `image_url` — картинка шапки или null) ·
 `POST /api/admin/header-image` (raw-тело картинки, PNG/JPEG/WebP до 5 МБ; 413 `too_large`, 415 `bad_image`) ·
-`DELETE /api/admin/header-image` · `GET /api/media/header?v=…` (хотфикс 10.12: стабильный URL, `v` — 8 знаков sha256(file_id), сверяется с текущим; замена картинки меняет URL, старая ссылка — 403; кэш `public, max-age=31536000, immutable` — холодное открытие берёт шапку из кэша браузера; подпись exp не нужна, картинка общая для всех) ·
+`DELETE /api/admin/header-image` · `GET /api/media/header?v=…` (стабильный URL, `v` — 8 знаков sha256(file_id), сверяется с текущим; замена картинки меняет URL, старая ссылка — 403; кэш `public, max-age=31536000, immutable` — холодное открытие берёт шапку из кэша браузера; подпись exp не нужна, картинка общая для всех) ·
 `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
 Публичное: `GET /api/call?tel=+7…&name=…` (10.12: страница звонка для клиентов, которые глотают tel:-нажатие, —
 большая кнопка «Позвонить» (Safari разрешает tel: только по явному нажатию) + автопереход для других браузеров;
@@ -391,7 +391,7 @@ kind запроса `internship` остался для уже висящих з�
 {status, norm, min_activity, min_total, protected, quality_max, opens_instructor}, `instructor_from`,
 `instructor_request`, `can_apply_instructor`, `is_employee`) · `GET /api/ladder/me/history?period=week|month|all`
 (статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей) ·
-**16.12 (ТЗ заказчика)**: `POST /api/ladder/instructor-request` `{idempotency_key}` — заявка на инструкторство
+**16.12**: `POST /api/ladder/instructor-request` `{idempotency_key}` — заявка на инструкторство
 (только сотрудник, статус не ниже `ladder_instructor_from`, одна живая: 409 `status_low` / `bad_role` / `pending`) ·
 `POST /api/ladder/instructor-request/cancel` — отозвать свою pending (409 `no_pending`) ·
 `GET /api/admin/instructor-requests` и `POST /api/admin/instructor-requests/{id}/decide` `{approve, reason?, idempotency_key}` —
@@ -429,7 +429,7 @@ kind запроса `internship` остался для уже висящих з�
 (409 `condition_not_met`; награда LP — ручная операция) · `POST /api/admin/achievement-claims/{id}/revoke` `{key}`
 (10.12: отзыв выданного, 409 `not_confirmed`; награда LP списывается из бонусных) ·
 `GET /api/ladder/user/{id}/achievements` (10.12: подтверждённые достижения человека для шторки из рейтинга;
-хотфикс 10.12: открыт и при защите лидерборда — защита закрывает Telegram-переход, а не просмотр достижений;
+открыт и при защите лидерборда — защита закрывает Telegram-переход, а не просмотр достижений;
 при `hide_names` имя анонимное «Сотрудник №N») · `GET /api/media/achievement/{id}?exp&sig`
 (своя картинка достижения, кэш 5 мин). Счётчик `pending`: `achievement_claims`.
 `GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`. Счётчики `pending`: `ladder_promotions`,
@@ -437,118 +437,5 @@ kind запроса `internship` остался для уже висящих з�
 
 ## История изменений
 
-- 2026-12-11 (хотфикс правки) — `POST /admin/broadcasts/{id}/edit` принимает `media_file_id`/`media_kind` (заменить/добавить/убрать вложение при правке отправленного); статусы прочтения в квитанциях честные (`read_at` только по «Ознакомился»/ответу) — [[16 - Рассылки]].
+История изменений вынесена отдельной страницей — [[История 18 - API справочник]]; новые записи пишутся туда, сверху.
 
-- 2026-12-11 (доработки опросов, миграция 81) — `PATCH /admin/broadcasts/{id}/poll` (правка, version/has_votes/stale), `POST …/poll/visibility|delete|remind`, `POST /admin/broadcasts/{id}/edit|delete-sent` (правка/удаление отправленного, окно 48 ч); PollDraft += кастомный срок (`deadline_value`/`deadline_unit`) и награды викторины (`reward_*`/`penalty_*`); квитанции и `/poll` несут `window` и `non_voters` — [[29 - Опросы]].
-- 2026-12-11 (вторая машина, этап 2 ТЗ финансовой системы) — путь в описании `contacts_reminder` приведён к новым группам
-  «Настроек» («Настройки → Тексты и шаблоны → Тексты сообщений»); маршруты не менялись — [[22 - Настройки приложения]].
-- 2026-12-11 (миграция 80) — достижения: `AchievementBody.unique` (уникальное скрыто полностью до получения); смена `reward.lp` в `PATCH /admin/achievements/{id}` сверяет награду у уже выданных в обе стороны (доначисление/вычет разницы, вычет только бонусных); `GET /ladder/me/achievements` — уникальные неполученные скрыты, каталог по возрастанию редкости (секретные-заглушки внизу) — [[24 - LADDER (статусы, LP, достижения)]].
-
-- 2026-12-11 (хотфикс) — `POST /api/admin/ladder/{uid}/delete-history/{hid}` `{key}` (только владелец): удаление записи истории статусов (чистка тестовых присвоений, чтобы условие «достигнут статус» перестало выполняться); текущий статус человека не меняется — [[24 - LADDER (статусы, LP, достижения)]].
-
-- 2026-12-11 — опросы в рассылке: `POST /api/admin/broadcasts` с `poll`, `GET/POST /api/admin/broadcasts/{id}/poll[/close]`, блок `poll` в квитанциях и `poll_*` в списке, превью в `test`; участнику `GET /api/polls`, `GET /api/polls/{id}`, `POST …/vote`, `POST …/suggest`; `GET /api/me` → `polls` — [[29 - Опросы]].
-- 2026-12-11 (вторая нейронка, правки после проверки, «Финансы владельца») — контракт списков (limit 50/макс 200,
-  offset, total, enabled, status=open), новый код `idempotency_key_reused` (чужой ключ — 409), чтение при выключенной
-  системе всегда настоящее, строгие целые в телах, экспорт со строкой аудита, фото чека — проверки до приёма —
-  [[28 - Финансы владельца]].
-- 2026-12-11 — `POST /api/admin/team/{uid}/limits-history` — тумблер «Показывать объём прошлых дней» (`users.limits_history`, миграция 78, право `work_status`, себе — можно); `public_user.limits_history`; `GET /api/schedule/week` → `limits.show_history` и `limit`/`done` прошедших дней при включённом тумбле (даже при `show_numbers=false`).
-- 2026-12-11 (вторая нейронка, «Финансы владельца») — новый раздел `/api/admin/finance/*` (право `finance` только
-  владельца) и `/api/media/fund-expense/{id}/{index}`: сводка, настройки, источники, распределение, начисления,
-  задачи пополнения, журнал, корректировки, расходы с возвратами и фото чеков, подкатегории, сверки, аудит,
-  Excel-экспорт — [[28 - Финансы владельца]].
-- 2026-12-11 (вторая машина, точки) — `GET /api/admin/points` отвечает `{items, auto_rating}` с карточкой точки
-  (`created_days, outings_30, people_30, rank_30, rating, auto, effective, hints, facts`, `capacity_days`); `rating` / `capacity_days`
-  в `POST` и `PATCH`; новый `GET /api/admin/points/{id}/stats`; `capacity_today`, `rating`, `auto_rating` в
-  `GET /api/admin/assign`; `points_limit` в `days[]` недели ([[04 - Смены и график]]).
-- 2026-12-11 (вторая машина, «Дуэль») — сотруднику: `GET /api/duels`, `GET /api/duels/{id}`,
-  `POST /api/duels/{id}/accept|decline|entries`, `GET /api/media/duel/{id}`, `GET /api/media/duel_entry/{id}`, поле `duels`
-  в `GET /api/me`; руководителю: `GET/POST /api/admin/duels`, `POST /api/admin/duel-entries/{id}/review`,
-  `POST /api/admin/duels/{id}/cancel|stake`, ключ `duels_pending`; карточка дуэли (`duels.view`) — [[27 - Дуэли]].
-- 2026-12-10 (вечер, налог v2) — `lazy-history`: дни по правилу своего дня (v2 — ниже порога ИЛИ запроса), поле
-  `tolerance`; настройка `lazy_day_tolerance` (percent 0–100, по умолчанию 5, право `money`) в `PATCH /admin/settings`;
-  копилка считается с границей `raw:lazy_rule_v2_since` (миграция 73) — [[06 - Финансы, ставки и вычеты]].
-- 2026-12-10 (вторая машина) — события: третий вид `raffle` («Колесо удачи»), состав `audience` и `raffle_auto_min`
-  в теле события; `POST /api/admin/events/{id}/raffle/invite|spin|bonus`; блок `raffle` и новые поля `leaderboard`/`my`
-  (`elapsed_min`, `pace`, `participants`, `summary`, `server_now`, `audience`); пока колесо крутится, победитель не выдаётся
-  ([[14 - Цели и события]]).
-- 2026-12-10 (вторая машина, норма выходов) — `GET /api/schedule/week`: поле `norm` — индикатор «Норма выходов»
-  (`required, done, left, days_left, state, personal` или `null`), считается по правилу понедельничной проверки.
-- 2026-12-10 (вторая машина, упрощения) — `GET /api/schedule/week`: поле `last_shift` (шаблон новой записи «как в прошлый
-  раз»); `GET /api/ladder/leaderboard?network=true` — рейтинг своей сети, в ответе `network` и `can_network`.
-- 2026-12-10 (вторая машина, деньги) — изменение штрафа или суммы окончательной отмены, которые уже удержаны выплатой или
-  погашены, — 409 `fine_taken` с подсказкой; `payouts.edit`/`annul` возвращают факту сниженное выплатой значение и приводят
-  его к новой оплаченной сумме (`FACT_RESTORED_BY_PAYOUT`), события `TX_PARTIAL` (съеденная выплатой часть долга) и
-  `LOCATION_BONUS_WITHDRAWN` (надбавка снята при возврате отчёта на доработку или штрафе) — [[06 - Финансы, ставки и вычеты]], [[07 - Выплаты и реквизиты]].
-- 2026-12-10 (вторая машина, контакты и «Обзвон») — новые маршруты `GET/POST /api/me/contacts`, `GET/PUT /api/admin/users/{uid}/contacts`,
-  `GET /api/admin/call-list`, `POST /api/admin/call-list/{uid}/call|result|schedule|ask-number`, `GET /api/admin/call-list/{uid}/history`;
-  `GET /api/admin/team` читает состояния, анкеты и доступ к обучению одним проходом по команде; `GET /api/admin/profile-requests`
-  доступен и держателю `contacts`.
-- 2026-12-10 (ночь) — `GET /api/me`: поле `festive_theme` — включён ли «новогодний» тумблер владельца (настройка
-  `festive_theme`, снег поверх экранов приложения).
-- 2026-12-10 (ночь) — `GET /api/ladder/leaderboard`: в каждой строке поле `mine` (строка самого смотрящего).
-- 2026-12-09 — `POST /api/admin/team/{uid}/assign-exempt` — тумблер «Не показывать в распределении» (`users.assign_exempt`, миграция 63); `public_user.assign_exempt`.
-- 2026-12-09 — `POST /api/admin/team/{uid}/rating-exempt` — тумблер «Не учитывать в рейтинге» (`users.rating_exempt`, миграция 64); `public_user.rating_exempt`; скрытые исключены из `ladder.overview`.
-- 2026-12-09 — `POST /api/admin/payouts/preview`: штуки ручной выплаты (`entered_units`, командный объём) считаются от суммы после вычета долгов этой выплаты, округление вниз; штраф в единицах после выплаты создаёт связанный вычет тренеру/инструктору — [[06 - Финансы, ставки и вычеты]].
-- 2026-12-09 — `POST /api/admin/lazy-pool/reset-user` `{user_id, idempotency_key}` (право `money`) — точечный сброс копилки налога на лень, ответ `{since, user_id}`; `GET /api/admin/finances/summary` и `GET /api/admin/finances?user_id=` несут `lazy_pool` (в summary люди с копилкой присутствуют и без долгов).
-- 2026-12-09 — `GET /api/admin/lazy-history?user_id=` (право `money`) — история налога на лень с причинами `{user_id, threshold, pool, days[]}`; ручная выплата применяет налог первым (`pieces_pay` после налога, `lazy_units` списывается), `entered_units` — целые штуки из суммы; строки preview несут `network_id/instructor_id` для группировки.
-- 2026-12-09 — аналитика: `person.underwork` `{days, shortfall, items[]}` и `team.people[].underwork_days` — недоработки при полном объёме (выдано команде ≥ запрошенного, факт < личного запроса); лист «Недоработки» в Excel-экспорте.
-- 2026-12-09 — аналитика: `GET /api/admin/analytics/people|person|series|team|bounds|trends` (право `analytics`), `POST /api/admin/analytics/quality|export` (качество по неделям; Excel-экспорт анализа), series — динамика, team — команда/дни недели/проблемные, bounds — первые дни хранения, trends — тренд по неделям — [[25 - Аналитика сотрудников]].
-- 2026-12-09 — у устаревшей подписи свой код: 401 `init_data_expired` (`InitDataError.reason`), остальное — как прежде, 401 `unauthorized`.
-- 2026-12-09 — `POST /api/admin/shifts/{id}/review-fine` — штраф при проверке без закрытия отчёта (source `review_fine`).
-- 2026-12-09 — `POST /api/admin/payouts`: `notify`/`notify_all`; `POST /api/admin/broadcasts/{id}/retry` — повтор недоставленных.
-- 2026-12-01 — LADDER (этап 1): эндпоинты статусов/LP/рекомендаций/исключений/шаблонов, `ladder_enabled` в me,
-  `ladder_status`/`lp_total` в user — [[24 - LADDER (статусы, LP, достижения)]].
-- 2026-11-17 — страница создана по всем маршрутам коммита `78c73da`.
-- 2026-11-18 — добавлен `POST /api/admin/team/{uid}/grants` (личные разрешения), поле `grants` в user.
-- 2026-11-30 — гранты гранулярные: тело `{grants: {capability: bool}}`, ответ-список, `GET /admin/grants-catalog`;
-  видимость списков по capability (`visible/visible_ids`), справочники людей/сетей и профиль — держателю любого гранта.
-- 2026-11-18 — превью/коммит выплат: `manual`/`amounts`/`included`/`amount`; новый `POST /api/admin/lazy-pool/reset`.
-- 2026-11-18 — добавлен `POST /api/admin/payouts/parse-photo` («Заполнить по фото»), флаг `ocr` в списке выплат.
-- 2026-11-18 — `GET /api/admin/team`: держателю `money` приходит `lazy_pool` (копилка налога на лень, шт.).
-- 2026-11-18 — `POST /api/admin/team/{uid}/work-status`: «Работаю» переключают только начальники; `PATCH /api/me/work-status`
-  самим сотрудником — 403.
-- 2026-11-18 — `POST /api/admin/onboarding/{app}/internship-units`; `GET /api/admin/pending`: `no_network`;
-  `GET /api/admin/onboarding`: `role` в списке тренеров.
-- 2026-11-18 — `GET /api/admin/broadcasts`: в `people` флаги `shift_today`/`shift_tomorrow`; аудитории `shift_today`/`shift_tomorrow` в `POST`.
-- 2026-11-18 — `POST /api/admin/finances/pieces`: вычет всегда по базовой ставке сотрудника (личная/общая), в долю
-  добавлен инструктор человека.
-- 2026-11-18 — «Алиса»/«Яндекс Плюс» выключены (`products.PRODUCTS_ENABLED = False`): `/api/work*`, `/api/admin/alice*`,
-  `/api/admin/team/{uid}/products` и продуктовые штрафы отвечают `409 products_disabled`; `GET /api/me` отдаёт
-  `products_enabled`.
-- 2026-11-19 — `POST /api/admin/broadcasts`: `ack_deadline_min`/`ack_fine_units` (срок отметки + автноштраф);
-  `GET /api/admin/broadcasts(/​{id})`: `ack_deadline_at`, `fined`, `fined_at`.
-- 2026-11-19 — `POST /api/register`: `priority`; `POST /api/admin/onboarding/{app}/priority` (`{on}`);
-  в анкетах `priority` и `waiting`, `GET /api/me`: `application.priority`.
-- 2026-11-19 — `POST /api/admin/team/{uid}/rates`: `fines_exempt` («без штрафов», миграция 49); ответ несёт
-  `cleared {violations, no_shows}`; в людях `GET /api/admin/team` и `public_user` — `fines_exempt`.
-- 2026-11-19 — `POST /api/admin/onboarding/{app}/hide` («Скрыть/Вернуть», миграция 50); в анкетах `hidden`;
-  в `GET /api/admin/onboarding` вкладка `done` без заблокированных, счётчики вкладок — без скрытых и
-  заблокированных; «Стажировки на проверку» (`GET /api/admin/pending`) не считает завершённые стажировки.
-- 2026-11-19 — `POST /api/me/referrals/{app}/hide` (миграция 51, `applications.ref_hidden_at`); в
-  `GET /api/me/referrals` у каждого — `hidden` и `bonuses [{stage, amount, paid, status}]`.
-- 2026-11-19 — единый формат имён «Фамилия Имя О.»: `public_user` несёт `name` (сервер собирает из
-  `last_name + first_name + инициал` — у анкетных «Имя Отчество» лежит в `first_name`, у старых — отчество в
-  `middle_name`); анкеты (`GET /api/admin/onboarding`, «Ожидает согласования») и «Мои рефералы» отдают
-  «Фамилия Имя О.» из сырого текста анкеты; все списки на `svc.full_name` — тот же формат.
-- 2026-11-19 — `POST /api/admin/team/{uid}/hide` `{on}` (миграция 52): «Скрыть»/«Вернуть» заблокированного;
-  `GET /api/admin/users` скрытых не отдаёт. Хотфикс выплат: в ручном режиме `pieces_pay` = введённой сумме,
-  `lazy_units` = 0 — копилка налога на лень не режет ручную сумму и не списывается ею.
-- 2026-11-24 — хотфикс выплат: в строках `POST /api/admin/payouts/preview` — `open_debts` (активные вычеты и
-  штрафы, старыми первыми); мастер вычитает их из вписанной суммы живьём, без «Пересчитать».
-- 2026-11-24 — «Надбавка за точку» и «Распределение по точкам»: `bonus` в точках (`GET /api/points`, `/api/admin/points`),
-  `location_bonus` в карточке смены, `assign_points` в грантах, `pricing.point_locked` в `GET /api/me`, `location: null`
-  в сменах; новые `GET/POST /api/admin/assign`, `POST /api/admin/assign/notice`; `kind` у шаблонов; `/api/admin/points`
-  дописан в справочник (раньше не был описан).
-- 2026-11-30 — мастер выплат: `show_blocked` в `POST /api/admin/payouts/preview` (показать заблокированных,
-  по умолчанию `false`), `blocked` в строке; фиксация/правка принимают отмеченного заблокированного.
-- 2026-12-01 — `POST /api/admin/team/{uid}/delete` (право `delete_accounts`): полное удаление аккаунта;
-  `hide` работает для любого принятого (включая владельца владельцем), разблокировка скрытие не снимает;
-  скрытые исключены из рассылок, напоминаний, мастера выплат и пикеров.
-- 2026-12-01 — `POST /api/admin/team/{uid}/schedule-exempt` («Не требовать график», миграция 55, `schedule_exempt`
-  в карточках); `user_ids` в `POST /api/admin/assign/notice` — тестовая рассылка выбранным людям.
-- 2026-12-08 — формат «Имя Ф.» на экранах сотрудника (админка осталась на «Фамилия Имя О.»): `public_user` несёт
-  **оба** поля — `name` (полное) и `short_name` («Имя Ф.», `svc.short_name`); `GET /api/ladder/leaderboard`,
-  коллеги в `GET /api/schedule/week` и `GET /api/me/referrals` отдают короткое имя в `name`; в рейтинге событий
-  (`events.view.leaderboard`) и участниках целей — поле `short_name` рядом с полным `name`; карточка профиля
-  без username (`POST /api/profile-link`) показывает «Имя Ф.». Хелперы `svc.short_name`/`svc.short_fio`
-  (ростер распределения `assign._roster` переведён на `svc.short_name`).

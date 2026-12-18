@@ -4,6 +4,7 @@ keeps a server copy. .env and data/media are never packed. The restore tool itse
 deploy/tests/restore_scenario.sh (it needs git, sqlite3 and bash — see docs/obsidian/23)."""
 
 import dataclasses
+import gzip
 import io
 import json
 import tarfile
@@ -18,7 +19,9 @@ from .test_features import FakeNotifier, run
 def code_archive(with_tool=True) -> bytes:
     """A small stand-in for `git archive HEAD`: the tree with deploy/restore.sh (or without it)."""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+    # 18.12: the gzip header carries the wall-clock second. With the default mtime two calls of this helper a
+    # second apart gave different bytes, and the test that compares them failed now and then.
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w|") as tf:
         for name, data in [("backend/app/main.py", b"print('app')\n")] + (
                 [("deploy/restore.sh", b"#!/usr/bin/env bash\necho restore\n")] if with_tool else []):
             info = tarfile.TarInfo(name)

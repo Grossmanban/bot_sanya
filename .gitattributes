@@ -2,3 +2,8 @@
 # ends — `set -euo pipefail` already fails on "pipefail: invalid option name". Checked 09.12: a Windows checkout
 # with core.autocrlf=true turned deploy/tests/restore_scenario.sh into such a file.
 *.sh text eol=lf
+# 18.12: deploy/bot-check is a bash script without an extension (same reason as above); the .cmd shim is for cmd.exe.
+deploy/bot-check text eol=lf
+deploy/bot-check.cmd text eol=crlf
+# 18.12: helpers for deploy/shots.sh — Python, read by Linux inside the container (shebang-less, so the *.sh rule above does not cover them).
+deploy/shots/*.py text eol=lf

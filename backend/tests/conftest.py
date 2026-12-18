@@ -1,4 +1,5 @@
 import os
+import sqlite3
 
 os.environ["BOT_TOKEN"] = "123456:TEST-TOKEN"
 os.environ["ADMIN_IDS"] = "999"
@@ -33,9 +34,30 @@ def schedule_noon(monkeypatch):
     monkeypatch.setattr(svc, "now_iso", lambda: svc.now_local().isoformat(timespec="seconds"))
 
 
+# 18.12: the schema is built once per process and cloned for every test. `connect(":memory:")` replays all the
+# migrations (~1100 statements, 0.6–0.8 s on the PC), and the `conn` fixture used to ask for it per test — about
+# 45 % of the suite's CPU time went into re-creating empty tables. The SQLite backup API copies the ready database
+# (schema, seeded rows, user_version) in ~0.3 ms. The connection settings below mirror `connect()`. Tests about
+# the migrations themselves keep calling `connect()` directly. An xdist worker is its own process, so the
+# template is built once per worker.
+_SCHEMA_TEMPLATE = {}
+
+
+def _fresh_db() -> sqlite3.Connection:
+    template = _SCHEMA_TEMPLATE.get("conn")
+    if template is None:
+        template = _SCHEMA_TEMPLATE["conn"] = connect(":memory:")
+    c = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+    template.backup(c)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys = ON")
+    c.execute("PRAGMA busy_timeout = 5000")
+    return c
+
+
 @pytest.fixture
 def conn():
-    c = connect(":memory:")
+    c = _fresh_db()
     yield c
     c.close()
 

@@ -1,0 +1,10 @@
+# 18.12: образ для проверки фронта (deploy/check.sh) — та же база node:22-alpine, что первая стадия Dockerfile,
+# с node_modules от package-lock.json внутри: запуск проверки не делает npm ci. Собирает check.sh из корня
+# репозитория, когда образа нет:
+#   docker build -f deploy/Dockerfile.check-node -t bot_sanya-check-node:<hash> .
+# <hash> — первые 12 знаков sha256 по frontend/package.json и package-lock.json: изменился lock-файл — новый образ,
+# прежний снимает check.sh. Только для проверок: сборка бота осталась прежней (Dockerfile, кэш-маунт BuildKit).
+FROM node:22-alpine
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund

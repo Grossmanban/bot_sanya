@@ -1,0 +1,8 @@
+# 18.12: образ для снимков экранов стенда (deploy/shots.sh). Playwright и chromium — внутри, ставятся один раз на версию
+# этого файла (тег образа — хеш файла); раньше каждый запуск собирал такое одноразовым контейнером — минуты на каждый раз.
+# База — та же, что у образа проверок бэкенда. libatomic1 нужна node внутри Playwright, emoji — чтобы снимки были как в Telegram.
+FROM python:3.13-slim
+RUN apt-get update -qq && apt-get install -y -qq libatomic1 fonts-noto-color-emoji >/dev/null && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir playwright==1.65.3 pillow==11.3.0
+RUN python -m playwright install --with-deps --only-shell chromium
+WORKDIR /work

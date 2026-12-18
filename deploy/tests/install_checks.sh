@@ -26,7 +26,7 @@ expect() {  # expect «что» вывод ожидание_в_выводе (п�
 bash -n "$WORK/install.sh" || fail "install.sh: синтаксическая ошибка"
 say() { printf '==> %s\n' "$*"; }
 die() { echo "DIE: $*"; return 1; }
-for fn in report_stopped die_if_disk_full skip_build_check clean_disk pre_deploy_backup; do
+for fn in report_stopped die_if_disk_full skip_build_check clean_disk pre_deploy_backup ensure_system_packages; do
   eval "$(sed -n "/^$fn()/,/^}/p" "$WORK/install.sh")"
   [ "$(type -t "$fn")" = function ] || fail "в install.sh нет функции $fn"
 done
@@ -144,4 +144,40 @@ backup "копия поверх пяти старых" "Копия базы пе
 # bash does not look up a function named `command`, so «no sqlite3» is played out honestly: no stub, no binaries in PATH
 expect "нет sqlite3 — предупреждение, выкладка не останавливается" \
   "$( (unset -f sqlite3; PATH=/nonexistent pre_deploy_backup) 2>&1 || true)" "Внимание: нет sqlite3"
+echo "6. Пакеты ставятся, только когда чего-то не хватает (ensure_system_packages)"
+# git, curl и sqlite3 — заглушки: command -v находит функции, на машине проверки настоящих может не быть
+git() { :; }; curl() { :; }; sqlite3() { :; }
+SQL="$WORK/apt.log"; : > "$SQL"
+apt-get() { printf '%s\n' "$*" >> "$SQL"; }
+docker() { case "${1:-}" in compose|buildx) return 0;; *) return 1;; esac; }
+: > "$SQL"
+expect "всё на месте — пакеты не трогаются" "$(ensure_system_packages 2>&1 || true)" "пакеты не трогаю"
+[ ! -s "$SQL" ] || fail "при полном комплекте apt вызван зря: $(tr '\n' ' ' < "$SQL")"
+echo "  ок — apt не вызывался"
+docker() { case "${1:-}" in compose) return 0;; buildx) [ -z "${FAKE_NO_BUILDX:-}" ];; *) return 1;; esac; }
+: > "$SQL"
+FAKE_NO_BUILDX=1 ensure_system_packages >/dev/null 2>&1 || true
+case "$(head -n 1 "$SQL" 2>/dev/null)" in update*) ;; *)fail "без buildx списки пакетов не обновились: $(tr '\n' ' ' < "$SQL")";; esac
+grep -q -- "-qq docker-buildx" "$SQL" || fail "без buildx плагин не ставится: $(tr '\n' ' ' < "$SQL")"
+echo "  ок — нет buildx: списки обновлены, плагин ставится"
+docker() { case "${1:-}" in compose|buildx) return 0;; *) return 1;; esac; }
+: > "$SQL"
+apt_fake_install() {  # apt-get с заглушкой: Docker появляется, когда «поставлен» docker.io
+  case "$1" in
+    update) printf '%s\n' "$*" >> "$SQL"; return 0;;
+    install)
+      printf '%s\n' "$*" >> "$SQL"
+      case "$*" in *docker.io*) docker() { case "${1:-}" in compose|buildx) return 0;; *) return 1;; esac; } ;; esac
+      return 0;;
+    *) return 100;;
+  esac
+}
+expect "нет Docker — ставится, предупреждений нет" \
+  "$( (unset -f docker; PATH=/nonexistent; apt-get() { apt_fake_install "$@"; }; ensure_system_packages) 2>&1 || true)" ""
+grep -q -- "docker.io" "$SQL" || fail "без Docker скрипт не поставил docker.io: $(tr '\n' ' ' < "$SQL")"
+echo "  ок — нет Docker: docker.io ставится"
+: > "$SQL"
+docker() { case "${1:-}" in buildx) return 0;; *) return 1;; esac; }
+expect "нет docker compose — оба пакета недоступны: остановка" "$( (apt-get() { case "$1" in update) return 0;; esac; return 100; }; ensure_system_packages) 2>&1 || true)" "не удалось поставить docker compose"
+echo "  ок — без docker compose выкладка останавливается"
 echo "проверки install.sh без Docker: всё прошло"
