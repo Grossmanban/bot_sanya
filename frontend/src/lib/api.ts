@@ -94,8 +94,9 @@ export type Capability =
   | "products" | "alice" | "profiles" | "contacts" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
   | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage" | "analytics"
   | "duels" | "duels_all"
-  /** 11.12: «Фонд» — the owner's closed finance section; nobody else holds it, it is not granted */
-  | "finance";
+  /** 11.12: «Фонд» — the owner's closed finance section; nobody else holds it, it is not granted. The delivery of
+   * subscription services (owners, admins and the people granted «Выдача подписок») — the queue has no money in it */
+  | "finance" | "subscription_delivery";
 
 /** ТЗ 27.10 §28: «Работа» — products a person has access to */
 export type Product = "alice" | "plus";
@@ -1408,6 +1409,11 @@ export interface Tx {
   name?: string;
   username?: string | null;
   telegram_id?: number;
+  /** 11.12 (фонд): «из них штраф заказчика» — this part of a fine does not go to the company's fund */
+  customer_amount?: number | null;
+  /** 11.12: the row is a person's obligation — a collection's contribution or a subscription's period */
+  link_kind?: "collection" | "subscription" | null;
+  link_id?: number | null;
 }
 
 /** What the employee sees (ТЗ 27.10 §19): fines in units, bonuses and deductions in rubles. */
@@ -3000,9 +3006,9 @@ export const api = {
       return request<{ items: Tx[]; balance: Balance | null }>(`/api/admin/finances?${q}`);
     },
     financeSummary: () => request<{ people: MoneyPerson[]; pending: Tx[]; drafts: Tx[] }>("/api/admin/finances/summary"),
-    /** fines in units (ТЗ 27.10 §19), bonuses and deductions in rubles */
+    /** fines in units (ТЗ 27.10 §19), bonuses and deductions in rubles; `customer_amount` — the customer's part of a fine */
     createTx: (user_id: number, type: Exclude<TxType, "payout_offset">, value: { amount?: number; units?: number; product?: Product;
-      alice_task_id?: number | null }, reason: string,
+      alice_task_id?: number | null; customer_amount?: number }, reason: string,
                key: string, media_file_id: string | null = null) =>
       post<{ tx: Tx; changed: boolean }>("/api/admin/finances", { user_id, type, ...value, reason, media_file_id, idempotency_key: key }),
     decideTx: (id: number, approve: boolean, comment: string | null, key: string) =>

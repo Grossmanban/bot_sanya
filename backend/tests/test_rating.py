@@ -127,7 +127,7 @@ def test_the_lists_go_by_the_rating_and_anyone_can_be_taken(conn, make_user):
 
     # counted when shown, stored nowhere: the questionnaire changed — the rating and the order changed with it
     assert conn.execute("SELECT COUNT(*) FROM pragma_table_info('applications') WHERE name LIKE '%rating%'").fetchone()[0] == 0
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 90
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 94
     recruiting.update(conn, {"id": tg_of(conn, twin1)},
                       {**FORM, "exp_kind": "both", "exp_sphere": "кофейня", "exp_people": ["Продажи"], "communication": 9})
     assert recruiting.view(conn, recruiting.get(conn, twin1["id"]))["rating"]["score"] == 30 + 10 + 18 + 7

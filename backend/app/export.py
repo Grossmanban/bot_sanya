@@ -301,7 +301,7 @@ def analytics_xlsx(conn: sqlite3.Connection, only: set[int] | None, date_from: d
     return buf.getvalue()
 
 
-FUND_KINDS = ("ops", "expenses", "tasks", "audit")
+FUND_KINDS = ("ops", "expenses", "tasks", "audit", "report")
 
 
 def fund_filename(kind: str, date_from: date | None, date_to: date | None) -> str:
@@ -365,6 +365,45 @@ def fund_xlsx(conn: sqlite3.Connection, kind: str, date_from: date | None, date_
                          t["merged_into"] or ""])
         _sheet(wb, "Задачи", ["№", "Статус", "Сумма, ₽", "Внесено, ₽", "Остаток, ₽", "Создана", "Закрыта",
                               "Объединена в"], rows, [7, 20, 12, 13, 12, 17, 17, 14], first=True)
+    elif kind == "report":
+        # аналитика: книга строится по тому же расчёту fund.analytics, что и экран — числа обязаны совпасть
+        a = fund.analytics(conn, date_from, date_to)
+        bal = a["balances"]
+        rows = [["Период", "", "", "", f"{a['range']['from']} — {a['range']['to']} ({a['range']['days']} дн., шаг: {a['range']['step']})"],
+                ["Баланс на начало", bal["opening"]["ops"], bal["opening"]["team"], bal["opening"]["reserve"], bal["opening"]["total"]],
+                ["Баланс на конец", bal["closing"]["ops"], bal["closing"]["team"], bal["closing"]["reserve"], bal["closing"]["total"]],
+                ["Баланс сейчас", bal["current"]["ops"], bal["current"]["team"], bal["current"]["reserve"], bal["current"]["total"]],
+                ["Поступления", "", "", "", a["inflow"]["total"]],
+                ["Расходы", "", "", "", a["expenses"]["total"]],
+                ["Возвраты", "", "", "", a["expenses"]["refunds"]],
+                ["Расходы за вычетом возвратов", "", "", "", a["expenses"]["net"]],
+                ["Ожидаемое (задачи + очередь)", "", "", "", a["expected"]["total"]],
+                ["Резерв: цель", "", "", "", a["reserve"]["target"]],
+                ["Резерв: остаток", "", "", "", a["reserve"]["balance"]],
+                ["Резерв: прогресс, %", "", "", "", a["reserve"]["progress"] if a["reserve"]["progress"] is not None else ""],
+                ["Средние расходы в месяц", "", "", "", a["reserve"]["avg_monthly_expense"] if a["reserve"]["avg_monthly_expense"] is not None else ""]]
+        last = a["reconciliation"]["last"]
+        rows.append(["Последняя сверка", "", "", "",
+                     f"{last['created_at'][:10]}: посчитано {last['calculated_amount']}, внесено {last['entered_amount']}" if last else "нет"])
+        rows.append(["Расхождение сверки", "", "", "", a["reconciliation"]["diff"] if a["reconciliation"]["diff"] is not None else ""])
+        _sheet(wb, "Сводка", ["Показатель", "Операционные", "Команда", "Резерв", "Всего / значение"],
+               rows, [34, 14, 12, 12, 40], first=True)
+        rows = [[r["title"], r["kind"], r["amount"], r["share"] if r["share"] is not None else ""]
+                for r in a["inflow"]["by_source"]]
+        _sheet(wb, "Поступления по источникам", ["Источник", "Вид", "Сумма, ₽", "Доля, %"], rows, [36, 18, 12, 10])
+        rows = [[fund.CATEGORY_TITLES[r["category"]], "", r["amount"]] for r in a["expenses"]["by_category"]]
+        rows += [[fund.CATEGORY_TITLES[r["category"]], r["subcategory"], r["amount"]] for r in a["expenses"]["by_subcategory"]]
+        _sheet(wb, "Расходы", ["Бюджет", "Подкатегория", "Сумма, ₽"], rows, [16, 28, 12])
+        rows = [[d["from"], d["to"], d["ops"], d["team"], d["reserve"], d["total"]] for d in a["dynamics"]]
+        _sheet(wb, "Динамика", ["С", "По", "Операционные", "Команда", "Резерв", "Всего"], rows, [12, 12, 14, 12, 12, 12])
+        received = {(r["kind"], r["title"]): r["amount"] for r in a["inflow"]["by_source"]}
+        rows = [[r["title"], r["amount"], received.get((r["kind"], r["title"]), 0)] for r in a["expected"]["by_source"]]
+        for kind, title in (("collection", "Ещё не удержано выплатами: сборы"), ("subscription", "Ещё не удержано выплатами: подписки")):
+            rows.append([title, a["expected"]["not_yet_withheld"][kind + "s"], ""])
+        _sheet(wb, "Ожидаемое и фактическое", ["Источник", "Ожидается, ₽", "Поступило за период, ₽"], rows, [40, 16, 22])
+        rows = [["Подписка", r["title"], r["amount"]] for r in a["subscriptions"]]
+        rows += [["Сбор", r["title"], r["amount"]] for r in a["collections"]]
+        _sheet(wb, "Подписки и сборы", ["Вид", "Название", "Сумма, ₽"], rows, [12, 40, 12])
     else:  # audit
         sql, params = period("created_at")
         rows = [[a["created_at"][:16].replace("T", " "), names.get(a["created_by"], str(a["created_by"])), a["action"],

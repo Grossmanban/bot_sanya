@@ -277,7 +277,7 @@ def test_screens_and_the_migration(conn, make_user):
                            headers=headers(worker["telegram_id"])).status_code == 403
     # the migration: the column, its link, the counter
     cols = {r[1] for r in conn.execute("PRAGMA table_info(training_cancellations)")}
-    assert "invitation_id" in cols and conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 90
+    assert "invitation_id" in cols and conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 94
     (fk,) = [tuple(r) for r in conn.execute("PRAGMA foreign_key_list(training_cancellations)") if r[3] == "invitation_id"]
     assert (fk[2], fk[4], fk[6]) == ("training_invitations", "id", "SET NULL")
 
@@ -307,5 +307,5 @@ def test_migration_keeps_old_cancellations():
     conn.execute("INSERT INTO training_cancellations (application_id, kind, at) VALUES (1, 'cancel', '2026-12-02T12:00:00+03:00')")
     db.migrate(conn)
     assert tuple(conn.execute("SELECT invitation_id, kind FROM training_cancellations").fetchone()) == (None, "cancel")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 90
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 94
     conn.close()

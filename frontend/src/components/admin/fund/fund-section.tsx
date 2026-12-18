@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Power, Upload } from "lucide-react";
+import { Plus, Power, TriangleAlert, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fund, type FundOp, type FundSummary } from "@/lib/fund-api";
 import { rub } from "@/lib/format";
@@ -35,6 +35,8 @@ function Home({ s, go, onChanged, sources }: {
   const [topUp, setTopUp] = useState(false);
   const empty = s.recent_ops.length === 0 && s.open_tasks.length === 0 && s.expected.queued === 0;
   const expected = s.expected.tasks + s.expected.queued;
+  // the payout changed after the money came in — such a task waits for the owner's look, not for a top-up
+  const checks = s.open_tasks.filter((t) => t.status === "check");
   return (
     <div className="space-y-4">
       <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
@@ -80,6 +82,21 @@ function Home({ s, go, onChanged, sources }: {
         </Empty>
       ) : (
         <>
+          {checks.length > 0 && (
+            <button onClick={() => go("tasks", checks[0].id)}
+                    className="press flex items-start gap-3 rounded-3xl bg-wait-soft p-4 text-left">
+              <TriangleAlert className="mt-0.5 size-5 shrink-0 text-wait" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold text-wait">
+                  {checks.length === 1 ? `Задача №${checks[0].id} требует проверки` : `Требуют проверки: ${checks.length} ${checks.length < 5 ? "задачи" : "задач"}`}
+                </span>
+                <span className="mt-0.5 block text-sm text-muted-foreground">
+                  После взноса ожидаемая сумма уменьшилась — откройте задачу и решите, что с разницей.
+                </span>
+              </span>
+            </button>
+          )}
+
           {expected > 0 && (
             <button onClick={() => go("tasks")}
                     className="press block w-full rounded-3xl bg-card p-5 text-left shadow-lift hover:bg-muted/40 md:p-6">
@@ -100,6 +117,7 @@ function Home({ s, go, onChanged, sources }: {
           <Card title="Этот месяц" aside={<span className="text-xs text-muted-foreground">за год поступило {rub(s.month.in_year)}</span>}>
             <Line label="Поступило"><span className="font-semibold text-go tabular">+{rub(s.month.in)}</span></Line>
             <Line label="Расходы"><span className="font-semibold text-cancel tabular">−{rub(s.month.out)}</span></Line>
+            {s.month.refunds > 0 && <Line label="Вернулось по расходам"><span className="font-semibold text-go tabular">+{rub(s.month.refunds)}</span></Line>}
           </Card>
 
           {s.reserve_target > 0 && (
@@ -131,6 +149,7 @@ function Home({ s, go, onChanged, sources }: {
                     <button onClick={() => go("tasks", t.id)} className="press -mx-2 flex w-[calc(100%+1rem)] items-baseline gap-3 rounded-xl px-2 py-2.5">
                       <span className="min-w-0 flex-1 text-sm">
                         Задача №{t.id}
+                        {t.status === "check" && <span className="font-semibold text-wait"> · требует проверки</span>}
                         <span className="block truncate text-xs text-muted-foreground">{(t.detail ?? []).map((d) => d.title).join(" · ")}</span>
                       </span>
                       <span className="text-sm font-semibold tabular">{rub(t.left)}</span>

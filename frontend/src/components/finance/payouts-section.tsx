@@ -1036,7 +1036,7 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
         </Button>
         {adding && (
           <div className="row-in mt-2 rounded-2xl bg-muted/50 p-4">
-            <TxForm userId={row.user_id} onDone={() => { setAdding(false); onMoney(); }} />
+            <TxForm userId={row.user_id} rate={row.rate_base} onDone={() => { setAdding(false); onMoney(); }} />
           </div>
         )}
       </div>

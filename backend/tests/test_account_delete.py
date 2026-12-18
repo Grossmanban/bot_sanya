@@ -57,7 +57,8 @@ def aim_at(conn, user_id: int, links) -> list[str]:
                 data.pop(pk[0])  # a rowid alias: the copy takes the next number
             data[column] = user_id
             try:
-                conn.execute(f"INSERT INTO {table} ({','.join(data)}) VALUES ({','.join('?' * len(data))})",
+                cols = ",".join(f'"{k}"' for k in data)
+                conn.execute(f"INSERT INTO {table} ({cols}) VALUES ({','.join('?' * len(data))})",
                              tuple(data.values()))
             except sqlite3.IntegrityError:
                 continue
@@ -275,7 +276,7 @@ def test_migration_86_owner_only_deletion():
     conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL")  # the resolver's account is gone
     with pytest.raises(sqlite3.IntegrityError):  # a resolved row still needs its comment and time
         conn.execute("UPDATE attendance_violations SET resolution_comment = NULL")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 90
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 94
     conn.close()
 
 
@@ -342,6 +343,17 @@ def sample_rows(conn, people) -> None:
                     VALUES (?, (SELECT MIN(id) FROM applications), ?, 1, 't', ?)""", (wave, mid, mid))
     conn.execute("INSERT INTO fund_accruals (event_key, kind, user_id, amount, created_at) "
                  "VALUES ('sample:1', 'lazy_tax', ?, 250, 't')", (mid,))
+    # 18.12 (ТЗ финансов §13–14): sample collection + participant and subscription + member
+    conn.execute("""INSERT INTO collections (title, mode, kind, organizer_id, version, created_by, created_at, updated_at)
+                    VALUES ('Пробный сбор', 'voluntary', 'free', ?, 1, 999, 't', 't')""", (mid,))
+    col = conn.execute("SELECT MAX(id) FROM collections").fetchone()[0]
+    conn.execute("""INSERT INTO collection_participants (collection_id, user_id, status, created_at, updated_at)
+                    VALUES (?, ?, 'joined', 't', 't')""", (col, mid))
+    conn.execute("""INSERT INTO subscriptions (title, price, period_days, version, created_by, created_at, updated_at)
+                    VALUES ('Пробная подписка', 500, 30, 1, 999, 't', 't')""")
+    sub = conn.execute("SELECT MAX(id) FROM subscriptions").fetchone()[0]
+    conn.execute("""INSERT INTO subscription_members (subscription_id, user_id, status, created_at, updated_at)
+                    VALUES (?, ?, 'active', 't', 't')""", (sub, mid))
     conn.execute("INSERT INTO alice_qr (image, created_at, created_by) VALUES ('x', 't', 999)")
     qr = conn.execute("SELECT MAX(id) FROM alice_qr").fetchone()[0]
     conn.execute("INSERT INTO alice_qr_assign (qr_id, user_id, assigned_at, assigned_by) VALUES (?, ?, 't', 999)", (qr, mid))

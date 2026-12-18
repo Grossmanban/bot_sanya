@@ -605,6 +605,149 @@ class Notifier:
             log.exception("document to %s failed", chat_id)
             return False
 
+    async def fund_notice(self, text: str, links: list[tuple[str, str]] | None = None) -> int:
+        """«Финансы владельца» (этап 2): одно сообщение сверки владельцам — новые задачи, проверка, очередь.
+        links — пары (надпись кнопки, ссылка app_link); у каждой кнопки своё место в приложении."""
+        markup = None
+        if links:
+            markup = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url))] for label, url in links])
+        sent = 0
+        for chat_id in svc.owner_telegram_ids():
+            sent += await self.send(chat_id, text, markup)
+        return sent
+
+    # ---------------------------------------------------------------- сборы (фонд, этап 3)
+
+    @staticmethod
+    def _collection_keyboard(c: dict) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Открыть сбор", web_app=WebAppInfo(url=app_link(open="collections", entry=c["id"])))]])
+
+    async def collection_invite(self, c: dict, user: dict, rules: list[str]) -> bool:
+        text = f"🤝 Приглашение в сбор «{escape(c['title'])}»\n\n" + "\n".join(escape(r) for r in rules)
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_decided(self, c: dict, user: dict, approved: bool, amount: int) -> bool:
+        if approved:
+            text = (f"✅ Заявка одобрена: сбор «{escape(c['title'])}». "
+                    f"Взнос {amount} ₽ удержится из ближайшей выплаты.")
+        else:
+            text = f"❌ Заявка отклонена: сбор «{escape(c['title'])}»."
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_removed(self, c: dict, user: dict, reason: str, refunded: int) -> bool:
+        text = (f"Вы исключены из сбора «{escape(c['title'])}». Причина: {escape(reason)}. " +
+                ("Уже удержанное вернётся в следующей выплате." if refunded else "Уже удержанное не возвращается."))
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_annulled(self, c: dict, user: dict, will_refund: bool) -> bool:
+        text = (f"Сбор «{escape(c['title'])}» отменён. Обязательство снято; уже удержанное " +
+                ("вернётся в следующей выплате." if will_refund else "не возвращается."))
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_closed(self, c: dict, user: dict, left: int) -> bool:
+        text = f"Сбор «{escape(c['title'])}» закрыт. Остаток взноса {left} ₽ удержится из ближайшей выплаты."
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_left(self, c: dict, user: dict, refunded: int) -> bool:
+        text = (f"Вы вышли из сбора «{escape(c['title'])}». " +
+                (f"Уже удержанное ({refunded} ₽) вернётся в следующей выплате." if refunded
+                 else "Уже удержанное не возвращается."))
+        return await self.send(user["telegram_id"], text, self._collection_keyboard(c))
+
+    async def collection_owner_notice(self, text: str, c: dict) -> int:
+        """Владельцам о сборах (заявка, новый участник, закрытие по сроку) — только при finance_mod_notify."""
+        sent = 0
+        for chat_id in svc.owner_telegram_ids():
+            sent += await self.send(chat_id, escape(text), self._collection_keyboard(c))
+        return sent
+
+    # ---------------------------------------------------------------- подписки (фонд, этап 4)
+
+    @staticmethod
+    def _subscription_keyboard(s: dict) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Открыть подписку",
+                                 web_app=WebAppInfo(url=app_link(open="subscriptions", entry=s["id"])))]])
+
+    async def subscription_invite(self, s: dict, user: dict, rules: list[str]) -> bool:
+        text = f"🔔 Приглашение в подписку «{escape(s['title'])}»\n\n" + "\n".join(escape(r) for r in rules)
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_subscribed(self, s: dict, user: dict, p: dict, window_until: str | None) -> bool:
+        text = (f"✅ Подписка «{escape(s['title'])}» оформлена: {p['price']} ₽ за период "
+                f"{p['starts_at'][8:10]}.{p['starts_at'][5:7]} – {p['ends_at'][8:10]}.{p['ends_at'][5:7]}. ")
+        text += ("Оплата удержится из ближайшей выплаты." if p["pay_method"] == "payout"
+                 else f"Оплатите самостоятельно: {escape(s['payment_note'] or '')}.")
+        if window_until:
+            text += f"\nУслуга работает до {window_until[11:16]} {window_until[8:10]}.{window_until[5:7]} — подтвердите оплату."
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_paid(self, s: dict, user: dict, p: dict, by: str) -> bool:
+        text = (f"💵 Оплата подписки «{escape(s['title'])}» получена: {p['price']} ₽ " +
+                ("удержаны выплатой." if by == "payout" else "подтверждена владельцем."))
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_activated(self, s: dict, user: dict, p: dict) -> bool:
+        text = f"🔑 Услуга по подписке «{escape(s['title'])}» активирована — период №{p['n']} работает."
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_shortfall(self, s: dict, user: dict, p: dict, taken: int, until) -> bool:
+        text = (f"⚠️ Выплата не покрыла оплату подписки «{escape(s['title'])}»: удержано {taken} ₽ из {p['price']} ₽. "
+                f"Остаток удержится следующей выплатой. Если оплаты не будет до {until:%d.%m}, "
+                f"услуга приостановится.")
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_unpaid(self, s: dict, user: dict, p: dict) -> bool:
+        text = f"⏸ Услуга по подписке «{escape(s['title'])}» приостановлена до оплаты (период №{p['n']})."
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_renewed(self, s: dict, user: dict, p: dict) -> bool:
+        text = (f"🔄 Подписка «{escape(s['title'])}» продлена до {p['ends_at'][8:10]}.{p['ends_at'][5:7]}, "
+                f"{p['price']} ₽ " + ("удержится из ближайшей выплаты." if p["pay_method"] == "payout"
+                                      else "оплатите самостоятельно."))
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_completed(self, s: dict, user: dict, p: dict) -> bool:
+        text = f"Период подписки «{escape(s['title'])}» закончился, продления нет."
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_price_changed(self, s: dict, user: dict, old: int, new: int) -> bool:
+        text = (f"Цена подписки «{escape(s['title'])}» изменилась: было {old} ₽, станет {new} ₽. "
+                f"Автопродления не было — подключитесь заново, если согласны.")
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_cancelled(self, s: dict, user: dict, p: dict, refunded: int, reason: str | None) -> bool:
+        text = f"Период подписки «{escape(s['title'])}» отменён."
+        if reason:
+            text += f" Причина: {escape(reason)}."
+        text += (f" Возвращено {refunded} ₽ — вернутся в следующей выплате." if refunded
+                 else " Оплаченное не возвращается.")
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_paused_auto(self, s: dict, user: dict) -> bool:
+        text = f"Подписка «{escape(s['title'])}» приостановлена: вы не работаете. Вернётесь к работе — возобновится."
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_resumed(self, s: dict, user: dict) -> bool:
+        text = f"Подписка «{escape(s['title'])}» снова работает — вы вернулись к работе."
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def subscription_owner_notice(self, text: str, s: dict) -> int:
+        sent = 0
+        for chat_id in svc.owner_telegram_ids():
+            sent += await self.send(chat_id, escape(text), self._subscription_keyboard(s))
+        return sent
+
+    async def subscription_delivery_notice(self, s: dict, user: dict, p: dict, chat_id: int) -> bool:
+        text = (f"🔑 {escape(svc.full_name(user))} ждёт выдачу услуги «{escape(s['title'])}» "
+                f"(период {p['starts_at'][8:10]}.{p['starts_at'][5:7]} – {p['ends_at'][8:10]}.{p['ends_at'][5:7]}).")
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Открыть очередь выдачи",
+                                 web_app=WebAppInfo(url=app_link(open="subscription-delivery", entry=p["id"])))]])
+        return await self.send(chat_id, text, markup)
+
     @staticmethod
     def broadcast_body(html: str, signature: str | None) -> str:
         return f"{signature}\n\n{html}" if signature else html

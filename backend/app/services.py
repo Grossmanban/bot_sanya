@@ -847,8 +847,8 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             if user["id"] == actor["id"]:
                 raise ServiceError("Нельзя удалить свой аккаунт", 409, "self")
             tg = user["telegram_id"]
-            counted = (*_OWN_ROWS, "shifts", "applications", "event_logs", "invite_links", "goals", "alice_tasks",
-                       "training_invitations")
+            counted = (*_OWN_ROWS, "collection_participants", "subscription_members", "shifts", "applications",
+                       "event_logs", "invite_links", "goals", "alice_tasks", "training_invitations")
             snapshot = {
                 "user_id": user_id, "status": user["status"], "account_state": user["account_state"],
                 "removed": {t: n for t in counted if (n := conn.execute(
@@ -884,6 +884,11 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             conn.execute("DELETE FROM event_raffles WHERE winner_id = ?", (user_id,))
             # 18.12: the last spin's winner is forgotten — the wheel can be spun again
             conn.execute("UPDATE events SET raffle_winner_id = NULL WHERE raffle_winner_id = ?", (user_id,))
+            # 18.12 (финансы, этапы 3–4): участия в сборах и периоды подписок ссылаются на проводки денег — уходят раньше них
+            conn.execute("DELETE FROM collection_participants WHERE user_id = ?", (user_id,))
+            conn.execute("""DELETE FROM subscription_periods WHERE member_id IN (
+                SELECT id FROM subscription_members WHERE user_id = ?)""", (user_id,))
+            conn.execute("DELETE FROM subscription_members WHERE user_id = ?", (user_id,))
             # 10.12: дуэль уходит вместе с участником — сопернику остаётся то, что ставка уже перевела
             conn.execute("DELETE FROM duel_entries WHERE duel_id IN (SELECT id FROM duels WHERE user_a = ? OR user_b = ?)",
                          (user_id, user_id))
@@ -901,6 +906,7 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             conn.execute("UPDATE call_log SET caller_id = NULL WHERE caller_id = ?", (user_id,))  # his calls stay, without the name
             # 18.12: the owner's fund ledger keeps its sums — an accrual only forgets whose payout it came from
             conn.execute("UPDATE fund_accruals SET user_id = NULL WHERE user_id = ?", (user_id,))
+            conn.execute("UPDATE collections SET organizer_id = NULL WHERE organizer_id = ?", (user_id,))
             conn.execute("UPDATE poll_options SET suggested_by = NULL WHERE suggested_by = ?", (user_id,))
             conn.execute("DELETE FROM alice_photos WHERE task_id IN (SELECT id FROM alice_tasks WHERE user_id = ?)", (user_id,))
             for table in ("alice_tasks", "alice_qr_assign", "alice_topics"):

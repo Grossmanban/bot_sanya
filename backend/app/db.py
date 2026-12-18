@@ -2604,8 +2604,7 @@ MIGRATIONS.append(_polls_lifecycle)
 def _payout_exempt(conn: sqlite3.Connection) -> None:
     """82 (12.12, хотфикс заказчика): «Не учитывать в выплатах» — человек вообще не появляется в мастере
     выплат (ни в списке, ни в «Заполнить по фото»); долги и история остаются. Тумблер в «Команде»,
-    себе можно поставить самому. Номер 82 — в этой ветке; миграции 82–85 ветки финансов при слиянии
-    проверяющий перенумерует после неё."""
+    себе можно поставить самому. Миграции 85–88 — ветки финансов, при слиянии 17.12 встали после боевых 82–84."""
     conn.execute("ALTER TABLE users ADD COLUMN payout_exempt INTEGER NOT NULL DEFAULT 0")
 
 
@@ -2668,8 +2667,7 @@ def _application_experience(conn: sqlite3.Connection) -> None:
     no_people — работал без общения с людьми, people — работал с людьми, both — оба направления), exp_sphere —
     сфера или место работы текстом, exp_people — выбранные направления с общением (JSON-список названий из
     настройки experience_directions), exp_duration — продолжительность, необязательно; updated_at — дата
-    последнего сохранения анкеты (правка анкеты — в той же записи). У старых анкет всё пусто — «не заполнено».
-    Номер 85 — на боевой линии; при слиянии с веткой финансов (её миграции 85–88) номера сверяются с фактом."""
+    последнего сохранения анкеты (правка анкеты — в той же записи). У старых анкет всё пусто — «не заполнено»."""
     _run_script(conn, """
     ALTER TABLE applications ADD COLUMN exp_kind TEXT CHECK (exp_kind IS NULL OR exp_kind IN ('none', 'no_people', 'people', 'both'));
     ALTER TABLE applications ADD COLUMN exp_sphere TEXT;
@@ -2685,8 +2683,7 @@ MIGRATIONS.append(_application_experience)
 # 18.12 (ТЗ онбординга §14, §16): полное удаление аккаунта — только владелец. Право delete_accounts больше не выдаётся
 # личным разрешением (исключено из GRANTABLE и GRANT_CATALOG в permissions.py, грант игнорируется); выданные раньше
 # снимаются здесь. Нарушение, решённое человеком, чей аккаунт потом удалили, остаётся в истории сотрудника — поэтому
-# «кто решил» может стать пустым (CHECK: решённой записи достаточно комментария и времени). Номер 86 — на боевой
-# линии; при слиянии с веткой финансов её номера сверяются с фактом.
+# «кто решил» может стать пустым (CHECK: решённой записи достаточно комментария и времени).
 def _owner_only_deletion(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM user_grants WHERE capability = 'delete_accounts'")
     _widen_check(conn, "attendance_violations",
@@ -2702,8 +2699,7 @@ MIGRATIONS.append(_owner_only_deletion)
 # refresh_sent_at / refresh_reminded_at / refresh_overdue_at — когда ушла просьба, напоминание (через 24 ч) и когда
 # наступила просрочка (через 48 ч); refreshed_at — когда анкета актуализирована. reject_side — кто отказал: staff
 # (руководитель, аккаунт заблокирован) или candidate (отказался сам, аккаунт не блокируется, «Вернуть в резерв»
-# возвращает). Ничего не удаляется и не решается само. Номер 87 — на линии онбординга; при слиянии с веткой финансов
-# её номера сверяются с фактом.
+# возвращает). Ничего не удаляется и не решается само.
 MIGRATIONS.append("""
 ALTER TABLE applications ADD COLUMN refresh_state TEXT
     CHECK (refresh_state IS NULL OR refresh_state IN ('pending', 'done', 'declined'));
@@ -2717,8 +2713,7 @@ ALTER TABLE applications ADD COLUMN reject_side TEXT CHECK (reject_side IS NULL 
 
 # 18.12 (ТЗ онбординга §4): обучающие на дату — кто готов проводить обучение в этот день и сколько кандидатов ему
 # рекомендуется (по умолчанию 1). Одна строка на дату и обучающего; сама нагрузка не хранится — считается по
-# назначениям обучения на эту дату. Номер 88 — на линии онбординга; при слиянии с веткой финансов её номера
-# сверяются с фактом.
+# назначениям обучения на эту дату.
 MIGRATIONS.append("""
 CREATE TABLE training_day_trainers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2738,8 +2733,7 @@ CREATE INDEX ix_training_day_trainers_trainer ON training_day_trainers(trainer_i
 # время нажатия хранятся отдельно для каждой даты; «могу → не могу» меняется до окончательного выбора (прежний ответ
 # и число изменений — рядом), ответ после выбора — только в историю (late_answer). delivered — доставлено ли сообщение
 # (NULL — ещё не пробовали, 0 — бот не смог написать): приглашение не теряется, его повторяют кнопкой. Уникальность
-# (волна, заявка) защищает от дублей. Номер 89 — на линии онбординга; при слиянии с веткой финансов её номера
-# сверяются с фактом.
+# (волна, заявка) защищает от дублей.
 MIGRATIONS.append("""
 CREATE TABLE training_waves (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2784,7 +2778,279 @@ CREATE INDEX ix_training_invitations_wave ON training_invitations (wave_id, stat
 
 # 18.12 (ТЗ онбординга §5, §13): отменённое обучение или неявка помнят приглашение волны, из которого вышла эта
 # попытка, — на карточке волны видно, чем закончился выбор. При удалении аккаунта приглашение уходит вместе с
-# кандидатом, ссылка в его же отмене просто очищается (ON DELETE SET NULL). Номер 90 — на линии онбординга.
+# кандидатом, ссылка в его же отмене просто очищается (ON DELETE SET NULL).
 MIGRATIONS.append("""
 ALTER TABLE training_cancellations ADD COLUMN invitation_id INTEGER REFERENCES training_invitations(id) ON DELETE SET NULL;
 """)
+
+
+def _fund_auto_sources(conn: sqlite3.Connection) -> None:
+    """91 (12.12): автоматические источники фонда. financial_transactions.customer_amount —
+    «из них штраф заказчика» (рубли, только у штрафов, заполняет владелец при создании; существующие штрафы — NULL).
+    fund_accruals.excess — внесено больше, чем теперь ожидается после изменения выплаты (задача «требует проверки»)."""
+    conn.execute("ALTER TABLE financial_transactions ADD COLUMN customer_amount INTEGER "
+                 "CHECK (customer_amount IS NULL OR customer_amount >= 0)")
+    conn.execute("ALTER TABLE fund_accruals ADD COLUMN excess INTEGER NOT NULL DEFAULT 0 CHECK (excess >= 0)")
+
+
+MIGRATIONS.append(_fund_auto_sources)
+
+
+def _fund_collections(conn: sqlite3.Connection) -> None:
+    """92 (12.12): командные сборы (fund_collections.py). Обязательство участника — обычный вычет журнала денег
+    со ссылкой link_kind/link_id (список значений link_kind в базе не ограничен — значения проверяет код;
+    этап 4 добавил subscription). fund_sources пересобирается с видом collection (CHECK на месте не
+    меняется), встроенный источник «Сборы» 100 %. fund_tasks.category — бюджет целевого взноса. Таблицы сборов,
+    версий условий, участников и истории."""
+    from .services import now_iso
+
+    stamp = now_iso()
+    conn.execute("ALTER TABLE financial_transactions ADD COLUMN link_kind TEXT")
+    conn.execute("ALTER TABLE financial_transactions ADD COLUMN link_id INTEGER")
+    _run_script(conn, """
+    CREATE TABLE fund_sources_new (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind         TEXT NOT NULL CHECK (kind IN ('subscription','referral','lazy_tax','company_fine','manual','custom','collection')),
+        title        TEXT NOT NULL,
+        percent      INTEGER CHECK (percent BETWEEN 0 AND 100),
+        fixed_amount INTEGER CHECK (fixed_amount >= 0),
+        builtin      INTEGER NOT NULL DEFAULT 0,
+        created_at   TEXT NOT NULL,
+        archived     INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO fund_sources_new SELECT id, kind, title, percent, fixed_amount, builtin, created_at, archived
+        FROM fund_sources;
+    DROP TABLE fund_sources;
+    ALTER TABLE fund_sources_new RENAME TO fund_sources;
+    CREATE UNIQUE INDEX ix_fund_sources_builtin_kind ON fund_sources (kind) WHERE builtin = 1;
+    """)
+    if not conn.execute("SELECT 1 FROM fund_sources WHERE kind = 'collection' AND builtin = 1").fetchone():
+        cur = conn.execute("INSERT INTO fund_sources (kind, title, percent, builtin, created_at) "
+                           "VALUES ('collection', 'Сборы', 100, 1, ?)", (stamp,))
+        conn.execute("INSERT INTO fund_source_rules (source_id, percent, fixed_amount, created_at, created_by) "
+                     "VALUES (?, 100, NULL, ?, 0)", (cur.lastrowid, stamp))
+    conn.execute("ALTER TABLE fund_tasks ADD COLUMN category TEXT "
+                 "CHECK (category IS NULL OR category IN ('ops','team','reserve'))")
+    _run_script(conn, """
+    CREATE TABLE collections (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        status            TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paused','closed','cancelled')),
+        title             TEXT NOT NULL,
+        description       TEXT,
+        description_html  TEXT,
+        cover_file_id     TEXT,
+        cover_kind        TEXT CHECK (cover_kind IS NULL OR cover_kind IN ('photo','video')),
+        media             TEXT,
+        links             TEXT,
+        network_id        INTEGER REFERENCES networks(id),
+        audience          TEXT,
+        organizer_id      INTEGER REFERENCES users(id),
+        mode              TEXT NOT NULL CHECK (mode IN ('voluntary','paid_event')),
+        kind              TEXT NOT NULL CHECK (kind IN ('target','fixed','free')),
+        goal              INTEGER CHECK (goal IS NULL OR goal > 0),
+        amount            INTEGER CHECK (amount IS NULL OR amount > 0),
+        recommended       INTEGER NOT NULL DEFAULT 0,
+        allow_more        INTEGER NOT NULL DEFAULT 0,
+        min_amount        INTEGER CHECK (min_amount IS NULL OR min_amount >= 0),
+        max_amount        INTEGER CHECK (max_amount IS NULL OR max_amount > 0),
+        "limit"           INTEGER CHECK ("limit" IS NULL OR "limit" > 0),
+        approval          INTEGER NOT NULL DEFAULT 0,
+        anonymous         INTEGER NOT NULL DEFAULT 0,
+        show_participants INTEGER NOT NULL DEFAULT 1,
+        deadline_at       TEXT,
+        free_cancel_until TEXT,
+        late_cancel       INTEGER NOT NULL DEFAULT 0,
+        late_refund       INTEGER NOT NULL DEFAULT 0,
+        cancel_refund     INTEGER NOT NULL DEFAULT 1,
+        category          TEXT CHECK (category IS NULL OR category IN ('ops','team','reserve')),
+        version           INTEGER NOT NULL DEFAULT 1,
+        created_by        INTEGER NOT NULL,
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL,
+        closed_at         TEXT,
+        close_reason      TEXT
+    );
+    CREATE TABLE collection_terms (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id INTEGER NOT NULL REFERENCES collections(id),
+        version       INTEGER NOT NULL,
+        terms         TEXT NOT NULL,
+        created_by    INTEGER NOT NULL,
+        created_at    TEXT NOT NULL,
+        UNIQUE (collection_id, version)
+    );
+    CREATE TABLE collection_participants (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id INTEGER NOT NULL REFERENCES collections(id),
+        user_id       INTEGER NOT NULL REFERENCES users(id),
+        status        TEXT NOT NULL CHECK (status IN ('invited','requested','joined','declined','left','removed')),
+        terms_id      INTEGER REFERENCES collection_terms(id),
+        amount        INTEGER CHECK (amount IS NULL OR amount >= 0),
+        tx_id         INTEGER REFERENCES financial_transactions(id),
+        consent_at    TEXT,
+        decided_by    INTEGER,
+        decided_at    TEXT,
+        reason        TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        UNIQUE (collection_id, user_id)
+    );
+    CREATE INDEX ix_collection_participants_collection ON collection_participants (collection_id, status);
+    CREATE TABLE collection_history (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id INTEGER NOT NULL REFERENCES collections(id),
+        text          TEXT NOT NULL,
+        created_by    INTEGER NOT NULL,
+        created_at    TEXT NOT NULL
+    );
+    CREATE INDEX ix_collection_history_collection ON collection_history (collection_id, id);
+    """)
+
+
+MIGRATIONS.append(_fund_collections)
+
+
+def _fund_subscriptions(conn: sqlite3.Connection) -> None:
+    """93 (12.12): подписки (fund_subscriptions.py). Только новые таблицы, без пересборок: подписки, версии
+    условий, подключения людей, периоды, история. Обязательство периода — вычет журнала денег со ссылкой
+    link_kind='subscription'/link_id=период (колонки с этапа 3)."""
+    _run_script(conn, """
+    CREATE TABLE subscriptions (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','closed')),
+        title            TEXT NOT NULL,
+        description      TEXT,
+        description_html TEXT,
+        cover_file_id    TEXT,
+        cover_kind       TEXT CHECK (cover_kind IS NULL OR cover_kind IN ('photo','video')),
+        media            TEXT,
+        price            INTEGER NOT NULL CHECK (price > 0),
+        currency         TEXT NOT NULL DEFAULT 'RUB',
+        period_days      INTEGER NOT NULL CHECK (period_days BETWEEN 1 AND 365),
+        "limit"          INTEGER CHECK ("limit" IS NULL OR "limit" > 0),
+        self_subscribe   INTEGER NOT NULL DEFAULT 1,
+        auto_renew       INTEGER NOT NULL DEFAULT 1,
+        pay_payout       INTEGER NOT NULL DEFAULT 1,
+        pay_manual       INTEGER NOT NULL DEFAULT 0,
+        payment_note     TEXT,
+        grace_minutes    INTEGER CHECK (grace_minutes IS NULL OR grace_minutes > 0),
+        grace_days       INTEGER NOT NULL DEFAULT 3 CHECK (grace_days >= 0),
+        refund_days      INTEGER NOT NULL DEFAULT 0 CHECK (refund_days >= 0),
+        refund_mode      TEXT NOT NULL DEFAULT 'full' CHECK (refund_mode IN ('full','prorated')),
+        delivery         TEXT NOT NULL DEFAULT 'auto' CHECK (delivery IN ('auto','manual')),
+        product          TEXT CHECK (product IS NULL OR product IN ('alice','plus')),
+        fund_percent     INTEGER NOT NULL DEFAULT 20 CHECK (fund_percent BETWEEN 0 AND 100),
+        network_id       INTEGER REFERENCES networks(id),
+        audience         TEXT,
+        version          INTEGER NOT NULL DEFAULT 1,
+        created_by       INTEGER NOT NULL,
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL,
+        closed_at        TEXT,
+        close_reason     TEXT,
+        CHECK (pay_payout = 1 OR pay_manual = 1)
+    );
+    CREATE TABLE subscription_terms (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+        version         INTEGER NOT NULL,
+        terms           TEXT NOT NULL,
+        created_by      INTEGER NOT NULL,
+        created_at      TEXT NOT NULL,
+        UNIQUE (subscription_id, version)
+    );
+    CREATE TABLE subscription_members (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+        user_id         INTEGER NOT NULL REFERENCES users(id),
+        status          TEXT NOT NULL DEFAULT 'invited' CHECK (status IN ('invited','active','declined','disconnected')),
+        auto_renew      INTEGER NOT NULL DEFAULT 1,
+        pay_method      TEXT NOT NULL DEFAULT 'payout' CHECK (pay_method IN ('payout','manual')),
+        paused          INTEGER NOT NULL DEFAULT 0,
+        pause_reason    TEXT,
+        window_used     INTEGER NOT NULL DEFAULT 0,
+        invited_at      TEXT,
+        accepted_at     TEXT,
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL,
+        UNIQUE (subscription_id, user_id)
+    );
+    CREATE TABLE subscription_periods (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        member_id     INTEGER NOT NULL REFERENCES subscription_members(id),
+        n             INTEGER NOT NULL,
+        status        TEXT NOT NULL DEFAULT 'awaiting_payment'
+                      CHECK (status IN ('awaiting_payment','unpaid','awaiting_activation','active','cancelled','completed')),
+        starts_at     TEXT NOT NULL,
+        ends_at       TEXT NOT NULL,
+        price         INTEGER NOT NULL CHECK (price > 0),
+        fund_percent  INTEGER NOT NULL CHECK (fund_percent BETWEEN 0 AND 100),
+        terms_version INTEGER NOT NULL,
+        pay_method    TEXT NOT NULL CHECK (pay_method IN ('payout','manual')),
+        tx_id         INTEGER REFERENCES financial_transactions(id),
+        paid_at       TEXT,
+        paid_by       TEXT CHECK (paid_by IS NULL OR paid_by IN ('payout','manual')),
+        grace_until   TEXT,
+        claimed_paid_at TEXT,
+        activated_at  TEXT,
+        activated_by  INTEGER,
+        refunded      INTEGER NOT NULL DEFAULT 0 CHECK (refunded >= 0),
+        closed_at     TEXT,
+        close_reason  TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+    );
+    CREATE INDEX ix_subscription_periods_member ON subscription_periods (member_id, n);
+    CREATE INDEX ix_subscription_periods_status ON subscription_periods (status, ends_at);
+    CREATE TABLE subscription_history (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+        text            TEXT NOT NULL,
+        created_by      INTEGER NOT NULL,
+        created_at      TEXT NOT NULL
+    );
+    CREATE INDEX ix_subscription_history_sub ON subscription_history (subscription_id, id);
+    """)
+
+
+MIGRATIONS.append(_fund_subscriptions)
+
+
+def _fund_analytics(conn: sqlite3.Connection) -> None:
+    """94 (12.12): аналитика фонда. Таблица распределения взносов по начислениям fund_payment_parts — без неё
+    «поступления по источникам» не посчитать (у строк inflow нет source_id). Старые взносы заполняются
+    пропорционально paid начислений задачи — это оценка для взносов, сделанных до таблицы (на боевом сервере
+    взносов ещё нет, система выключена по умолчанию)."""
+    _run_script(conn, """
+    CREATE TABLE fund_payment_parts (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        payment_id INTEGER NOT NULL REFERENCES fund_payments(id),
+        accrual_id INTEGER NOT NULL REFERENCES fund_accruals(id),
+        amount     INTEGER NOT NULL CHECK (amount > 0)
+    );
+    CREATE INDEX ix_fund_payment_parts_payment ON fund_payment_parts (payment_id);
+    CREATE INDEX ix_fund_payment_parts_accrual ON fund_payment_parts (accrual_id);
+    """)
+    for p in conn.execute("SELECT * FROM fund_payments ORDER BY id").fetchall():
+        if conn.execute("SELECT 1 FROM fund_payment_parts WHERE payment_id = ?", (p["id"],)).fetchone():
+            continue
+        task = conn.execute("SELECT * FROM fund_tasks WHERE id = ?", (p["task_id"],)).fetchone()
+        task_id = p["task_id"]
+        accruals = conn.execute("SELECT * FROM fund_accruals WHERE task_id = ? AND paid > 0 ORDER BY id",
+                                (task_id,)).fetchall()
+        if not accruals and task is not None and task["merged_into"]:
+            accruals = conn.execute("SELECT * FROM fund_accruals WHERE task_id = ? AND paid > 0 ORDER BY id",
+                                    (task["merged_into"],)).fetchall()
+        total_paid = sum(a["paid"] for a in accruals)
+        if not accruals or total_paid <= 0:
+            continue  # взнос без начислений остаётся без частей — код не падает
+        remaining = p["amount"]
+        for i, a in enumerate(accruals):
+            part = remaining if i == len(accruals) - 1 else p["amount"] * a["paid"] // total_paid
+            if part > 0:
+                conn.execute("INSERT INTO fund_payment_parts (payment_id, accrual_id, amount) VALUES (?, ?, ?)",
+                             (p["id"], a["id"], part))
+            remaining -= part
+
+
+MIGRATIONS.append(_fund_analytics)

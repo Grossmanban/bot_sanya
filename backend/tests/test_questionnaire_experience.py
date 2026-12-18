@@ -278,5 +278,5 @@ def test_migration_keeps_old_questionnaires():
     assert recruiting.view(conn, row)["experience"] is None
     with pytest.raises(sqlite3.IntegrityError):  # the column only takes the four answers
         conn.execute("UPDATE applications SET exp_kind = 'sales' WHERE id = 1")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 90
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 94
     conn.close()
