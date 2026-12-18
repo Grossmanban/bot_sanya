@@ -60,22 +60,23 @@ def test_a_table_written_in_parts_is_taken_whole():
 
 def test_the_answer_is_taken_only_when_the_model_has_finished(monkeypatch):
     """12.12: an unfinished assistant message (no time.completed) and a text that is still changing are not
-    taken — the table used to be caught after its first part."""
+    taken — the table used to be caught after its first part. 18.12: the message list is the bare list of
+    opencode ≥ 1.19 ({info, parts}), still read through the old {data: [...]} wrapper."""
     import asyncio
     from types import SimpleNamespace
 
     calls = []
 
     def assistant(text, done=True):
-        return {"type": "assistant", "time": {"created": 1, "completed": 2 if done else None},
-                "content": [{"type": "text", "text": text}]}
+        return {"info": {"role": "assistant", "time": {"created": 1, "completed": 2 if done else None}},
+                "parts": [{"type": "text", "text": text}]}
 
-    async def fake_oc_request(method, path, body=None):
+    async def fake_oc_request(method, path, body=None, timeout=None):
         calls.append(path)
-        if (method, path) == ("POST", "/api/session"):
-            return 200, {"data": {"id": "ses_1"}}
-        if path.endswith("/prompt"):
-            return 200, {"data": {"id": "msg_1"}}
+        if (method, path) == ("POST", "/session"):
+            return 200, {"id": "ses_1"}
+        if path.endswith("/prompt_async"):
+            return 204, None
         if path.endswith("/message"):
             n = len([c for c in calls if c.endswith("/message")])
             if n == 1:  # the first part is ready, the second is still being written
@@ -206,31 +207,37 @@ def test_the_route_requires_configuration_and_parses(conn, make_user, monkeypatc
 
 
 def test_opencode_transport_makes_a_session_polls_and_cleans_up(monkeypatch):
-    """The local `opencode serve --service` protocol: session → model → prompt with the photo → poll → delete."""
+    """18.12: the bridge is a current `opencode serve` — the routes OpenCode's own terminal UI uses: a session with
+    every permission denied → one `prompt_async` with the model, the photo as a file part and the tools off → poll →
+    delete. The reply comes in the flat {type, content} shape of 1.0.x here — both shapes are read."""
     import asyncio
     from types import SimpleNamespace
 
     calls = []
 
-    async def fake_oc_request(method, path, body=None):
-        calls.append((method, path))
-        if (method, path) == ("POST", "/api/session"):
-            return 200, {"data": {"id": "ses_1"}}
-        if path.endswith("/model"):
-            return 200, {}
-        if path.endswith("/prompt"):
-            assert body and body["files"] and body["files"][0]["uri"].startswith("data:image/png;base64,")
-            assert "Фамилия" in body["text"]  # the strict JSON prompt goes as is
-            return 200, {"data": {"id": "msg_1"}}
+    async def fake_oc_request(method, path, body=None, timeout=None):
+        calls.append((method, path, body))
+        if (method, path) == ("POST", "/session"):
+            assert body["title"] and body["permission"] == [{"permission": "*", "pattern": "*", "action": "deny"}]
+            return 200, {"id": "ses_1", "title": body["title"]}
+        if path.endswith("/prompt_async"):
+            assert body["model"] == {"providerID": "opencode", "modelID": "nemotron-vl"}
+            text, photo = body["parts"]
+            assert text["type"] == "text" and "Фамилия" in text["text"]  # the strict JSON prompt goes as is
+            assert photo["type"] == "file" and photo["mime"] == "image/png" and photo["filename"] == "photo.png"
+            assert photo["url"].startswith("data:image/png;base64,")
+            assert body["tools"] and not any(body["tools"].values()) and body["system"]
+            return 204, None
         if path.endswith("/message"):
             if len([c for c in calls if c[1].endswith("/message")]) == 1:  # the first poll: nothing yet
-                return 200, {"data": [{"type": "user", "text": "вопрос",
-                                       "files": [{"data": "…", "mime": "image/png", "source": {"type": "inline"}}]}]}
-            return 200, {"data": [
+                return 200, [{"info": {"id": "msg_1", "role": "user", "time": {"created": 1, "completed": 1}},
+                              "parts": [{"type": "text", "text": "вопрос"},
+                                        {"type": "file", "mime": "image/png", "url": "data:…"}]}]
+            return 200, [
                 {"type": "model-switched", "model": {"id": "nemotron-vl", "providerID": "opencode"}},
                 {"type": "assistant", "content": [
                     {"type": "reasoning", "text": "думает…"},
-                    {"type": "text", "text": fake_reply([{"name": "X Y", "amount": 1}])}]}]}
+                    {"type": "text", "text": fake_reply([{"name": "X Y", "amount": 1}])}]}]
         return 200, {}
 
     monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
@@ -241,6 +248,285 @@ def test_opencode_transport_makes_a_session_polls_and_cleans_up(monkeypatch):
     text = asyncio.run(ocr._ask(b"png-bytes", "image/png"))
     rows, dropped = ocr.parse_report(text)
     assert rows == [{"name": "X Y", "amount": 1, "no_amount": False}] and dropped == []
-    ops = {(m, p) for m, p in calls}
-    assert ("POST", "/api/session") in ops and ("DELETE", "/api/session/ses_1") in ops
-    assert ("POST", "/api/session/ses_1/model") in ops and ("POST", "/api/session/ses_1/prompt") in ops
+    ops = [(m, p) for m, p, _ in calls]
+    assert ops[0] == ("POST", "/session")
+    assert ops[-2:] == [("POST", "/session/ses_1/abort"), ("DELETE", "/session/ses_1")]
+    assert ("POST", "/session/ses_1/prompt_async") in ops
+    assert not [p for _, p in ops if p.endswith("/model")]  # the model travels with the prompt
+
+
+def test_a_refused_model_is_reported_at_once_and_the_session_is_deleted(monkeypatch):
+    """18.12: opencode marks the assistant message with the provider's error («This model is not available in your
+    country»). Such an answer never comes — it is reported at once, not waited out to the timeout."""
+    import asyncio
+    from types import SimpleNamespace
+
+    calls = []
+
+    async def fake_oc_request(method, path, body=None, timeout=None):
+        calls.append((method, path))
+        if (method, path) == ("POST", "/session"):
+            return 200, {"id": "ses_1"}
+        if path.endswith("/message"):
+            return 200, [{"info": {"role": "assistant", "time": {"created": 1, "completed": 2}, "error": {
+                "name": "APIError", "data": {"message": "This model is not available in your country"}}}, "parts": []}]
+        return 204, None
+
+    monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/x", ocr_api_key="opencode:secret"))
+    monkeypatch.setattr(ocr, "POLL_EVERY", 0)
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"png-bytes", "image/png"))
+    assert e.value.code == "ocr_error" and "APIError: This model is not available in your country" in e.value.message
+    assert len([p for _, p in calls if p.endswith("/message")]) == 1
+    assert ("DELETE", "/session/ses_1") == calls[-1]
+
+
+def test_exhausted_free_usage_is_reported_at_once(monkeypatch):
+    """18.12: OpenCode's free models have a usage limit. The bridge keeps retrying on its own (its next attempt comes
+    tens of minutes later) and only the session status tells why — the owner gets the reason and the earliest time
+    instead of two minutes of silence."""
+    import asyncio
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    calls = []
+
+    async def fake_oc_request(method, path, body=None, timeout=None):
+        calls.append((method, path))
+        if (method, path) == ("POST", "/session"):
+            return 200, {"id": "ses_1"}
+        if path == "/session/status":
+            return 200, {"ses_1": {"type": "retry", "attempt": 1, "message": "Free usage exceeded, subscribe to Go",
+                                   "action": {"reason": "free_tier_limit", "provider": "opencode"},
+                                   "next": 1797465600000}}  # 2026-12-17 00:00 UTC = 03:00 in Moscow
+        if path.endswith("/message"):
+            return 200, [{"info": {"role": "assistant", "time": {"created": 1}}, "parts": []}]  # started, never finishes
+        return 204, None
+
+    monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/x", ocr_api_key="opencode:secret",
+                                                         tz=ZoneInfo("Europe/Moscow")))
+    monkeypatch.setattr(ocr, "POLL_EVERY", 0)
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"jpeg-bytes", "image/jpeg"))
+    assert e.value.code == "ocr_limit" and e.value.status == 429
+    assert e.value.message.startswith("Лимит бесплатных моделей OpenCode исчерпан") and "03:00" in e.value.message
+    assert e.value.data == {"until": 1797465600.0}
+    assert len([p for _, p in calls if p.endswith("/message")]) == 1
+    assert calls[-2:] == [("POST", "/session/ses_1/abort"), ("DELETE", "/session/ses_1")]  # stopped, then removed
+
+
+def test_the_next_model_is_tried_when_the_first_one_refuses(monkeypatch):
+    """18.12 (вопрос владельца: «если одна на кд или не отвечает — переключиться на другую»): OCR_MODEL lists several
+    models. One that is gone from the free tier or locked to a region refuses at once — the next one answers, both
+    sessions are cleaned up, and the whole chain still fits into the timeout the app gives the photo."""
+    import asyncio
+    from types import SimpleNamespace
+
+    calls, asked = [], {}
+
+    async def fake_oc_request(method, path, body=None, timeout=None):
+        calls.append((method, path, timeout))
+        if (method, path) == ("POST", "/session"):
+            sid = f"ses_{len(asked) + 1}"
+            asked[sid] = None
+            return 200, {"id": sid}
+        sid = path.split("/")[2]
+        if path.endswith("/prompt_async"):
+            asked[sid] = body["model"]["modelID"]
+            return 204, None
+        if path.endswith("/message"):
+            if asked[sid] == "gone-free":
+                return 200, [{"info": {"role": "assistant", "time": {"created": 1, "completed": 2}, "error": {
+                    "name": "APIError", "data": {"message": "Model is unavailable"}}}, "parts": []}]
+            return 200, [{"info": {"role": "assistant", "time": {"created": 1, "completed": 2}},
+                          "parts": [{"type": "text", "text": fake_reply([{"name": "X Y", "amount": 7}])}]}]
+        return 204, None
+
+    monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/gone-free, opencode/spare-one",
+                                                         ocr_api_key="opencode:secret"))
+    monkeypatch.setattr(ocr, "POLL_EVERY", 0)
+    rows, _ = ocr.parse_report(asyncio.run(ocr._ask(b"png-bytes", "image/png")))
+    assert rows == [{"name": "X Y", "amount": 7, "no_amount": False}]
+    assert list(asked.values()) == ["gone-free", "spare-one"]
+    ops = [(m, p) for m, p, _ in calls]
+    assert ops[0] == ("POST", "/session") and ("DELETE", "/session/ses_1") in ops
+    assert ops[-2:] == [("POST", "/session/ses_2/abort"), ("DELETE", "/session/ses_2")]
+    assert all(t <= 60 for _, p, t in calls if p.endswith("/message"))  # two models share the 120 s
+
+
+def test_one_free_limit_for_the_whole_chain(monkeypatch):
+    """18.12: OpenCode's free usage limit is one for all free models (checked: six refuse together) — the next
+    model is not even asked once the limit answered: it would refuse the same way, and an attempt during the
+    lock only pushes it further. The error carries the moment the bridge plans its next attempt."""
+    import asyncio
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    calls = []
+
+    async def fake_oc_request(method, path, body=None, timeout=None):
+        calls.append((method, path))
+        if (method, path) == ("POST", "/session"):
+            return 200, {"id": f"ses_{len([c for c in calls if c == ('POST', '/session')])}"}
+        if path == "/session/status":
+            return 200, {f"ses_{n}": {"type": "retry", "action": {"reason": "free_tier_limit"}, "next": 1797465600000}
+                         for n in (1, 2, 3)}
+        if path.endswith("/message"):
+            return 200, [{"info": {"role": "assistant", "time": {"created": 1}}, "parts": []}]
+        return 204, None
+
+    monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/a, opencode/b,opencode/c",
+                                                         ocr_api_key="opencode:secret", tz=ZoneInfo("UTC")))
+    monkeypatch.setattr(ocr, "POLL_EVERY", 0)
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"png-bytes", "image/png"))
+    assert e.value.code == "ocr_limit" and e.value.status == 429
+    assert e.value.message.startswith("Лимит бесплатных моделей OpenCode исчерпан")
+    assert e.value.data == {"until": 1797465600.0}  # 2026-12-17 00:00 UTC — the pause lasts exactly that long
+    assert len([c for c in calls if c == ("POST", "/session")]) == 1  # the limit is the same for all — nobody else is asked
+    assert calls[-2:] == [("POST", "/session/ses_1/abort"), ("DELETE", "/session/ses_1")]
+
+
+def test_a_dead_bridge_is_not_tried_model_by_model(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    calls = []
+
+    async def fake_oc_request(method, path, body=None, timeout=None):
+        calls.append((method, path))
+        raise svc.ServiceError("Сервер opencode недоступен", 502, "ocr_unreachable")
+
+    monkeypatch.setattr(ocr, "_oc_request", fake_oc_request)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/a, opencode/b", ocr_api_key=""))
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"png-bytes", "image/png"))
+    assert e.value.code == "ocr_unreachable" and calls == [("POST", "/session")]
+
+
+def test_the_chain_shares_the_timeout_and_names_every_model_that_failed(monkeypatch):
+    """One model gets the whole TIMEOUT; a chain splits it (keeping 10 s for the round trip). When the models fail
+    differently without the limit, the owner sees every reason; the free limit ends the chain at once — it is the
+    one they can act on."""
+    import asyncio
+    from types import SimpleNamespace
+
+    seen, second_says = [], {"text": "Лимит бесплатных моделей OpenCode исчерпан", "status": 429, "code": "ocr_limit"}
+
+    async def fake_ask(data, mime, prompt, model, budget):
+        seen.append((model, round(budget)))
+        if model == "opencode/first":
+            raise svc.ServiceError("Модель не ответила за отведённое время — попробуйте ещё раз", 504, "ocr_timeout")
+        raise svc.ServiceError(second_says["text"], second_says["status"], second_says["code"])
+
+    monkeypatch.setattr(ocr, "_ask_opencode", fake_ask)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/first, opencode/second", ocr_api_key=""))
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"png-bytes", "image/png"))
+    assert (e.value.code, e.value.status, e.value.message) == ("ocr_limit", 429, "Лимит бесплатных моделей OpenCode исчерпан")
+    assert seen == [("opencode/first", 60), ("opencode/second", 60)]
+    second_says.update(text="Модель не смогла обработать фото (APIError: unavailable)", status=502, code="ocr_error")
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"png-bytes", "image/png"))
+    assert (e.value.code, e.value.status) == ("ocr_error", 502)
+    assert e.value.message == ("Ни одна модель не ответила — first: Модель не ответила за отведённое время — попробуйте ещё раз; "
+                               "second: Модель не смогла обработать фото (APIError: unavailable)")
+    # a single model keeps the whole timeout and its own error, as before the chain
+    seen.clear()
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="opencode", ocr_base_url="http://opencode.local",
+                                                         ocr_model="opencode/second", ocr_api_key=""))
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"png-bytes", "image/png"))
+    assert (e.value.code, e.value.message) == ("ocr_error", "Модель не смогла обработать фото (APIError: unavailable)")
+    assert seen == [("opencode/second", 120)]
+
+
+def test_the_chain_also_works_for_an_openai_compatible_endpoint(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    async def fake_ask(data, mime, prompt, model, budget):
+        if model == "gone":
+            raise svc.ServiceError("Модель не ответила (HTTP 404)", 502, "ocr_error")
+        return fake_reply([{"name": "Z Z", "amount": 3}])
+
+    monkeypatch.setattr(ocr, "_ask_openai", fake_ask)
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(ocr_kind="openai", ocr_base_url="http://api.local/v1",
+                                                         ocr_model="gone, spare", ocr_api_key="k"))
+    rows, _ = ocr.parse_report(asyncio.run(ocr._ask(b"png-bytes", "image/png")))
+    assert rows == [{"name": "Z Z", "amount": 3, "no_amount": False}]
+
+
+def test_an_openai_compatible_endpoint_is_asked_over_http(monkeypatch):
+    """18.12: the openai kind over real HTTP — POST {base}/chat/completions with the photo as a data URL, the
+    model's name and the key; the answer is the content of the first choice. (The reply used to be read without
+    `await`, so the kind always answered «не так» — the stand's stub caught it.)"""
+    import asyncio
+    import re
+    import socket
+    from types import SimpleNamespace
+
+    seen = []
+
+    async def serve(status: int, payload) -> None:
+        async def handle(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            length = int(re.search(rb"content-length: (\d+)", head, re.I).group(1))
+            body = await reader.readexactly(length)
+            headers = {name.lower(): value.strip() for name, _, value in (line.partition(b":") for line in head.split(b"\r\n")[1:]) if value}
+            seen.append((head.split(b"\r\n")[0].decode(), headers, json.loads(body)))
+            raw = (json.dumps(payload) if isinstance(payload, dict) else payload).encode()
+            writer.write(b"HTTP/1.1 " + str(status).encode() + b" X\r\nContent-Type: application/json\r\nContent-Length: "
+                         + str(len(raw)).encode() + b"\r\nConnection: close\r\n\r\n" + raw)
+            await writer.drain()
+            writer.close()
+        return await asyncio.start_server(handle, "127.0.0.1", 0)
+
+    async def ask(status: int, payload) -> str:
+        server = await serve(status, payload)
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(ocr, "settings", SimpleNamespace(
+            ocr_kind="openai", ocr_base_url=f"http://127.0.0.1:{port}/v1", ocr_model="vision-x", ocr_api_key="k"))
+        try:
+            return await ocr._ask(b"png-bytes", "image/png")
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    good = {"choices": [{"message": {"role": "assistant", "content": fake_reply([{"name": "Z Z", "amount": 3}])}}]}
+    rows, _ = ocr.parse_report(asyncio.run(ask(200, good)))
+    assert rows == [{"name": "Z Z", "amount": 3, "no_amount": False}]
+    method, headers, body = seen[0]
+    assert method == "POST /v1/chat/completions HTTP/1.1" and headers[b"authorization"] == b"Bearer k"
+    assert body["model"] == "vision-x" and body["temperature"] == 0
+    text, picture = body["messages"][0]["content"]
+    assert "Фамилия" in text["text"] and picture["image_url"]["url"].startswith("data:image/png;base64,")
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ask(500, {"error": "boom"}))
+    assert (e.value.code, e.value.status) == ("ocr_error", 502) and "HTTP 500" in e.value.message
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ask(200, {"answer": "not the OpenAI shape"}))
+    assert (e.value.code, e.value.message) == ("ocr_error", "Модель ответила не так, как ждёт OpenAI-совместимый API")
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ask(200, "{not json"))
+    assert e.value.code == "ocr_error"  # a broken body is the model's fault too, not a 500 of the app
+    with socket.socket() as probe:  # a port nobody listens on — the endpoint is down
+        probe.bind(("127.0.0.1", 0))
+        dead = probe.getsockname()[1]
+    monkeypatch.setattr(ocr, "settings", SimpleNamespace(
+        ocr_kind="openai", ocr_base_url=f"http://127.0.0.1:{dead}/v1", ocr_model="m", ocr_api_key=""))
+    with pytest.raises(svc.ServiceError) as e:
+        asyncio.run(ocr._ask(b"png-bytes", "image/png"))
+    assert (e.value.code, e.value.status) == ("ocr_unreachable", 502)
+
+

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, ImagePlus, LoaderCircle, Pencil, Plus, ScanLine, X } from "lucide-react";
+import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Hourglass, ImagePlus, LoaderCircle, Pencil, Plus, ScanLine, X } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
@@ -10,11 +10,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, newKey, ROLE_TITLES, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
+import { ApiError, api, newKey, ROLE_TITLES, type OcrBudget, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
 import { addDays, dayMonth, ddmm, parseDay, plural, rub } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
+import { budgetOf, ocrLine, recognitions } from "@/lib/ocr";
 import { haptic, tapHaptic } from "@/lib/telegram";
 import { TONE_CHIP } from "@/lib/tone";
 import { cn } from "@/lib/utils";
@@ -32,7 +33,7 @@ export function PayoutsSection() {
   const [archive, setArchive] = useState(false);
 
   if (mode === "new" && list.data) {
-    return <Wizard defaults={list.data.rates} ocr={list.data.ocr}
+    return <Wizard defaults={list.data.rates} ocr={list.data.ocr} quota={list.data.ocr_budget}
                    onClose={async (id) => { await list.reload(); setMode(id ?? "list"); }} />;
   }
   if (mode === "alice" || mode === "plus") {
@@ -120,7 +121,9 @@ function periodPresets(today: string) {
   return [{ label: "Прошлая неделя", from: lastMon, to: addDays(lastMon, 6) }];
 }
 
-function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolean; onClose: (id?: number) => void }) {
+function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
+  defaults: PayoutRates; ocr: boolean; quota: OcrBudget | null; onClose: (id?: number) => void;
+}) {
   const today = moscowToday();
   const presets = periodPresets(today);
   const nets = useLoad(() => api.admin.networks(), []);
@@ -165,6 +168,40 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
   const [notify, setNotify] = useState(true);
   const [notifyAll, setNotifyAll] = useState(true);
   const { busy, run } = useAction();
+  // 18.12: лимит распознаваний — сколько осталось до перерыва; каждый ответ сервера о фото приносит новый счётчик
+  const [quota, setQuota] = useState<OcrBudget | null>(startQuota);
+  const [quotaClock, setQuotaClock] = useState(Date.now());
+  const quotaUntil = quota?.until ?? null;
+  const paused = !!quotaUntil && Date.parse(quotaUntil) > quotaClock;
+  const line = ocrLine(quota, quotaClock);  // null — лимит не считается, ничего не показываем
+  const dialogLine = quota?.left == null ? null
+    : !paused ? `До перерыва осталось ещё ${recognitions(quota.left)}`
+    : quota.refused ? `OpenCode исчерпал лимит бесплатных моделей — ближайшая попытка не раньше ${quota.until_hm}`
+    : `Перерыв до ${quota.until_hm} — лимит распознаваний исчерпан. «Другое фото» заработает после перерыва`;
+  // пока фото распознаётся (10–120 с) — на экране идут секунды ожидания
+  const [photoSince, setPhotoSince] = useState<number | null>(null);
+  const [waited, setWaited] = useState(0);
+  // сервер спросил, тратить ли одно из последних распознаваний (409 ocr_confirm) — фото лежит здесь до ответа
+  // (`fresh` — вопрос возник после «Заново»: согласие снова спрашивает модель, а не берёт прежний результат)
+  const [confirmAsk, setConfirmAsk] = useState<{ blob: Blob; text: string; fresh: boolean } | null>(null);
+
+  // перерыв кончился по часам устройства — счётчик берём у сервера: за перерыв он мог измениться
+  useEffect(() => {
+    if (!quotaUntil) return;
+    const ms = Date.parse(quotaUntil) - Date.now();
+    if (!(ms > 0)) return;
+    const t = setTimeout(() => {
+      setQuotaClock(Date.now());
+      void api.admin.payouts().then((d) => setQuota(d.ocr_budget ?? null)).catch(() => undefined);
+    }, Math.min(ms + 1000, 2_147_000_000));
+    return () => clearTimeout(t);
+  }, [quotaUntil]);
+
+  useEffect(() => {
+    if (photoSince == null) return;
+    const t = setInterval(() => setWaited(Math.round((Date.now() - photoSince) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [photoSince]);
 
   const entered = useMemo(() => Object.fromEntries(
     Object.entries(amounts).filter(([, v]) => v !== "").map(([id, v]) => [Number(id), Number(v)])) as Record<number, number>,
@@ -245,17 +282,42 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
     }
   }
 
-  /** 18.11: the accountant's photo → recognized rows → pre-fill the amounts; the owner confirms */
-  async function parsePhoto(file: File) {
+  /** 18.11: the accountant's photo → recognized rows → pre-fill the amounts; the owner confirms.
+   * 18.12: `confirm` — владелец ответил «да» на вопрос о последнем распознавании; `fresh` — спросить модель
+   * заново, хотя это фото уже распознано (иначе сервер без траты лимита возвращает прежний результат). */
+  async function sendPhoto(blob: Blob, confirm = false, fresh = false) {
     try {
-      const blob = await compressImage(file);
-      const res = await run("photo", () => api.admin.parsePayoutPhoto(blob, network));
+      setWaited(0);
+      setPhotoSince(Date.now());
+      const res = await run("photo", () => api.admin.parsePayoutPhoto(blob, network, { confirm, fresh }));
       if (res) {
+        setQuota(res.ocr_budget ?? null);
         setReport(res);
         setPhotoPicks(null);
         setPhotoOrder(null);
         setPhotoOpen(true);
+        if (res.cached) {
+          toast.info("Это фото уже распознано — показал прежний результат, лимит не потрачен", {
+            action: { label: "Заново", onClick: () => void sendPhoto(blob, false, true) },
+          });
+        }
       }
+    } catch (e) {
+      /* toast shown; the question about the last recognitions is asked by our own dialog */
+      const view = budgetOf(e);
+      if (view) setQuota(view);
+      if (e instanceof ApiError && e.code === "ocr_confirm") {
+        setPhotoOpen(false);  // «Заново» спрашивает из открытого результата — вопрос должен быть поверх, а не под шторкой
+        setConfirmAsk({ blob, text: e.message, fresh });
+      }
+    } finally {
+      setPhotoSince(null);
+    }
+  }
+
+  async function parsePhoto(file: File) {
+    try {
+      await sendPhoto(await compressImage(file));
     } catch {
       /* toast shown */
     }
@@ -403,7 +465,12 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                   <>
                     <button className="flex items-center gap-1.5 text-sm font-semibold text-primary underline-offset-2 hover:underline"
                             disabled={!!busy}
-                            onClick={() => (report ? setPhotoOpen(true) : photoInput.current?.click())}>
+                            onClick={() => {
+                              // 18.12: перерыв — выбор фото не открываем (сервер всё равно не спросит модель), объясняем сразу
+                              if (report) setPhotoOpen(true);
+                              else if (paused) toast.message(line?.text ?? "Перерыв в распознавании");
+                              else photoInput.current?.click();
+                            }}>
                       {busy === "photo" ? <LoaderCircle className="size-4 animate-spin" /> : <ScanLine className="size-4" />}
                       {report ? "Показать распознанное" : "Заполнить по фото"}
                     </button>
@@ -416,6 +483,12 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
                 </button>
               </div>
             </div>
+            {/* 18.12: сколько распознаваний осталось до перерыва (либо когда перерыв кончится) — всегда на виду */}
+            {ocr && line && (
+              <p className={cn("flex items-start gap-2 px-5 pb-3 text-sm font-semibold md:px-6", line.warn ? "text-wait" : "text-muted-foreground")}>
+                <Hourglass className="mt-0.5 size-4 shrink-0" /> {line.text}
+              </p>
+            )}
             <p className="px-5 pb-3 text-xs text-muted-foreground md:px-6">
               {dayMonth(from)} – {dayMonth(to)} · впишите сумму каждому по отчёту бухгалтера — штуки и тренерские посчитаются сами.
               Галочка — человек в выплате, без галочки — мимо. {summary ? `План/факт за период — справка под именем.` : ""}
@@ -477,9 +550,47 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
 
       {photoOpen && report && (
         <PhotoDialog report={report} people={rows} busy={!!busy} onApply={applyPhoto} onClose={() => setPhotoOpen(false)}
-                     initialPicks={photoPicks}
+                     initialPicks={photoPicks} limitLine={dialogLine}
                      onNewPhoto={() => { setPhotoOpen(false); photoInput.current?.click(); }} />
       )}
+
+      {/* 18.12: фото ушло в модель — видно, что работа идёт, сколько ждать и что останется до перерыва */}
+      {busy === "photo" && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-6" role="alert" aria-live="polite">
+          <div className="w-full max-w-xs rounded-3xl bg-card p-6 text-center shadow-lift">
+            <LoaderCircle className="mx-auto size-10 animate-spin text-primary" />
+            <p className="mt-4 font-display text-lg font-semibold">Распознаю фото…</p>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Подождите{waited ? ` — ${waited} с` : ""}. Обычно 10–30 секунд, на трудном фото — до двух минут.
+              Не закрывайте приложение.
+            </p>
+            {quota?.left != null && !paused && (
+              <p className={cn("mt-3 text-sm font-semibold", quota.left <= quota.reserve + 1 && "text-wait")}>
+                {quota.left > 1
+                  ? `После этого фото до перерыва останется ещё ${recognitions(quota.left - 1)}`
+                  : "После этого фото начнётся перерыв"}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 18.12: остались последние распознавания — сервер спрашивает, тратить ли одно на это фото */}
+      <AlertDialog open={!!confirmAsk} onOpenChange={(o) => !o && setConfirmAsk(null)}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-display">Распознать это фото?</AlertDialogTitle>
+            <AlertDialogDescription>{confirmAsk?.text}.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+            <AlertDialogAction className="rounded-xl"
+                                onClick={() => { if (confirmAsk) void sendPhoto(confirmAsk.blob, true, confirmAsk.fresh); }}>
+              Распознать
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {noticeOpen && (
         <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
@@ -588,10 +699,12 @@ function Wizard({ defaults, ocr, onClose }: { defaults: PayoutRates; ocr: boolea
 }
 
 /** 18.11: «Заполнить по фото» — the recognized rows against our people; the owner fixes matches and applies. */
-function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initialPicks }: {
+function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initialPicks, limitLine }: {
   report: ParsedReport; people: PayoutRow[]; busy: boolean;
   onApply: (picked: { user_id: number; amount: number }[], picks: Record<number, number | null>) => void;
   onClose: () => void; onNewPhoto: () => void; initialPicks?: Record<number, number | null> | null;
+  /** 18.12: сколько распознаваний осталось до перерыва (либо когда перерыв кончится); null — не считается */
+  limitLine: string | null;
 }) {
   // 12.12: ручные подсказки «кто есть кто» живут в мастере до конца выплаты — при повторном открытии они на месте
   const [pick, setPick] = useState<Record<number, number | null>>(
@@ -630,6 +743,12 @@ function PhotoDialog({ report, people, busy, onApply, onClose, onNewPhoto, initi
             <X className="size-4" />
           </button>
         </div>
+        {limitLine && <p className="mt-2 text-sm font-semibold text-muted-foreground">{limitLine}</p>}
+        {report.cached && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Это фото уже распознавали — показан прежний результат, лимит не потрачен.
+          </p>
+        )}
         <p className="mt-1 text-sm text-muted-foreground">
           Сверьте число строк с фото. Если людей на фото больше — нажмите «Другое фото» (снимите ближе и чётче)
           или впишите суммы вручную в списке. Проверьте, кто есть кто (несопоставленные подсвечены — выберите человека);

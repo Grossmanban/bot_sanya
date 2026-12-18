@@ -2078,10 +2078,28 @@ export interface ParsedReportRow {
   alternatives: { user_id: number; name: string }[];
 }
 
+/** 18.12: лимит распознаваний — сколько осталось до перерыва и когда перерыв закончится (бэкенд, ocr.budget). */
+export interface OcrBudget {
+  limit: number;
+  /** сколько распознаваний осталось до перерыва; null — лимит не считается */
+  left: number | null;
+  /** столько последних уходят только после вопроса приложению (409 ocr_confirm) */
+  reserve: number;
+  paused: boolean;
+  /** перерыв выставил сам OpenCode (отказ): его замок неизвестной длины, `until` — не раньше чем */
+  refused?: boolean;
+  /** конец перерыва, ISO со смещением по времени бота; null — перерыва нет */
+  until: string | null;
+  until_hm: string | null;
+}
+
 export interface ParsedReport {
   rows: ParsedReportRow[];
   /** lines dropped on purpose: «тренерские», «Итого», headers */
   dropped: string[];
+  /** 18.12: это фото уже распознавали — показан прежний результат, лимит не потрачен */
+  cached?: boolean;
+  ocr_budget?: OcrBudget | null;
 }
 
 export interface PayoutItem extends Omit<PayoutRow, "has_deductions" | "commission_days" | "rates"> {
@@ -2314,6 +2332,8 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
+    /** 18.12: the rest of the error answer — e.g. `ocr_budget` comes with ocr_limit / ocr_confirm */
+    public data: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -2361,7 +2381,7 @@ export async function request<T>(path: string, init: RequestInit = {}, timeoutMs
     // 09.12: the Mini App was opened more than a day ago — Telegram does not refresh the signature inside the page
     if (res.status === 401 && code === "init_data_expired") authLost?.();
     const detail = typeof data.detail === "string" ? data.detail : "Что-то пошло не так";
-    throw new ApiError(res.status, code, detail);
+    throw new ApiError(res.status, code, detail, data);
   }
   return data as T;
 }
@@ -2834,7 +2854,7 @@ export const api = {
     uploadMedia: (file: Blob) => upload<{ file_id: string }>("/api/admin/media", file),
     payouts: () => request<{ items: { id: number; title: string; period_from: string; period_to: string; total: number; people: number;
       created_at: string; product?: Product | null; status?: "processed" | "annulled"; version?: number; annul_reason?: string | null }[];
-      rates: PayoutRates; ocr: boolean }>("/api/admin/payouts"),
+      rates: PayoutRates; ocr: boolean; ocr_budget: OcrBudget | null }>("/api/admin/payouts"),
     editPayout: (id: number, body: { choices?: { user_id: number; include: boolean; base_override?: number | null; amount?: number | null }[];
       confirmed?: Record<number, number>; note?: string | null }, key: string) =>
       post<{ batch: PayoutBatch; bank_text: string }>(`/api/admin/payouts/${id}/edit`, { ...body, idempotency_key: key }),
@@ -2860,9 +2880,16 @@ export const api = {
       post<{ since: string; user_id: number }>("/api/admin/lazy-pool/reset-user", { user_id: userId, idempotency_key: key }),
     lazyHistory: (userId: number) =>
       request<{ user_id: number; threshold: number; pool: number; days: LazyDay[] }>(`/api/admin/lazy-history?user_id=${userId}`),
-    parsePayoutPhoto: (photo: Blob, networkId: number | null) =>
-      upload<ParsedReport>(`/api/admin/payouts/parse-photo${networkId != null ? `?network_id=${networkId}` : ""}`, photo,
-        TIMEOUT_MS.photo),
+    /** 18.12: `confirm` — приложение спросило, прежде чем потратить одно из последних распознаваний
+     * (409 ocr_confirm); `fresh` — спросить модель заново, хотя это фото уже распознано минуту назад. */
+    parsePayoutPhoto: (photo: Blob, networkId: number | null, opts: { confirm?: boolean; fresh?: boolean } = {}) => {
+      const qs = new URLSearchParams();
+      if (networkId != null) qs.set("network_id", String(networkId));
+      if (opts.confirm) qs.set("confirm", "1");
+      if (opts.fresh) qs.set("fresh", "1");
+      const query = qs.toString();
+      return upload<ParsedReport>(`/api/admin/payouts/parse-photo${query ? `?${query}` : ""}`, photo, TIMEOUT_MS.photo);
+    },
     setInstructor: (userId: number, instructorId: number | null, key: string) =>
       post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/instructor`, { instructor_id: instructorId, idempotency_key: key }),
     setUserRates: (userId: number, body: { personal_rate?: number | null; clear_personal_rate?: boolean; lazy_exempt?: boolean;
@@ -2934,7 +2961,7 @@ export const api = {
       post<{ request: LimitRequest; changed: boolean }>(`/api/admin/limit-requests/${id}/decide`,
         { approve, ...(reason ? { reason } : {}), idempotency_key: key }),
     // 01.12 LADDER (docs/tz-ladder.md)
-    ladder: () => request<{ items: LadderOverviewItem[] }>("/api/admin/ladder"),
+    ladder: () => request<{ items: LadderOverviewItem[]; ocr_budget?: OcrBudget | null }>("/api/admin/ladder"),
     instructorRequests: () => request<{ items: InstructorRequest[] }>("/api/admin/instructor-requests"),
     instructorDecide: (id: number, body: { approve: boolean; reason?: string | null; idempotency_key: string }) =>
       post<{ items: InstructorRequest[] }>(`/api/admin/instructor-requests/${id}/decide`, body),
@@ -2971,8 +2998,10 @@ export const api = {
     lpTemplateDelete: (id: number, key: string) =>
       request<{ changed: boolean }>(`/api/admin/lp-templates/${id}?idempotency_key=${key}`, { method: "DELETE" }),
     ladderStatusHistory: (uid: number) => request<{ items: LadderHistoryItem[] }>(`/api/admin/ladder/${uid}/status-history`),
-    ladderOcr: (photos: { data: string; mime: string }[], networkId?: number | null) =>
-        post<{ rows: CareerOcrRow[]; dropped: string[] }>("/api/admin/ladder/ocr-photo", { photos, network_id: networkId ?? null }),
+    /** 18.12: скриншоты тратят тот же лимит распознаваний, что и фото ведомости; `confirm` — после вопроса приложению. */
+    ladderOcr: (photos: { data: string; mime: string }[], networkId?: number | null, confirm = false) =>
+        post<{ rows: CareerOcrRow[]; dropped: string[]; ocr_budget?: OcrBudget | null }>(
+          `/api/admin/ladder/ocr-photo${confirm ? "?confirm=1" : ""}`, { photos, network_id: networkId ?? null }),
       ladderWeekSource: (weekStart: string, rows: { user_id: number; published: number; quality_dev: number | null }[], key: string) =>
         post<{ weeks: unknown[]; changed: boolean }>("/api/admin/ladder/week-source", { week_start: weekStart, rows, idempotency_key: key }),
 

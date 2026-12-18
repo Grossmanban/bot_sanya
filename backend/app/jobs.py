@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiogram.types import InlineKeyboardMarkup
 
-from . import alice, app_settings, broadcasts, digest, duels, events, export, goals, groups, notify, polls, products, recruiting, reports, violations
+from . import alice, app_settings, broadcasts, digest, duels, events, export, goals, groups, notify, ocr, polls, products, recruiting, reports, violations
 from . import backup as backup_kit
 from . import services as svc
 from .config import settings
@@ -213,7 +213,32 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     if done:
         ran.append("goals")
         await safe("goals", notifier.goals_completed, done)
+    # 18.12: the recognition pause is over — the owners are told so (the step itself never waits on the network)
+    if await safe("ocr_pause", ocr_pause, conn, notifier):
+        ran.append("ocr_resumed")
     return ran
+
+
+async def ocr_pause(conn: sqlite3.Connection, notifier: Notifier) -> bool:
+    """18.12 (просьба владельца: «чтоб при КД уведомляло в боте»): перерыв в распознавании кончился. Перерыв своего
+    счётчика виден по часам — сообщение сразу. Замок OpenCode длинный и неизвестно насколько: по часам о нём не
+    узнаешь, поэтому планировщик сам спрашивает модель пустяковым вопросом в фоне (ocr.probe_lock) и сообщает, когда
+    она ответила, — владельцу не приходится пробовать и получать отказы. True — сообщение отправлено этим шагом."""
+    if not ocr.configured():
+        return False
+    view = ocr.pause_ended(conn)
+    if view is not None:
+        await notifier.ocr_resumed(view)
+        return True
+    if ocr.probe_due(conn):  # the claim is taken here — the next tick will not start a second probe
+
+        async def probe() -> None:
+            lifted = await ocr.probe_lock(conn)
+            if lifted:
+                await notifier.ocr_resumed(lifted, lock=True)
+
+        notifier.spawn(probe())
+    return False
 
 
 def _every(conn, name: str, now: datetime, minutes: int) -> bool:

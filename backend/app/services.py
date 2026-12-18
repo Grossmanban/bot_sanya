@@ -45,11 +45,12 @@ LIVE = f"status NOT IN {DEAD}"  # statuses that take a place at a point
 
 
 class ServiceError(Exception):
-    def __init__(self, message: str, status: int = 400, code: str = "error"):
+    def __init__(self, message: str, status: int = 400, code: str = "error", data: dict | None = None):
         super().__init__(message)
         self.message = message
         self.status = status
         self.code = code
+        self.data = data or {}  # 18.12: extra fields of the error answer (the recognition budget with ocr_limit)
 
 
 @dataclass

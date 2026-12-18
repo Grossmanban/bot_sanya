@@ -223,12 +223,20 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 08.12: `notify`/`notify_all` (оба по умолчанию `true`) — после успешной фиксации создаётся рассылка-уведомление
 с подписью «от администратора» и периодом выплаты, `payout_batches.notify_broadcast_id`; повтор с тем же ключом
 уведомление не дублирует),
-`GET /api/admin/payouts(/{id})` (в списке — флаг `ocr`),
+`GET /api/admin/payouts(/{id})` (в списке — флаг `ocr` и `ocr_budget`: счётчик распознаваний — `limit`, `left` (null — не
+считается), `reserve`, `paused`, `refused`, `until` (ISO), `until_hm`; null, когда распознавание не настроено),
 `POST /api/admin/payouts/{id}/edit|annul|excel` · `POST /api/admin/lazy-pool/reset` (18.11: обнулить копилки налога на лень) ·
 `GET /api/admin/lazy-history?user_id=` (10.12: дни отбираются по правилу своего дня — v2 «ниже порога ИЛИ запроса»,
 в строках `tolerance` — допуск выдачи команды этого дня, у старых дней 0; копилка — `payouts.lazy_pool` с границей
 `raw:lazy_rule_v2_since`, допуск `lazy_day_tolerance` меняется `PATCH /api/admin/settings`, право `money`) ·
-`POST /api/admin/payouts/parse-photo?network_id=` (18.11: raw-картинка ведомости → строки с сопоставлением; 409 `ocr_not_configured`) ·
+`POST /api/admin/payouts/parse-photo?network_id=&confirm=1&fresh=1` (raw-картинка ведомости → `{rows, dropped, cached,
+ocr_budget}`; строки с сопоставлением команде, в БД пишется только счётчик лимита. `confirm=1` — приложение спросило,
+прежде чем потратить одно из последних распознаваний; `fresh=1` — спросить модель заново, хотя это фото уже
+распознано (иначе прежний результат, `cached: true`). Ошибки: 409 `ocr_not_configured`; 409 `ocr_confirm` — остались
+последние распознавания, нужно спросить владельца (`detail` — текст вопроса); 409 `ocr_busy` — фото этого человека уже
+распознаётся; 429 `ocr_limit` — перерыв или замок OpenCode; 415 `bad_image`; 502 `ocr_error`; 502 `ocr_unreachable`;
+504 `ocr_timeout`. Ответы об ошибке несут `ocr_budget`, если он изменился; вообще в JSON ошибки попадают и
+дополнительные поля `ServiceError.data`) ·
 продуктовые выплаты `POST /api/admin/alice/payout/preview|commit`.
 
 ## Админ: финансы владельца (11.12 — [[28 - Финансы владельца]])
@@ -412,12 +420,15 @@ kind запроса `internship` — для уже висящих запросо
 рейтинг «моя сеть»: только сеть смотрящего (его строка всегда есть), места считаются внутри сети, `week_delta`
 всегда `null` (снимок прошлой недели хранит общие места), в ответе `network {id, name}`; `network: null`, если у
 человека нет сети (общий рейтинг), `can_network` — есть ли у него сеть ([[24 - LADDER (статусы, LP, достижения)]]).
-Админ: `GET /api/admin/ladder` (право `ladder`; обзор людей) · `GET /api/admin/ladder/recommendations?status=` ·
+Админ: `GET /api/admin/ladder` (право `ladder`; обзор людей и `ocr_budget` — сколько распознаваний осталось до перерыва, тот же объект, что в `GET /api/admin/payouts`; null, когда распознавание не настроено) · `GET /api/admin/ladder/recommendations?status=` ·
 `POST /api/admin/ladder/recommendations/{id}/decide` `{approve, target_status?, reason?, idempotency_key}`
 (повышение — на предложенный статус, 409 `lp_insufficient`; понижение — целевой ниже текущего) ·
 `POST /api/admin/ladder/{uid}/exception` `{week_start, kind: excused|no_tasks, reason, key}` (409 `quota_exceeded`) ·
-`POST /api/admin/ladder/ocr-photo` `{photos: [{data: base64, mime}], network_id?}` (10.12: 1–3 скриншота качества →
-строки с сопоставлением, ничего не пишется; 409 `ocr_not_configured`) · `POST /api/admin/ladder/week-source`
+`POST /api/admin/ladder/ocr-photo[?confirm=1]` `{photos: [{data: base64, mime}], network_id?}` (1–3 скриншота качества →
+`{rows, dropped, ocr_budget}`: строки с сопоставлением, в БД пишется только счётчик лимита — каждый скриншот тратит
+распознавание из общего с фото ведомостями лимита; 409 `ocr_not_configured`; 409 `ocr_confirm` — скриншоты съедают
+последние распознавания, нужно спросить; 409 `ocr_limit` — на столько скриншотов не хватает либо перерыв;
+[[07 - Выплаты и реквизиты]], «Лимит распознаваний») · `POST /api/admin/ladder/week-source`
 `{week_start, rows: [{user_id, published, quality_dev?}], key}` (10.12: объём недели = опубликовано, качество = отклонения) ·
 `POST /api/admin/ladder/{uid}/status` `{status, reason?, key}` и `POST /api/admin/ladder/{uid}/lp` `{total, reason?, key}`
 (**owner**, ручной режим; 422 `protected_floor`) · `POST /api/admin/ladder/{uid}/lp-op`

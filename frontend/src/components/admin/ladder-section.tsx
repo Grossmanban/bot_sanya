@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Hourglass, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -9,13 +9,16 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Switch } from "@/components/ui/switch";
-import { api, LADDER_STATUSES, type CareerOcrRow, type LadderHistoryItem, type LadderOverviewItem, type LadderRecommendation, type LadderStatus } from "@/lib/api";
+import { toast } from "sonner";
+import { ApiError, api, LADDER_STATUSES, type CareerOcrRow, type LadderHistoryItem, type LadderOverviewItem, type LadderRecommendation, type LadderStatus, type OcrBudget } from "@/lib/api";
 import { dayMonth } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
+import { budgetOf, ocrLine, recognitions } from "@/lib/ocr";
 import { cn } from "@/lib/utils";
 import { LpBalanceView, StatusChip } from "../ladder/shared";
 
 const KIND = { promote: { label: "Повышение", cls: "bg-go-soft text-go" }, demote: { label: "Понижение", cls: "bg-cancel-soft text-cancel" } };
+type OcrPhotos = { data: string; mime: string }[];  // скриншоты карьеры — base64 в JSON
 
 function weekLine(w: { week_start?: string; done: number; pct: number | null }) {
   const ws = w.week_start ? dayMonth(w.week_start) : "";
@@ -49,7 +52,7 @@ export function LadderSection({ isOwner, onChanged }: { isOwner: boolean; onChan
 
   return (
     <div className="space-y-4">
-      <ScreenshotFill onDone={refresh} />
+      <ScreenshotFill onDone={refresh} quota={data?.ocr_budget ?? null} />
       <div className="rounded-2xl bg-card p-4 shadow-lift">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -309,7 +312,7 @@ function HistoryDrawer({ it, isOwner, onClose, refresh }: { it: LadderOverviewIt
 
 /** 10.12: «Заполнить по скриншоту» — 1–3 скриншота качества (Фамилия И., сделано, опубликовано, % качества)
  * → строки с сопоставлением; владелец правит и записывает в недели LADDER (объём = опубликовано). */
-function ScreenshotFill({ onDone }: { onDone: () => Promise<unknown> }) {
+function ScreenshotFill({ onDone, quota: loaded }: { onDone: () => Promise<unknown>; quota: OcrBudget | null }) {
   const { busy, run } = useAction();
   const { data: team } = useLoad(() => api.admin.team(), []);
   const [week, setWeek] = useState(() => {
@@ -322,17 +325,54 @@ function ScreenshotFill({ onDone }: { onDone: () => Promise<unknown> }) {
   const people = team?.items ?? [];
   const setRow = (i: number, patch: Partial<CareerOcrRow>) =>
     setRows((rs) => (rs ?? []).map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  // 18.12: сколько распознаваний осталось до перерыва — та же строка, что в мастере выплат (скриншоты тратят общий
+  // лимит). Счётчик приходит с обзором LADDER, с ответом о скриншотах и с ошибками лимита
+  const [quota, setQuota] = useState<OcrBudget | null>(loaded);
+  const [quotaClock, setQuotaClock] = useState(Date.now());
+  const quotaUntil = quota?.until ?? null;
+  const paused = !!quotaUntil && Date.parse(quotaUntil) > quotaClock;
+  const line = ocrLine(quota, quotaClock, false);  // null — лимит не считается, ничего не показываем
+  useEffect(() => { setQuota(loaded); }, [loaded]);
+  // перерыв кончился по часам устройства — счётчик берём у сервера: за перерыв он мог измениться
+  useEffect(() => {
+    if (!quotaUntil) return;
+    const ms = Date.parse(quotaUntil) - Date.now();
+    if (!(ms > 0)) return;
+    const t = setTimeout(() => {
+      setQuotaClock(Date.now());
+      void api.admin.ladder().then((d) => setQuota(d.ocr_budget ?? null)).catch(() => undefined);
+    }, Math.min(ms + 1000, 2_147_000_000));
+    return () => clearTimeout(t);
+  }, [quotaUntil]);
+  // 18.12: скриншоты тратят тот же лимит распознаваний, что и фото ведомости; когда остаются последние,
+  // сервер спрашивает (409 ocr_confirm) — скриншоты лежат здесь до ответа
+  const [confirmAsk, setConfirmAsk] = useState<{ photos: OcrPhotos; text: string } | null>(null);
+  const send = async (photos: OcrPhotos, confirm: boolean) => {
+    const res = await run("ocr", () => api.admin.ladderOcr(photos, undefined, confirm));
+    if (!res) return;
+    setRows(res.rows);
+    setQuota(res.ocr_budget ?? null);
+    const after = res.ocr_budget;
+    toast.success(after?.left == null ? "Распознано"
+      : after.left > 0 ? `Распознано — до перерыва осталось ещё ${recognitions(after.left)}`
+      : `Распознано — дальше перерыв до ${after.until_hm}`);
+  };
   const recognize = async () => {
+    if (paused) { toast.message(line?.text ?? "Перерыв в распознавании"); return; }  // сервер всё равно не спросит модель
+    let photos: OcrPhotos = [];
     try {
-      const photos = await Promise.all(files.map(async (f) => {
+      photos = await Promise.all(files.map(async (f) => {
         const buf = new Uint8Array(await f.arrayBuffer());
         let bin = "";
         for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
         return { data: btoa(bin), mime: f.type || "image/jpeg" };
       }));
-      const res = await run("ocr", () => api.admin.ladderOcr(photos), "Распознано");
-      if (res) setRows(res.rows);
-    } catch { /* toast */ }
+      await send(photos, false);
+    } catch (e) {
+      const view = budgetOf(e);
+      if (view) setQuota(view);
+      if (e instanceof ApiError && e.code === "ocr_confirm") setConfirmAsk({ photos, text: e.message });  // the rest — toast
+    }
   };
   const resolved = (rows ?? []).filter((r) => r.user_id != null);
   const write = async () => {
@@ -346,6 +386,7 @@ function ScreenshotFill({ onDone }: { onDone: () => Promise<unknown> }) {
     } catch { /* toast */ }
   };
   return (
+    <>
     <section className="space-y-3 rounded-2xl bg-card p-4 shadow-lift">
       <div>
         <h2 className="font-semibold">Заполнить по скриншоту</h2>
@@ -354,6 +395,12 @@ function ScreenshotFill({ onDone }: { onDone: () => Promise<unknown> }) {
           В недели LADDER пойдёт опубликовано и качество (100% = идеально); отчёты и график не меняются.
         </p>
       </div>
+      {/* 18.12: сколько распознаваний осталось до перерыва (либо когда перерыв кончится) — всегда на виду */}
+      {line && (
+        <p className={cn("flex items-start gap-2 text-sm font-semibold", line.warn ? "text-wait" : "text-muted-foreground")}>
+          <Hourglass className="mt-0.5 size-4 shrink-0" /> {line.text}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <input type="date" value={week} onChange={(e) => setWeek(e.target.value)}
                className="h-11 rounded-xl border-0 bg-muted px-3 text-sm outline-none" aria-label="Начало недели (понедельник)" />
@@ -366,6 +413,15 @@ function ScreenshotFill({ onDone }: { onDone: () => Promise<unknown> }) {
           {busy === "ocr" && <LoaderCircle className="animate-spin" />} Распознать
         </Button>
       </div>
+      {/* 18.12: скриншоты ушли в модель — видно, что работа идёт, сколько ждать и что останется до перерыва */}
+      {busy === "ocr" && (
+        <p className="text-sm text-muted-foreground">
+          Распознаю скриншоты — обычно 10–30 секунд, на трудных — до двух минут.
+          {quota?.left != null && !paused && files.length > 0 && (quota.left > files.length
+            ? ` После этого до перерыва останется ещё ${recognitions(quota.left - files.length)}.`
+            : " После этого начнётся перерыв.")}
+        </p>
+      )}
       {rows && (
         <div className="space-y-2">
           {rows.map((r, i) => (
@@ -401,5 +457,22 @@ function ScreenshotFill({ onDone }: { onDone: () => Promise<unknown> }) {
         </div>
       )}
     </section>
+    {/* 18.12: остались последние распознавания — сервер спрашивает, тратить ли их на эти скриншоты */}
+    <AlertDialog open={!!confirmAsk} onOpenChange={(o) => !o && setConfirmAsk(null)}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="font-display">Распознать скриншоты?</AlertDialogTitle>
+          <AlertDialogDescription>{confirmAsk?.text}.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+          <AlertDialogAction className="rounded-xl"
+                              onClick={() => { if (confirmAsk) void send(confirmAsk.photos, true); }}>
+            Распознать
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }
