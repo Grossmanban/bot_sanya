@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { Archive, Bell, Gift, ChevronLeft, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, Phone, ShieldCheck, Wallet } from "lucide-react";
+import dynamic from "next/dynamic";
+import { Archive, Bell, Gift, ChevronLeft, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, Phone, Repeat, ShieldCheck, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, isStaff, type Pricing, type User } from "@/lib/api";
 import { STATUS_META, WEEKDAYS_SHORT, offFor, parseDay, planText, rub, timeRange, weekRange } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
+import { linkedEntry } from "@/lib/link";
 import { bindBackButton } from "@/lib/telegram";
 import { usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
@@ -21,7 +23,11 @@ import { ArchiveList } from "../archive";
 import { Referrals } from "./referrals";
 import { ContactsView } from "./contacts-view";
 import { PersonForm, STATUS_TEXT, StatusPill } from "./person-form";
-type View = "main" | "history" | "penalties" | "requisites" | "contacts" | "archive" | "referrals" | "person";
+// 11.12 (этап 4 фонда): «Мои подписки» — the employee's own subscriptions; a lazy piece so the first load stays
+const MySubscriptions = dynamic(() => import("../subscriptions/my-subscriptions").then((m) => m.MySubscriptions), {
+  loading: () => <Skeleton className="h-96 rounded-3xl" />,
+});
+type View = "main" | "history" | "penalties" | "requisites" | "contacts" | "archive" | "referrals" | "person" | "subscriptions";
 
 export function ProfileScreen({
   user,
@@ -34,7 +40,9 @@ export function ProfileScreen({
   onUserChange: (u: User) => void;
   botUsername?: string | null;
 }) {
-  const [view, setView] = useState<View>("main");
+  // 11.12: the bot's subscription button («Открыть подписку») lands in «Профиль → Мои подписки», on that very one
+  const [subEntry] = useState(() => linkedEntry("subscriptions"));
+  const [view, setView] = useState<View>(subEntry ? "subscriptions" : "main");
   const { busy, run } = useAction();
   const money = useLoad(() => api.myFinances(), []);
   const profile = useLoad(() => api.paymentProfile(), []);
@@ -51,6 +59,13 @@ export function ProfileScreen({
   if (view === "requisites") return <RequisitesView onBack={() => setView("main")} />;
   if (view === "contacts") return <ContactsView onBack={() => setView("main")} />;
   if (view === "person") return <PersonView onBack={() => setView("main")} />;
+  if (view === "subscriptions") {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <MySubscriptions entry={subEntry} />
+      </div>
+    );
+  }
   if (view === "referrals") {
     return (
       <div className="mx-auto max-w-2xl">
@@ -208,6 +223,8 @@ export function ProfileScreen({
             value={money.data ? (units ? `${units} ед.` : "нет штрафов") : undefined}
             onClick={() => setView("penalties")}
           />
+          {/* 11.12 (этап 4 фонда): the employee's own subscriptions — catalog, invitations, periods */}
+          <MenuRow icon={Repeat} label="Мои подписки" onClick={() => setView("subscriptions")} />
           <MenuRow icon={Archive} label="Архив целей и событий" onClick={() => setView("archive")} />
         </section>
         {/* заказчик 18.11: история выходов — отдельным блоком, последним */}
