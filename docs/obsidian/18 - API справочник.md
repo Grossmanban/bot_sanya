@@ -251,9 +251,13 @@ ocr_budget}`; строки с сопоставлением команде, в Б
 
 - `GET /api/admin/finance` — сводка (enabled, modules, split, balances, expected, reserve_target/progress,
   big_expense, month, last_reconciliation, recent_ops, open_tasks).
-- `GET/PATCH …/settings` — 11 ключей `finance_*` (PATCH работает и при выключенной системе; модуль не включить
+- `GET/PATCH …/settings` — 11 ключей `finance_*` + модули/режимы `finance_mod_*`, `finance_lazy_mode`, `finance_referral_mode` (PATCH работает и при выключенной системе; модуль не включить
   при выключенной системе — 422 `finance_module_requires_system`). Общий `PATCH /api/admin/settings` ключи
   `finance_*` не принимает (422 `finance_settings_elsewhere`), не-владельцу в GET они не показываются.
+- `POST …/tasks/{id}/check` — закрытие задачи в статусе `needs_check` («Проверено: внесённое остаётся в фонде»).
+- `GET …/analytics?from=&to=` — аналитика фонда за период (до 10 лет) с сравнением с прошлым периодом; `POST …/export` (`kind=report`) выгружает книгу с 6 листами в Telegram ([[28 - Финансы владельца]]).
+- **Сборы** (`/api/admin/finance/collections` — владелец; `/api/collections` — сотрудник): список/создание/карточка/правка (с версионированием условий), `status`, `close`, `annul`, `invite`, `approve`, `decline`, `remove` (с флагом возврата), `media` (до 10 фото); сотрудник — `GET /api/collections`, `GET /api/collections/{id}`, `POST …/join|leave|decline` ([[30 - Сборы и подписки]]).
+- **Подписки** (`/api/admin/finance/subscriptions` — владелец; `/api/subscriptions` — сотрудник; `/api/admin/subscription-delivery` — право `subscription_delivery`, без цен и процентов): список/создание/карточка/правка условий, подключение, периоды, подтверждение ручной оплаты, продление, отказ/отключение с расчётом возврата, выдача услуги (`delivered`); сотрудник — `GET /api/subscriptions`, `GET /api/subscriptions/{id}`, `POST …/join|pay|cancel|toggle-renew` ([[30 - Сборы и подписки]]).
 - `GET/POST …/sources`, `PATCH/DELETE …/sources/{id}` — источники (custom создаёт владелец; встроенному — только
   его поле; архив custom без ссылок, иначе 409 `in_use`).
 - `GET/POST …/split` — распределение (сумма 100, иначе 422 `bad_split`; новая версия — только будущие взносы).
