@@ -2713,3 +2713,21 @@ ALTER TABLE applications ADD COLUMN refresh_overdue_at TEXT;
 ALTER TABLE applications ADD COLUMN refreshed_at TEXT;
 ALTER TABLE applications ADD COLUMN reject_side TEXT CHECK (reject_side IS NULL OR reject_side IN ('staff', 'candidate'));
 """)
+
+
+# 18.12 (ТЗ онбординга §4): обучающие на дату — кто готов проводить обучение в этот день и сколько кандидатов ему
+# рекомендуется (по умолчанию 1). Одна строка на дату и обучающего; сама нагрузка не хранится — считается по
+# назначениям обучения на эту дату. Номер 88 — на линии онбординга; при слиянии с веткой финансов её номера
+# сверяются с фактом.
+MIGRATIONS.append("""
+CREATE TABLE training_day_trainers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    training_date TEXT NOT NULL,
+    trainer_id INTEGER NOT NULL REFERENCES users(id),
+    recommended INTEGER NOT NULL DEFAULT 1 CHECK (recommended BETWEEN 1 AND 20),
+    set_by INTEGER,
+    set_at TEXT NOT NULL,
+    UNIQUE (training_date, trainer_id)
+);
+CREATE INDEX ix_training_day_trainers_trainer ON training_day_trainers(trainer_id, training_date);
+""")

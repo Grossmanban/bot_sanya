@@ -1,19 +1,20 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { CalendarPlus, CalendarX, Check, Eye, EyeOff, GraduationCap, LoaderCircle, MessageCircle, MoreHorizontal, Play, RotateCcw, Search, Send, ShieldCheck, Star, Timer, UserCog, UserX, Users } from "lucide-react";
+import { AlertTriangle, CalendarPlus, CalendarX, Check, Eye, EyeOff, GraduationCap, LoaderCircle, MessageCircle, Minus, MoreHorizontal, Play, Plus, RotateCcw, Search, Send, ShieldCheck, Star, Timer, UserCog, UserX, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type Application, type Role, type StageProgress, type TrainingRequest, type User } from "@/lib/api";
+import { Switch } from "@/components/ui/switch";
+import { ApiError, api, type Application, type Role, type StageProgress, type TrainingDay, type TrainingRequest, type User } from "@/lib/api";
 import { ddmm, plural } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
-import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted, TrainingLine,
-  WaitingBadge, agreedCard, requestLines } from "../training/shared";
+import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, LoadLine, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted,
+  TrainingLine, WaitingBadge, agreedCard, overLoad, requestLines, useLoadOn } from "../training/shared";
 
-type Tab = "new" | "scheduled" | "internship" | "done" | "rejected" | "refresh";
+type Tab = "new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "day";
 const TABS: { id: Tab; label: string }[] = [
   { id: "new", label: "Ожидают рассмотрения" },
   { id: "scheduled", label: "На обучении" },
@@ -22,6 +23,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "rejected", label: "Отклонённые" },
   // 18.12 (ТЗ онбординга §8–9): the request to actualize old questionnaires; the pill counts those past the time limit
   { id: "refresh", label: "Актуализация" },
+  // 18.12 (ТЗ онбординга §4): who is ready to teach on the date and how loaded they are
+  { id: "day", label: "Обучающие" },
 ];
 const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 const field = "h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
@@ -43,8 +46,8 @@ const byDays = (dir: Dir) => (a: Application, b: Application) => {
 /** «Онбординг» (the customer's module 3): candidates from the questionnaire → training → internship → bonuses. */
 export function OnboardingSection({ me }: { me: User }) {
   const [tab, setTab] = useState<Tab>("new");
-  // «Актуализация» has its own request; the tab's data still carries the pills and the trainers
-  const { data, reload } = useLoad(() => api.admin.onboarding(tab === "refresh" ? "new" : tab), [tab]);
+  // «Актуализация» and «Обучающие» have their own requests; the tab's data still carries the pills and the trainers
+  const { data, reload } = useLoad(() => api.admin.onboarding(tab === "refresh" || tab === "day" ? "new" : tab), [tab]);
   const [age, setAge] = useState<[string, string]>(["", ""]);
   const [skill, setSkill] = useState<[number, number]>([1, 10]);
   const [days, setDays] = useState<number[]>([]);
@@ -107,8 +110,8 @@ export function OnboardingSection({ me }: { me: User }) {
                   className={cn("press inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold whitespace-nowrap",
                                 tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
             {t.label}
-            {(data?.counts[t.id] ?? 0) > 0 && (
-              <span className={cn("rounded-full px-1.5 text-xs tabular", tab === t.id ? "bg-white/20" : "bg-muted")}>{data!.counts[t.id]}</span>
+            {data && t.id !== "day" && (data.counts[t.id] ?? 0) > 0 && (
+              <span className={cn("rounded-full px-1.5 text-xs tabular", tab === t.id ? "bg-white/20" : "bg-muted")}>{data.counts[t.id]}</span>
             )}
           </button>
         ))}
@@ -118,6 +121,9 @@ export function OnboardingSection({ me }: { me: User }) {
   // 18.12 (ТЗ онбординга §8–9): «Актуализация» — its own screen under the same tabs
   if (tab === "refresh") {
     return <div className="space-y-4">{tabs}<RefreshPanel onDone={reload} /></div>;
+  }
+  if (tab === "day") {
+    return <div className="space-y-4">{tabs}<TrainingDayPanel /></div>;
   }
 
   return (
@@ -348,6 +354,111 @@ function RefreshPanel({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** 18.12 (ТЗ онбординга §4): «Обучающие» — who is ready to teach on the date and how many candidates each one is
+ * recommended (1 by default); under it — who is already assigned on the date. The load is the training already
+ * assigned: past the recommended number the assignment warns («Всё равно назначить»), it never blocks. */
+function TrainingDayPanel() {
+  const [day, setDay] = useState(moscowToday());
+  const { data, reload } = useLoad(() => api.trainingDay(day), [day]);
+  const { busy, run } = useAction();
+  // every switch saves the whole list of the date at once — the named ones are the ready ones
+  const save = async (list: { id: number; recommended: number }[]) => {
+    try {
+      if (await run("day", (k) => api.admin.setTrainingDay(day, list, k))) reload();
+    } catch {
+      /* toast shown */
+    }
+  };
+  const ready = (data?.trainers ?? []).filter((t) => t.ready);
+  const others = (id: number) => ready.filter((t) => t.id !== id).map((t) => ({ id: t.id, recommended: t.recommended }));
+  const toggle = (t: TrainingDay["trainers"][number]) =>
+    save(t.ready ? others(t.id) : [...others(t.id), { id: t.id, recommended: 1 }]);
+  const step = (t: TrainingDay["trainers"][number], by: number) =>
+    save([...others(t.id), { id: t.id, recommended: Math.min(20, Math.max(1, t.recommended + by)) }]);
+  if (!data) return <Skeleton className="h-64 rounded-3xl" />;
+  const over = data.recommended > 0 && data.current > data.recommended;
+  const chip = "rounded-full px-2.5 py-1 text-xs font-semibold";
+  const stepButton = "press grid size-9 shrink-0 place-items-center rounded-xl bg-card hover:bg-secondary disabled:opacity-50";
+  return (
+    <div className="space-y-3">
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <h3 className="font-semibold">Обучающие на дату</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Отметьте, кто готов обучать в этот день, и скольким кандидатам каждый готов помочь — по умолчанию одному.
+          Нагрузка — кандидаты, уже записанные на эту дату. Когда их больше рекомендуемого, при назначении появится
+          предупреждение; назначить всё равно можно.
+        </p>
+        <label className="mt-3 block space-y-1"><span className="text-xs text-muted-foreground">Дата</span>
+          <input type="date" aria-label="Дата" className={field} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} /></label>
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <span className={cn(chip, "bg-primary text-primary-foreground")}>Готовы · {ready.length}</span>
+          <span className={cn(chip, "bg-muted text-muted-foreground")}>Рекомендуется · {data.recommended}</span>
+          <span className={cn(chip, over ? "bg-wait-soft text-wait" : "bg-muted text-muted-foreground")}>Записаны · {data.current}</span>
+        </div>
+        {over && (
+          <p className="mt-2 flex items-start gap-1.5 text-xs font-semibold text-wait">
+            <AlertTriangle className="mt-px size-3.5 shrink-0" /> На эту дату записано больше рекомендуемого.
+          </p>
+        )}
+        <ul className="mt-4 space-y-2 border-t pt-4">
+          {data.trainers.map((t) => (
+            <li key={t.id} className={cn("rounded-2xl bg-muted/50 px-4 py-3", t.ready && "bg-go-soft")}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <button type="button" className="block max-w-full truncate py-0.5 text-left font-semibold underline-offset-2 hover:underline"
+                          onClick={() => openProfile(t.username, t.telegram_id, t.name)}>{t.name}</button>
+                  <p className="text-xs text-muted-foreground">{DAY_ROLE[t.role]} · записано: {t.current}</p>
+                </div>
+                <label className="flex shrink-0 items-center gap-2 text-sm font-semibold">
+                  <Switch checked={t.ready} disabled={!!busy} onCheckedChange={() => toggle(t)} />
+                  Готов
+                </label>
+              </div>
+              {t.ready && (
+                <div className="mt-2 flex items-center justify-between gap-3">
+                  <span className="text-sm text-muted-foreground">Рекомендуется</span>
+                  <div className="flex items-center gap-1" role="group" aria-label="Рекомендуемое число кандидатов">
+                    <button type="button" aria-label="Меньше" className={stepButton} disabled={!!busy || t.recommended <= 1} onClick={() => step(t, -1)}>
+                      <Minus className="size-4" />
+                    </button>
+                    <span className="w-8 text-center font-semibold tabular">{t.recommended}</span>
+                    <button type="button" aria-label="Больше" className={stepButton} disabled={!!busy || t.recommended >= 20} onClick={() => step(t, 1)}>
+                      <Plus className="size-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {t.current > t.recommended && (
+                <p className="mt-1 text-xs font-semibold text-wait">Записано больше рекомендуемого: {t.current} из {t.recommended}</p>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <h3 className="font-semibold">Записаны на эту дату · {data.assigned.length}</h3>
+        {data.assigned.length === 0 ? (
+          <p className="mt-2 text-sm text-muted-foreground">На эту дату обучение ещё никому не назначено.</p>
+        ) : (
+          <ul className="mt-3 space-y-2">
+            {data.assigned.map((a) => (
+              <li key={a.id} className="rounded-2xl bg-muted/50 px-4 py-3">
+                <p className="font-semibold">
+                  {a.full_name}
+                  {a.confirmed && <span className="ml-2 text-xs font-semibold text-go">✓ дата согласована</span>}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {a.time ? `в ${a.time}` : "время не указано"}{a.location ? `, ${a.location}` : ""} · обучающий: {a.trainer_name ?? "—"}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
 function RefreshRow({ a }: { a: Application }) {
   const r = a.refresh;
   if (!r) return null;
@@ -384,14 +495,16 @@ function Candidate({ a, me, trainers, points, onDone }: {
   const p = a.progress;
   const openTg = () => openProfile(a.username, a.telegram_id, a.full_name);
   const link = "font-semibold text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground";
-  const act = async (name: string, fn: (k: string) => Promise<unknown>, ok: string) => {
+  /** Returns the error's code when the action failed (the toast is already shown) — the form decides what to do with it. */
+  const act = async (name: string, fn: (k: string) => Promise<unknown>, ok: string): Promise<string | null> => {
     try {
       if (await run(name, fn, ok)) {
         setPanel(null);
         onDone();
       }
-    } catch {
-      /* toast shown */
+      return null;
+    } catch (e) {
+      return e instanceof ApiError ? e.code : "error";
     }
   };
   const toggle = (x: Panel) => setPanel(panel === x ? null : x);
@@ -634,6 +747,7 @@ function Candidate({ a, me, trainers, points, onDone }: {
  * then the rest of the employees. */
 const TRAINER_RANK: Record<string, number> = { owner: 1, trainer: 2, instructor: 3, admin: 4, employee: 5 };
 const TRAINER_TAG: Record<string, string> = { owner: "владелец · ", trainer: "тренер · ", instructor: "инструктор · ", admin: "админ · " };
+const DAY_ROLE: Record<Role, string> = { owner: "владелец", admin: "админ", trainer: "тренер", instructor: "инструктор", employee: "сотрудник" };
 
 function sortedTrainers(trainers: Trainer[], referrerId: number | null = null): Trainer[] {
   return [...trainers].sort((x, y) =>
@@ -727,13 +841,19 @@ function Requests({ items, trainers, points, onDone }: { items: TrainingRequest[
 
 function RequestCard({ r, trainers, points, onDone }: { r: TrainingRequest; trainers: Trainer[]; points: string[]; onDone: () => void }) {
   const [mode, setMode] = useState<null | "reject" | "schedule">(null);
+  // 18.12 (ТЗ онбординга §4): after the server's warning about the trainer's load the same button approves anyway
+  const [forced, setForced] = useState(false);
   const { busy, run } = useAction();
-  const decide = async (body: Parameters<typeof api.admin.decideRequest>[1], ok: string) => {
+  const decide = async (body: Parameters<typeof api.admin.decideRequest>[1], ok: string): Promise<string | null> => {
     try {
       if (await run("decide", (k) => api.admin.decideRequest(r.id, body, k), ok)) onDone();
-    } catch {
-      /* toast shown */
+      return null;
+    } catch (e) {
+      return e instanceof ApiError ? e.code : "error";  // toast shown
     }
+  };
+  const approve = async () => {
+    if (await decide({ approve: true, ...(forced ? { force: true } : {}) }, "Одобрено, участники получили сообщение") === "trainer_overloaded") setForced(true);
   };
   const needsDate = r.kind === "change" && !r.payload.date && !r.payload.time && !r.payload.location && !r.payload.trainer_id;
   return (
@@ -757,8 +877,8 @@ function RequestCard({ r, trainers, points, onDone }: { r: TrainingRequest; trai
             <CalendarPlus /> Назначить новую дату
           </Button>
         ) : (
-          <Button size="sm" className="h-9 rounded-xl" disabled={!!busy} onClick={() => decide({ approve: true }, "Одобрено, участники получили сообщение")}>
-            {busy === "decide" ? <LoaderCircle className="animate-spin" /> : <Check />} Одобрить
+          <Button size="sm" className="h-9 rounded-xl" disabled={!!busy} onClick={approve}>
+            {busy === "decide" ? <LoaderCircle className="animate-spin" /> : <Check />} {forced ? "Одобрить всё равно" : "Одобрить"}
           </Button>
         )}
         <Button size="sm" variant="secondary" className="h-9 rounded-xl" onClick={() => setMode(mode === "reject" ? null : "reject")}>Отклонить</Button>
@@ -768,23 +888,33 @@ function RequestCard({ r, trainers, points, onDone }: { r: TrainingRequest; trai
                     onSave={(reason) => decide({ approve: false, reason }, "Запрос отклонён")} />
       )}
       {mode === "schedule" && (
-        <ScheduleOnly points={points} busy={!!busy} trainers={trainers}
+        <ScheduleOnly r={r} points={points} busy={!!busy} trainers={trainers}
                       onSave={(body) => decide({ approve: true, ...body }, "Новая дата назначена, кандидат и тренер подтвердят")} />
       )}
     </li>
   );
 }
 
-function ScheduleOnly({ points, trainers, busy, onSave }: { points: string[]; trainers: Trainer[]; busy: boolean;
-  onSave: (body: { date: string; time: string; location: string; trainer_id?: number }) => void }) {
+function ScheduleOnly({ r, points, trainers, busy, onSave }: { r: TrainingRequest; points: string[]; trainers: Trainer[]; busy: boolean;
+  onSave: (body: { date: string; time: string; location: string; trainer_id?: number; force?: boolean }) => Promise<string | null> }) {
   const [date, setDate] = useState(moscowToday());
   const [time, setTime] = useState("11:00");
   const [location, setLocation] = useState(points[0] ?? "");
   const [trainer, setTrainer] = useState<number | null>(null);
+  // 18.12 (ТЗ онбординга §4): the load on the new date — of the chosen trainer, or of the current one when the trainer
+  // stays; past the recommended number the button says «… всё равно» (it stays so after the server's 409)
+  const [forced, setForced] = useState(false);
+  const trainerId = trainer ?? r.old.trainer_id ?? null;
+  const load = useLoadOn(date, trainerId, r.application_id);
+  const over = overLoad(load, forced);
+  const save = async () => {
+    const code = await onSave({ date, time, location: location.trim(), ...(trainer ? { trainer_id: trainer } : {}), ...(over ? { force: true } : {}) });
+    if (code === "trainer_overloaded") setForced(true);
+  };
   return (
     <div className="row-in space-y-2 rounded-2xl bg-muted/50 p-3">
       <div className="grid grid-cols-2 gap-2">
-        <input type="date" className={field} min={moscowToday()} value={date} onChange={(e) => setDate(e.target.value)} />
+        <input type="date" className={field} min={moscowToday()} value={date} onChange={(e) => { setDate(e.target.value); setForced(false); }} />
         <input type="time" className={field} value={time} onChange={(e) => e.target.value && setTime(e.target.value)} />
       </div>
       {points.length > 0 ? (
@@ -792,13 +922,14 @@ function ScheduleOnly({ points, trainers, busy, onSave }: { points: string[]; tr
           {points.map((p) => <option key={p} value={p}>{p}</option>)}
         </select>
       ) : <input className={field} placeholder="Место" value={location} onChange={(e) => setLocation(e.target.value.slice(0, 100))} />}
-      <select className={field} aria-label="Тренер" value={trainer ?? ""} onChange={(e) => setTrainer(e.target.value ? Number(e.target.value) : null)}>
+      <select className={field} aria-label="Тренер" value={trainer ?? ""}
+              onChange={(e) => { setTrainer(e.target.value ? Number(e.target.value) : null); setForced(false); }}>
         <option value="">Тренер — без изменений</option>
         {trainers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
       </select>
-      <Button className="press h-11 w-full rounded-xl" disabled={busy || !location.trim()}
-              onClick={() => onSave({ date, time, location: location.trim(), ...(trainer ? { trainer_id: trainer } : {}) })}>
-        {busy && <LoaderCircle className="animate-spin" />} Одобрить с новой датой
+      <LoadLine day={date} load={load} name={trainers.find((t) => t.id === trainerId)?.name ?? null} forced={forced} />
+      <Button className="press h-11 w-full rounded-xl" disabled={busy || !location.trim()} onClick={save}>
+        {busy && <LoaderCircle className="animate-spin" />} {over ? "Одобрить с новой датой всё равно" : "Одобрить с новой датой"}
       </Button>
     </div>
   );
@@ -806,17 +937,27 @@ function ScheduleOnly({ points, trainers, busy, onSave }: { points: string[]; tr
 
 function TrainingForm({ a, trainers, points, busy, onSave }: {
   a: Application; trainers: Trainer[]; points: string[]; busy: boolean;
-  onSave: (body: { date: string; time: string; location: string; trainer_id?: number | null }) => void;
+  onSave: (body: { date: string; time: string; location: string; trainer_id: number | null; force?: boolean }) => Promise<string | null>;
 }) {
   const [date, setDate] = useState(a.training_date ?? moscowToday());
   const [time, setTime] = useState(a.training_time ?? "11:00");
   const [location, setLocation] = useState(a.training_location ?? points[0] ?? "");
   const [trainer, setTrainer] = useState<number | null>(a.trainer?.id ?? null);
+  // 18.12 (ТЗ онбординга §4): the trainer's load on the date — past the recommended number the button says
+  // «Всё равно назначить»; the forced state stays after the server's 409 until the date or the trainer changes
+  const [forced, setForced] = useState(false);
+  const load = useLoadOn(date, trainer, a.id);
+  const over = overLoad(load, forced);
+  const name = trainers.find((t) => t.id === trainer)?.name ?? a.trainer?.name ?? null;
+  const save = async () => {
+    const code = await onSave({ date, time, location: location.trim(), trainer_id: trainer, ...(over ? { force: true } : {}) });
+    if (code === "trainer_overloaded") setForced(true);
+  };
   return (
     <div className="row-in space-y-2 rounded-2xl bg-muted/50 p-3">
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Дата</span>
-          <input type="date" className={field} min={moscowToday()} value={date} onChange={(e) => setDate(e.target.value)} /></label>
+          <input type="date" className={field} min={moscowToday()} value={date} onChange={(e) => { setDate(e.target.value); setForced(false); }} /></label>
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Время</span>
           <input type="time" className={field} value={time} onChange={(e) => e.target.value && setTime(e.target.value)} /></label>
       </div>
@@ -827,12 +968,13 @@ function TrainingForm({ a, trainers, points, busy, onSave }: {
       ) : (
         <input className={field} placeholder="Место" value={location} onChange={(e) => setLocation(e.target.value.slice(0, 100))} />
       )}
-      <select className={field} aria-label="Тренер" value={trainer ?? ""} onChange={(e) => setTrainer(e.target.value ? Number(e.target.value) : null)}>
+      <select className={field} aria-label="Тренер" value={trainer ?? ""}
+              onChange={(e) => { setTrainer(e.target.value ? Number(e.target.value) : null); setForced(false); }}>
         {trainers.map((t) => <option key={t.id} value={t.id}>{t.name}{t.username ? ` @${t.username}` : ""}</option>)}
       </select>
-      <Button className="press h-11 w-full rounded-xl" disabled={busy || !location.trim() || !trainer}
-              onClick={() => onSave({ date, time, location: location.trim(), trainer_id: trainer })}>
-        {busy && <LoaderCircle className="animate-spin" />} Отправить кандидату и тренеру
+      <LoadLine day={date} load={load} name={name} forced={forced} />
+      <Button className="press h-11 w-full rounded-xl" disabled={busy || !location.trim() || !trainer} onClick={save}>
+        {busy && <LoaderCircle className="animate-spin" />} {over ? "Всё равно назначить" : "Отправить кандидату и тренеру"}
       </Button>
       <p className="text-xs text-muted-foreground">Кандидат и тренер получат сообщение и подтвердят его кнопкой. Перенос — не отмена. Напоминания кандидату — накануне вечером и утром.</p>
     </div>

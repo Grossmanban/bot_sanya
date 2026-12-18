@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import app_settings, assign, calllist, duels, events, ladder, limits, networks, permissions as perms, point_stats
-from app import profiles, reports
+from app import profiles, reports, training
 from app import services as svc
 from app.api import create_app
 from app.auth import validate_init_data
@@ -584,6 +584,41 @@ def test_demo_refresh(conn):
     (card,) = [r for r in mine if r["name"] == "Тимофей Е."]            # the list names people «Имя Ф.»
     assert card["status"] == "rejected" and card["declined"] is True and "decided_at" not in card
     assert [r["declined"] for r in mine if r["name"] in ("Ева Ж.", "Глеб П.", "Дина Р.")] == [False, False, False]
+
+
+def test_demo_training_day(conn):
+    """18.12 (обучающие на дату): the stand's «Обучающие» — the day after tomorrow Вера is ready for one and has two
+    assigned (past the recommended), the owner is ready for two; under the list — Глеб and Ольга with the time and
+    the place. A third candidate for Вера on that date gets the server's warning from the assignment form and goes
+    through with «Всё равно назначить»; Вера reads the same list through «Обучение», a plain employee may not."""
+    stand.seed(conn)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    vera = svc.get_user_by_tg(conn, 1006)
+    owner = svc.get_user_by_tg(conn, 999)
+    day = (svc.today_local() + timedelta(days=2)).isoformat()
+    view = client.get(f"/api/training-day?day={day}", headers=header("owner")).json()
+    ready = {t["name"]: t for t in view["trainers"] if t["ready"]}
+    assert (ready["Кузнецова Вера"]["recommended"], ready["Кузнецова Вера"]["current"]) == (1, 2)
+    assert (ready["Владелец Саня"]["recommended"], ready["Владелец Саня"]["current"]) == (2, 0)
+    assert [(a["full_name"].split()[0], a["time"], a["location"], a["trainer_name"], a["confirmed"]) for a in view["assigned"]] == [
+        ("Поздняков", "11:00", "Азия", "Кузнецова Вера", False), ("Приорова", "12:00", "Азия", "Кузнецова Вера", False)]
+    assert (view["current"], view["recommended"]) == (2, 3)
+    assert client.get(f"/api/training-day?day={day}", headers=header("trainer")).status_code == 200
+    assert client.get("/api/training-day", headers=header("employee")).status_code == 403
+    # the third one for Вера on that date: the form gets the warning first, then «Всё равно назначить»
+    volkov = conn.execute("SELECT id FROM applications WHERE user_id = (SELECT id FROM users WHERE telegram_id = 1023)"
+                          ).fetchone()[0]
+    training.assign_trainer(conn, owner, volkov, vera["id"], svc.new_key())
+    body = {"date": day, "time": "13:00", "location": "Азия", "trainer_id": vera["id"]}
+    r = client.post(f"/api/admin/onboarding/{volkov}/training", json={**body, "idempotency_key": svc.new_key()}, headers=header("owner"))
+    assert r.status_code == 409 and r.json()["code"] == "trainer_overloaded" and "Кузнецова Вера" in r.json()["detail"]
+    r = client.post(f"/api/admin/onboarding/{volkov}/training", json={**body, "force": True, "idempotency_key": svc.new_key()},
+                    headers=header("owner"))
+    assert r.status_code == 200 and r.json()["application"]["training_date"] == day
+    view = client.get(f"/api/training-day?day={day}", headers=header("owner")).json()
+    assert (view["current"], [a["time"] for a in view["assigned"]]) == (3, ["11:00", "12:00", "13:00"])
 
 
 async def page(scope, receive, send):

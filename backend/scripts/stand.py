@@ -168,6 +168,14 @@ def seed(conn, admin: bool = False) -> dict:
     training.assign_trainer(conn, owner, asked[1025]["id"], vera["id"], svc.new_key())
     training.assign_trainer(conn, owner, pri["id"], vera["id"], svc.new_key())
     assert invites.use(conn, 1022, invites.current_ref(conn, vera))
+    # 18.12 (обучающие на дату, ТЗ онбординга §4): the day after tomorrow — Глеб at 11:00 and Ольга at 12:00, both with
+    # Вера; the list of the date marks Вера ready for one (two are assigned — past the recommended) and the owner for two
+    # the date is counted from the real clock: the tests freeze «today» at the start of the week, and the training
+    # refuses past dates by the clock of its own module
+    teaching = max(day(2), datetime.now(settings.tz).date() + timedelta(days=2))
+    training.schedule(conn, owner, asked[1025]["id"], teaching, "11:00", "Азия", vera["id"], svc.new_key())
+    training.schedule(conn, owner, pri["id"], teaching, "12:00", "Азия", vera["id"], svc.new_key(), True)
+    training.set_day(conn, owner, teaching.isoformat(), [(vera["id"], 1), (owner["id"], 2)], svc.new_key())
 
     svc.create_point(conn, owner, "Азия", None,
                      {"tiers": [{"from": 21, "amount": 500}, {"from": 28, "amount": 1000}], "days": [0, 1, 2]})

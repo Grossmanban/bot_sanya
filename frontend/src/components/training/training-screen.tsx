@@ -4,14 +4,14 @@ import { useEffect, useState } from "react";
 import { CalendarCog, CalendarPlus, CalendarX, Check, ClipboardList, LoaderCircle, Play, Send, UserCog, UserX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type Application, type TrainingRequestKind } from "@/lib/api";
+import { ApiError, api, type Application, type TrainingRequestKind } from "@/lib/api";
 import { ddmm, plural } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
-import { AgreementMark, AttemptsHistory, CancelCounter, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted, TrainingLine, agreedCard, field,
-  requestLines } from "./shared";
+import { AgreementMark, AttemptsHistory, CancelCounter, LoadLine, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted, TrainingLine,
+  agreedCard, field, overLoad, requestLines, useLoadOn } from "./shared";
 import { ManualsReader } from "./manuals";
 
 const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
@@ -84,14 +84,16 @@ function Card({ a, trainers, points, onDone }: { a: Application; trainers: { id:
       /* toast shown */
     }
   };
-  const simple = async (name: string, fn: (k: string) => Promise<unknown>, ok: string, close = false) => {
+  /** Returns the error's code when the action failed (the toast is already shown) — the form decides what to do with it. */
+  const simple = async (name: string, fn: (k: string) => Promise<unknown>, ok: string, close = false): Promise<string | null> => {
     try {
       if (await run(name, fn, ok)) {
         if (close) setPanel(null);
         onDone();
       }
-    } catch {
-      /* toast shown */
+      return null;
+    } catch (e) {
+      return e instanceof ApiError ? e.code : "error";
     }
   };
   const scheduled = a.status === "scheduled";
@@ -206,16 +208,26 @@ function Card({ a, trainers, points, onDone }: { a: Application; trainers: { id:
 
 /** ТЗ 30.10 §2: the date and time — set by the trainer directly, with the same date / time / place picker as an admin's. */
 function DateForm({ a, points, busy, onSave }: { a: Application; points: string[]; busy: boolean;
-  onSave: (body: { date: string; time: string; location: string }) => void }) {
+  onSave: (body: { date: string; time: string; location: string; force?: boolean }) => Promise<string | null> }) {
   const [date, setDate] = useState(a.training_date ?? moscowToday());
   const [time, setTime] = useState(a.training_time ?? "11:00");
   const [location, setLocation] = useState(a.training_location ?? points[0] ?? "");
+  // 18.12 (ТЗ онбординга §4): the trainer's own load on the date counts too — past the recommended number the button
+  // says «Всё равно назначить»; the forced state stays after the server's 409 until the date changes
+  const [forced, setForced] = useState(false);
+  const load = useLoadOn(date, a.trainer?.id ?? null, a.id);
+  const over = overLoad(load, forced);
   const same = date === a.training_date && time === a.training_time && location.trim() === a.training_location;
+  const save = async () => {
+    const code = await onSave({ date, time, location: location.trim(), ...(over ? { force: true } : {}) });
+    if (code === "trainer_overloaded") setForced(true);
+  };
   return (
     <div className="row-in space-y-2 rounded-2xl bg-muted/50 p-3">
       <div className="grid grid-cols-2 gap-2">
         <label className="min-w-0 space-y-1"><span className="text-xs text-muted-foreground">Дата</span>
-          <input type="date" className={cn(field, "min-w-0")} min={moscowToday()} value={date} onChange={(e) => setDate(e.target.value)} /></label>
+          <input type="date" className={cn(field, "min-w-0")} min={moscowToday()} value={date}
+                 onChange={(e) => { setDate(e.target.value); setForced(false); }} /></label>
         <label className="min-w-0 space-y-1"><span className="text-xs text-muted-foreground">Время</span>
           <input type="time" className={cn(field, "min-w-0")} value={time} onChange={(e) => e.target.value && setTime(e.target.value)} /></label>
       </div>
@@ -225,9 +237,9 @@ function DateForm({ a, points, busy, onSave }: { a: Application; points: string[
           {points.map((p) => <option key={p} value={p}>{p}</option>)}
         </select>
       ) : <input className={field} placeholder="Место" value={location} onChange={(e) => setLocation(e.target.value.slice(0, 100))} />}
-      <Button className="press h-11 w-full rounded-xl" disabled={busy || !date || !time || !location.trim() || same}
-              onClick={() => onSave({ date, time, location: location.trim() })}>
-        {busy && <LoaderCircle className="animate-spin" />} {a.training_date ? "Сохранить новую дату" : "Назначить дату"}
+      <LoadLine day={date} load={load} name={null} forced={forced} />
+      <Button className="press h-11 w-full rounded-xl" disabled={busy || !date || !time || !location.trim() || same} onClick={save}>
+        {busy && <LoaderCircle className="animate-spin" />} {over ? "Всё равно назначить" : a.training_date ? "Сохранить новую дату" : "Назначить дату"}
       </Button>
       <p className="text-xs text-muted-foreground">
         Кандидат получит дату и время с кнопкой «Подтвердить запись», владелец — уведомление{a.training_date ? " с прежней и новой датой" : ""}.

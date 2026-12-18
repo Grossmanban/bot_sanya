@@ -255,7 +255,7 @@ def test_migration_keeps_old_questionnaires():
     conn = sqlite3.connect(":memory:", isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.executescript(db.SCHEMA)
-    for number, step in enumerate(db.MIGRATIONS[:-1], start=1):
+    for number, step in enumerate(db.MIGRATIONS[:84], start=1):  # everything from before migration 85
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("BEGIN IMMEDIATE")
         if callable(step):
@@ -278,5 +278,5 @@ def test_migration_keeps_old_questionnaires():
     assert recruiting.view(conn, row)["experience"] is None
     with pytest.raises(sqlite3.IntegrityError):  # the column only takes the four answers
         conn.execute("UPDATE applications SET exp_kind = 'sales' WHERE id = 1")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 87
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 88
     conn.close()

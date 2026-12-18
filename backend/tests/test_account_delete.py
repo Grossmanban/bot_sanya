@@ -275,7 +275,7 @@ def test_migration_86_owner_only_deletion():
     conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL")  # the resolver's account is gone
     with pytest.raises(sqlite3.IntegrityError):  # a resolved row still needs its comment and time
         conn.execute("UPDATE attendance_violations SET resolution_comment = NULL")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 87
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 88
     conn.close()
 
 
@@ -331,6 +331,8 @@ def sample_rows(conn, people) -> None:
     conn.execute("INSERT INTO quality_marks (user_id, week_start, pct, set_by, set_at) VALUES (?, '2026-01-05', 90, 999, 't')",
                  (mid,))
     conn.execute("INSERT INTO instructor_requests (user_id, created_at) VALUES (?, 't')", (mid,))
+    conn.execute("INSERT INTO training_day_trainers (training_date, trainer_id, recommended, set_at) VALUES ('2030-01-10', ?, 2, ?)",
+                 (mid, t))
     conn.execute("INSERT INTO fund_accruals (event_key, kind, user_id, amount, created_at) "
                  "VALUES ('sample:1', 'lazy_tax', ?, 250, 't')", (mid,))
     conn.execute("INSERT INTO alice_qr (image, created_at, created_by) VALUES ('x', 't', 999)")
@@ -359,7 +361,7 @@ def test_deletion_covers_every_reference_in_the_schema(conn):
     sample_rows(conn, people)
     owner, victim = people["owner"], svc.get_user(conn, people["employee"]["id"])
     links = links_to_users(conn)
-    assert len(links) >= 59
+    assert len(links) >= 60
     rest = [u for u in svc.list_users(conn) if u["id"] not in (owner["id"], victim["id"])][:2]
     before = len(svc.list_users(conn))
     conn.execute("UPDATE users SET referrer_id = ? WHERE id = ?", (victim["id"], rest[0]["id"]))
@@ -369,6 +371,10 @@ def test_deletion_covers_every_reference_in_the_schema(conn):
 
     assert svc.delete_account(conn, owner, victim["id"], key()) == (True, True)
     assert svc.get_user(conn, victim["id"]) is None
+    # 18.12 (§4): the dates he was ready to teach on went with him — and are counted in the journal
+    marks = json.loads(conn.execute("SELECT old_value FROM event_logs WHERE event_type = 'ACCOUNT_DELETED' ORDER BY id DESC"
+                                    ).fetchone()[0])["removed"]
+    assert marks["training_day_trainers"] == 1
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     left = [f"{t}.{c}" for t, c in links
             if conn.execute(f"SELECT 1 FROM {t} WHERE {c} = ?", (victim["id"],)).fetchone()]

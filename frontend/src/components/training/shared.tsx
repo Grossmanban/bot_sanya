@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, Hourglass, LoaderCircle, Send, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { Application, TrainingStage } from "@/lib/api";
-import { dayMonth } from "@/lib/format";
+import { api, type Application, type TrainingStage } from "@/lib/api";
+import { dayMonth, plural } from "@/lib/format";
 import { TONE_CHIP, type Tone } from "@/lib/tone";
 import { cn } from "@/lib/utils";
 import { ReasonChips } from "../reason-chips";
@@ -149,6 +149,55 @@ export function TrainingLine({ a }: { a: Application }) {
       </span>
     </p>
   );
+}
+
+/** 18.12 (ТЗ онбординга §4): the trainer's load on a date — the candidates already assigned and the number the
+ * date's list recommends. */
+export type Load = { current: number; recommended: number };
+
+/** Reads the load for the chosen date and trainer; null while it is being read or when nothing is chosen yet.
+ * `appId` — the candidate being assigned: the server does not count them against the trainer's load, nor does the line.
+ * A hint only: the server itself guards the assignment (409 `trainer_overloaded`). */
+export function useLoadOn(day: string | null | undefined, trainerId: number | null | undefined, appId?: number | null): Load | null {
+  const [load, setLoad] = useState<Load | null>(null);
+  useEffect(() => {
+    let live = true;
+    setLoad(null);
+    if (!day || !trainerId) return;
+    api.trainingDay(day).then((d) => {
+      if (!live) return;
+      const t = d.trainers.find((x) => x.id === trainerId);
+      // the candidate being moved does not stand in the way of their own assignment — as the server counts it
+      const mine = appId && d.assigned.some((a) => a.id === appId && a.trainer_id === trainerId) ? 1 : 0;
+      setLoad(t ? { current: t.current - mine, recommended: t.recommended } : { current: 0, recommended: 1 });
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [day, trainerId, appId]);
+  return load;
+}
+
+/** Is the trainer past the recommended load on the date: the button says «Всё равно назначить» and sends `force`.
+ * `forced` stays on after the server's 409 (someone else assigned in the meantime) until the date or the trainer changes. */
+export const overLoad = (load: Load | null, forced: boolean) => forced || (!!load && load.current + 1 > load.recommended);
+
+/** The line under the date picker of an assignment form: how full the trainer's date is. */
+export function LoadLine({ day, load, name, forced }: { day: string; load: Load | null; name: string | null; forced: boolean }) {
+  const when = `На ${dayMonth(day)}`;
+  if (!load) return <p className="text-xs text-muted-foreground">{when}: нагрузка тренера уточняется…</p>;
+  const who = name ? ` у ${name}` : " у вас";
+  if (overLoad(load, forced)) {
+    return (
+      <p className="flex items-start gap-1.5 rounded-xl bg-wait-soft px-3 py-1.5 text-xs font-semibold text-wait">
+        <AlertTriangle className="mt-px size-3.5 shrink-0" />
+        <span>
+          {when}{who} уже {load.current} {plural(load.current, "кандидат", "кандидата", "кандидатов")}, рекомендуется {load.recommended}
+          {" — "}назначить всё равно можно кнопкой ниже.
+        </span>
+      </p>
+    );
+  }
+  const free = load.recommended - load.current;
+  return <p className="text-xs text-muted-foreground">{when}{who}: {load.current} из {load.recommended} · {free} {plural(free, "место", "места", "мест")} свободно</p>;
 }
 
 export function requestLines(r: { kind: string; payload: { date?: string; time?: string; location?: string; note?: string };

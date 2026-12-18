@@ -266,8 +266,10 @@ def test_training_sorted_by_mutual_confirmation(conn, make_user):
         invites.use(conn, tg, invites.current_ref(conn, ref))
         apps[name] = recruiting.submit(conn, {"id": tg}, {**FORM, "full_name": name})[1]["id"]
         training.assign_trainer(conn, owner, apps[name], vera["id"], key())
+        # 18.12: four candidates of one trainer on one date is past the recommended 1 — the test is about the order,
+        # so it assigns with `force` (the rule itself is in test_training_day.py)
         if name != "Нет Даты":
-            training.schedule(conn, owner, apps[name], today_local() + timedelta(days=2), "11:00", "Европа", None, key())
+            training.schedule(conn, owner, apps[name], today_local() + timedelta(days=2), "11:00", "Европа", None, key(), True)
     recruiting.confirm_training(conn, 8102, apps["Кандидат Подтвердил"])
     recruiting.confirm_training(conn, 8103, apps["Оба Подтвердили"])
     training.confirm_by_trainer(conn, vera, apps["Оба Подтвердили"])

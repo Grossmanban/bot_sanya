@@ -523,6 +523,19 @@ export interface TrainingRequest {
   decision_reason: string | null;
 }
 
+/** 18.12 (ТЗ онбординга §4): «Обучающие на дату» — who can be marked ready for the date, each one's load on it
+ * (the training already assigned) and the recommended number of candidates; and who is already assigned. */
+export interface TrainingDay {
+  date: string;
+  trainers: { id: number; name: string; username: string | null; telegram_id: number; role: Role; ready: boolean;
+    recommended: number; current: number }[];
+  assigned: { id: number; full_name: string; time: string | null; location: string | null; trainer_id: number | null;
+    trainer_name: string | null; confirmed: boolean }[];
+  /** how many candidates are assigned on the date and how many the marked trainers are recommended in total */
+  current: number;
+  recommended: number;
+}
+
 export interface Referral {
   id: number;
   name: string;
@@ -2410,9 +2423,13 @@ export const api = {
     location?: string; trainer_id?: number }, key: string) =>
     post<{ request: TrainingRequest; application: Application }>(`/api/training/${id}/request`, { ...body, idempotency_key: key }),
   trainingConfirm: (id: number, key: string) => post<{ application: Application }>(`/api/training/${id}/confirm`, { idempotency_key: key }),
-  /** ТЗ 30.10 §2: the trainer sets or changes the date of their own candidate */
-  trainingSchedule: (id: number, body: { date: string; time: string; location: string }, key: string) =>
+  /** ТЗ 30.10 §2: the trainer sets or changes the date of their own candidate; 18.12: `force` — «Всё равно назначить»
+   *  past the recommended load (without it the server answers 409 `trainer_overloaded`) */
+  trainingSchedule: (id: number, body: { date: string; time: string; location: string; force?: boolean }, key: string) =>
     post<{ application: Application; changed: boolean }>(`/api/training/${id}/schedule`, { ...body, idempotency_key: key }),
+  /** 18.12 (ТЗ онбординга §4): the trainers who can be marked ready for the date (none — today), each one's load
+   *  on it, and who is assigned; whoever leads the onboarding or has «Обучение» reads it */
+  trainingDay: (day?: string) => request<TrainingDay>(day ? `/api/training-day?day=${day}` : "/api/training-day"),
   /** ТЗ 30.10 §5: the trainer cancels — the candidate goes back to «Ожидают рассмотрения» */
   trainingCancel: (id: number, reason: string, key: string) =>
     post<{ application: Application; changed: boolean }>(`/api/training/${id}/cancel`, { reason, idempotency_key: key }),
@@ -2651,7 +2668,7 @@ export const api = {
     cancelAck: (id: number, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/cancel-ack`, { idempotency_key: key }),
     decideRequest: (id: number, body: { approve: boolean; reason?: string | null; date?: string; time?: string; location?: string;
-      trainer_id?: number }, key: string) =>
+      trainer_id?: number; force?: boolean }, key: string) =>
       post<{ request: TrainingRequest; requests: TrainingRequest[] }>(`/api/admin/training-requests/${id}/decide`, { ...body, idempotency_key: key }),
     trainingAccess: (userId: number, allow: boolean, key: string) =>
       post<{ training: { granted: boolean; assigned: number } }>(`/api/admin/team/${userId}/training-access`, { allow, idempotency_key: key }),
@@ -2678,8 +2695,13 @@ export const api = {
       post<GroupsBoard>("/api/admin/groups/mode", { user_id, mode, idempotency_key: key }),
     notNewbie: (user_id: number, value: boolean, key: string) =>
       post<GroupsBoard>("/api/admin/groups/not-newbie", { user_id, value, idempotency_key: key }),
-    assignTraining: (id: number, body: { date: string; time: string; location: string; trainer_id?: number | null }, key: string) =>
+    assignTraining: (id: number, body: { date: string; time: string; location: string; trainer_id?: number | null; force?: boolean },
+      key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/training`, { ...body, idempotency_key: key }),
+    /** 18.12 (ТЗ онбординга §4): who is ready to teach on the date and how many candidates each is recommended —
+     *  the named ones replace the old list of the date (who is not named is no longer ready) */
+    setTrainingDay: (date: string, trainers: { id: number; recommended: number }[], key: string) =>
+      put<TrainingDay>("/api/admin/training-day", { date, trainers, idempotency_key: key }),
     rejectApplication: (id: number, reason: string | null, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/reject`, { reason, idempotency_key: key }),
     cancelTraining: (id: number, reason: string, kind: "cancel" | "no_show", key: string) =>

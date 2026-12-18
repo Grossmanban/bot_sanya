@@ -846,6 +846,8 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
                 "removed": {t: n for t in counted if (n := conn.execute(
                     f"SELECT COUNT(*) FROM {t} WHERE user_id = ?", (user_id,)).fetchone()[0])},
             }
+            if n := conn.execute("SELECT COUNT(*) FROM training_day_trainers WHERE trainer_id = ?", (user_id,)).fetchone()[0]:
+                snapshot["removed"]["training_day_trainers"] = n  # the dates he was ready to teach on (ТЗ онбординга §4)
             mine_apps = "(SELECT id FROM applications WHERE user_id = ?)"
             mine_tx = "(SELECT id FROM financial_transactions WHERE user_id = ?)"
             mine_links = "(SELECT id FROM invite_links WHERE user_id = ?)"
@@ -878,6 +880,7 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
                          (user_id,))
             for table in _OWN_ROWS:
                 conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM training_day_trainers WHERE trainer_id = ?", (user_id,))  # ready-for-a-date marks
             conn.execute("UPDATE call_log SET caller_id = NULL WHERE caller_id = ?", (user_id,))  # his calls stay, without the name
             # 18.12: the owner's fund ledger keeps its sums — an accrual only forgets whose payout it came from
             conn.execute("UPDATE fund_accruals SET user_id = NULL WHERE user_id = ?", (user_id,))

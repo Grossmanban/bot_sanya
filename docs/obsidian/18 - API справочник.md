@@ -325,12 +325,26 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `POST /api/admin/onboarding/refresh` — `{ids: [id…] | null, idempotency_key}` (`null` — все из пула; до 300): помечает
 анкеты ждущими ответа и отправляет им сообщение с кнопками → `{sent, counts}`; право `registrations`; 409 `not_asked`
 (часть выбранных уже не ждёт актуализации), 409 `nobody` (некому); повтор с тем же ключом — ничего нового ·
+`GET /api/training-day?day=ГГГГ-ММ-ДД` — «Обучающие на дату» (без даты — сегодня): `{date, trainers: [{id, name, username,
+telegram_id, role, ready, recommended, current}], assigned: [{id, full_name, time, location, trainer_id, trainer_name,
+confirmed}], current, recommended}` — кого можно отметить готовым (владельцы, тренеры, все с доступом к «Обучение» и те,
+у кого уже есть кандидат на дату; сверху владельцы, потом тренера), у каждого — записанные на дату и рекомендуемое
+число; читает тот, у кого право `registrations` или доступ к «Обучение» (иначе 403 `forbidden`) ·
+`PUT /api/admin/training-day` — `{date, trainers: [{id, recommended}], idempotency_key}` (до 200 человек; `recommended` —
+целое 1–20, по умолчанию 1): названные заменяют список даты → тот же ответ; право `registrations`; 422 `past_date`
+(дата прошла), `bad_recommended`, `bad_trainer` (не владелец, не тренер, без «Обучения» и без кандидата на дату); повтор
+с тем же ключом — ничего нового; событие `TRAINING_DAY_SET` ([[10 - Обучение кандидата]]) ·
 `GET /api/admin/onboarding/{app}/trainer-preview` ·
 `POST /api/admin/onboarding/{app}/trainer|trainer-message|timer-reset|priority|hide|remind-referrer|training|reject|cancel-training|start-training|cancel-ack|return|contact|internship|stage|internship-units`
 (`internship-units`, 18.11: `{units}` — правка зачёта стажировки владельцем; цель закрывает стажировку;
 `priority`, 19.11: `{on}` — приоритетное обучение на любой анкете;
 `hide`, 19.11: `{on}` — «Скрыть»/«Вернуть» завершённой анкеты, только `done`, иначе 409 `bad_status`) ·
 `POST /api/admin/training-requests/{id}/decide` · тренер: `GET /api/training`, `POST /api/training/{app}/request|confirm|schedule|cancel|finish`.
+**18.12 (ТЗ онбординга §4) — нагрузка обучающего.** `POST /api/admin/onboarding/{app}/training`, `POST /api/training/{app}/schedule`
+и `POST /api/admin/training-requests/{id}/decide` принимают необязательный `force`. Если у обучающего на дате уже
+`recommended` кандидатов со статусом `scheduled` (переносимый не в счёт), без `force` — 409 `trainer_overloaded` («На ДД.ММ
+у Фамилия Имя уже N кандидат(а/ов), рекомендуется M: превысить можно кнопкой «Всё равно назначить»»), с `force` —
+назначение проходит; при отказе `decide` запрос снова ждёт решения ([[10 - Обучение кандидата]]).
 **10.12:** `start-training` открывает доступ к приложению И сразу начинает стажировку (`training.start` →
 `recruiting._internship_begin`, одна транзакция; кандидату уходит приветствие стажировки); одобрение запроса `start`
 делает то же. `internship` — ручной запуск для легаси-стадии «Обучение начато» (доступ выдан до 10.12, стажировка нет);

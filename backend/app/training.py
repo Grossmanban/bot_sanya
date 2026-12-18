@@ -31,6 +31,7 @@ from datetime import date, time
 from . import app_settings, recruiting, templates
 from . import permissions as perms
 from . import services as svc
+from .config import settings
 from .db import transaction
 from .services import ServiceError, _check_key, _fresh_actor, _seen, log_event
 from .timeutil import now_iso, now_local
@@ -336,6 +337,131 @@ def my_candidates(conn: sqlite3.Connection, user: dict) -> list[dict]:
     return sort_by_agreement(rows)  # ТЗ 30.10 §4: both confirmed first
 
 
+# ---------------------------------------------------------------- trainers for a date and their load (ТЗ онбординга §4)
+# For a date the staff mark who is ready to teach and how many candidates each is recommended (1 by default). The
+# load itself is not stored: it is the training already assigned on that date. An assignment is never blocked — a
+# trainer past the recommended number is a warning, and «Всё равно назначить» is the person's own decision.
+
+DEFAULT_RECOMMENDED = 1
+MAX_RECOMMENDED = 20
+
+
+def _day(value: str | None) -> str:
+    """The date of a «training day» in ISO; none — today."""
+    return now_local().date().isoformat() if not value else svc.parse_date(value).isoformat()
+
+
+def _candidates(n: int) -> str:
+    return recruiting._plural(n, "кандидат", "кандидата", "кандидатов")
+
+
+def loads_on(conn: sqlite3.Connection, day: str) -> dict[int, int]:
+    """How many candidates each trainer already has on the date (the training that is still ahead)."""
+    return {r["trainer_id"]: r["n"] for r in conn.execute(
+        """SELECT trainer_id, COUNT(*) AS n FROM applications
+           WHERE status = 'scheduled' AND training_date = ? AND trainer_id IS NOT NULL GROUP BY trainer_id""", (day,))}
+
+
+def load_on(conn: sqlite3.Connection, trainer_id: int, day: str, exclude_app_id: int | None = None) -> dict:
+    """The trainer's load on the date: current — the candidates already assigned, without the application being
+    moved itself; recommended — what the day list says, or the default when the person is not on it."""
+    current = conn.execute("""SELECT COUNT(*) FROM applications WHERE status = 'scheduled' AND training_date = ?
+                              AND trainer_id = ? AND id != ?""", (day, trainer_id, exclude_app_id or 0)).fetchone()[0]
+    row = conn.execute("SELECT recommended FROM training_day_trainers WHERE training_date = ? AND trainer_id = ?",
+                       (day, trainer_id)).fetchone()
+    return {"current": current, "recommended": row["recommended"] if row else DEFAULT_RECOMMENDED,
+            "ready": row is not None}
+
+
+def check_load(conn: sqlite3.Connection, app: dict, trainer_id: int, day: str, force: bool = False) -> dict:
+    """18.12 (ТЗ онбординга §4): without `force` a trainer past the recommended load is a 409 — the screen shows the
+    load before the confirmation and turns the answer into «Всё равно назначить»; with `force` the assignment goes."""
+    load = load_on(conn, trainer_id, day, app["id"])
+    n = load["current"]
+    if n + 1 > load["recommended"] and not force:
+        who = svc.full_name(svc.get_user(conn, trainer_id))
+        raise ServiceError(f"На {date.fromisoformat(day).strftime('%d.%m')} у {who} уже {n} {_candidates(n)}, "
+                           f"рекомендуется {load['recommended']}: превысить можно кнопкой «Всё равно назначить»",
+                           409, "trainer_overloaded")
+    return load
+
+
+def day_pool(conn: sqlite3.Connection, day: str) -> list[dict]:
+    """Who can be marked ready for the date: the owners, the trainers, everyone with access to «Обучение» — and
+    whoever already has a candidate on that date (the decision of 18.12, question 9). The owners and the trainers
+    come first."""
+    owners = sorted(settings.admin_ids)
+    rows = [dict(r) for r in conn.execute(f"""
+        SELECT u.* FROM users u
+        WHERE u.status = 'approved' AND u.account_state = 'active' AND u.hidden_at IS NULL AND (
+              u.telegram_id IN ({','.join('?' * len(owners)) or 'NULL'}) OR u.role = 'trainer'
+              OR EXISTS (SELECT 1 FROM training_access t WHERE t.user_id = u.id AND t.revoked_at IS NULL)
+              OR EXISTS (SELECT 1 FROM applications a WHERE a.trainer_id = u.id AND a.status = 'scheduled'
+                         AND a.training_date = ?))
+        ORDER BY u.id""", (*owners, day))]
+
+    def rank(u: dict) -> tuple:
+        return (0 if perms.is_owner(u) else 1 if u["role"] == "trainer" else 2, svc.full_name(u))
+
+    return sorted(rows, key=rank)
+
+
+def day_view(conn: sqlite3.Connection, day: str | None = None) -> dict:
+    """«Обучающие на дату»: who can be marked ready — with the load on this date — and who is already assigned."""
+    day = _day(day)
+    loads = loads_on(conn, day)
+    marked = {r["trainer_id"]: r["recommended"] for r in conn.execute(
+        "SELECT trainer_id, recommended FROM training_day_trainers WHERE training_date = ?", (day,))}
+    trainers = [{"id": u["id"], "name": svc.full_name(u), "username": u["username"], "telegram_id": u["telegram_id"],
+                 "role": perms.role_of(u), "ready": u["id"] in marked, "recommended": marked.get(u["id"], DEFAULT_RECOMMENDED),
+                 "current": loads.get(u["id"], 0)} for u in day_pool(conn, day)]
+    assigned = []
+    for a in conn.execute("""SELECT * FROM applications WHERE status = 'scheduled' AND training_date = ?
+                             ORDER BY training_time, id""", (day,)):
+        trainer = svc.get_user(conn, a["trainer_id"]) if a["trainer_id"] else None
+        assigned.append({"id": a["id"], "full_name": a["full_name"], "time": a["training_time"],
+                         "location": a["training_location"], "trainer_id": a["trainer_id"],
+                         "trainer_name": svc.full_name(trainer) if trainer else None,
+                         "confirmed": bool(a["training_confirmed_at"] and a["trainer_confirmed_at"])})
+    return {"date": day, "trainers": trainers, "assigned": assigned, "current": len(assigned),
+            "recommended": sum(marked.values())}
+
+
+def set_day(conn: sqlite3.Connection, actor: dict, day: str | None, trainers: list[tuple[int, int | None]],
+            key: str) -> dict:
+    """«Обучающие на дату»: the named ones replace the old list for the date (who is not named is no longer ready);
+    each with the recommended number of candidates. Right — «Онбординг»."""
+    _check_key(key)
+    day = _day(day)
+    if date.fromisoformat(day) < now_local().date():
+        raise ServiceError("Дата уже прошла", 422, "past_date")
+    wanted: dict[int, int] = {}
+    for trainer_id, recommended in trainers:
+        recommended = DEFAULT_RECOMMENDED if recommended is None else recommended
+        if isinstance(recommended, bool) or not isinstance(recommended, int) or not 1 <= recommended <= MAX_RECOMMENDED:
+            raise ServiceError(f"Рекомендуемое число кандидатов — целое от 1 до {MAX_RECOMMENDED}", 422, "bad_recommended")
+        wanted[trainer_id] = recommended
+    with transaction(conn):
+        if _seen(conn, key):
+            return day_view(conn, day)
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "registrations"):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        if [i for i in wanted if i not in {u["id"] for u in day_pool(conn, day)}]:
+            raise ServiceError("На дату отмечают владельцев, тренеров и тех, у кого есть доступ к «Обучению»",
+                               422, "bad_trainer")
+        old = [[i, r] for i, r in conn.execute(
+            "SELECT trainer_id, recommended FROM training_day_trainers WHERE training_date = ? ORDER BY trainer_id", (day,))]
+        conn.execute("DELETE FROM training_day_trainers WHERE training_date = ?", (day,))
+        conn.executemany("""INSERT INTO training_day_trainers (training_date, trainer_id, recommended, set_by, set_at)
+                            VALUES (?, ?, ?, ?, ?)""",
+                         [(day, i, r, actor["telegram_id"], now_iso()) for i, r in sorted(wanted.items())])
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="TRAINING_DAY_SET", key=key,
+                  old={"date": day, "trainers": old}, new={"date": day, "trainers": sorted(wanted.items())},
+                  description="обучающие на дату")
+    return day_view(conn, day)
+
+
 # ---------------------------------------------------------------- the admin's direct actions
 
 
@@ -411,9 +537,11 @@ def reset_timer(conn: sqlite3.Connection, actor: dict, app_id: int, key: str) ->
 
 
 def schedule(conn: sqlite3.Connection, actor: dict, app_id: int, day: date, at: str, location: str,
-             trainer_id: int | None, key: str) -> tuple[dict, bool, int | None]:
+             trainer_id: int | None, key: str, force: bool = False) -> tuple[dict, bool, int | None]:
     """§4: an admin sets or changes the date, time, place (and the trainer). Both the candidate and the trainer
-    confirm again (В9). Not a cancellation. Returns (app, changed, previous trainer if replaced)."""
+    confirm again (В9). Not a cancellation. Returns (app, changed, previous trainer if replaced).
+    18.12 (ТЗ онбординга §4): a trainer past the recommended load on the date — 409 `trainer_overloaded` without
+    `force` («Всё равно назначить» on the screen)."""
     try:
         at = time.fromisoformat(at).strftime("%H:%M")
     except (TypeError, ValueError) as exc:
@@ -432,6 +560,7 @@ def schedule(conn: sqlite3.Connection, actor: dict, app_id: int, day: date, at: 
         if not trainer_id:
             raise ServiceError("Сначала назначьте тренера", 422, "trainer_required")
         _trainer_ok(conn, trainer_id, app)
+        check_load(conn, app, trainer_id, day.isoformat(), force)
         previous = app["trainer_id"] if app["trainer_id"] and app["trainer_id"] != trainer_id else None
         _apply_schedule(conn, app, day.isoformat(), at, location, trainer_id, actor["telegram_id"])
         _stale_changes(conn, app_id)
@@ -442,10 +571,12 @@ def schedule(conn: sqlite3.Connection, actor: dict, app_id: int, day: date, at: 
 
 
 def schedule_by_trainer(conn: sqlite3.Connection, user: dict, app_id: int, day: date, at: str, location: str,
-                        key: str) -> tuple[dict, bool, dict]:
+                        key: str, force: bool = False) -> tuple[dict, bool, dict]:
     """ТЗ 30.10 §2: «Назначить дату» / «Изменить дату» in the trainer's «Обучение» — their own candidate only (checked
     here, not only by the button), the same mechanism as an admin's (`_apply_schedule`): the candidate confirms again,
-    the reminders start over. The trainer who set the date has confirmed it. Returns (app, changed, the old values)."""
+    the reminders start over. The trainer who set the date has confirmed it. Returns (app, changed, the old values).
+    18.12 (ТЗ онбординга §4): their own load on the date counts the same way — 409 `trainer_overloaded` without
+    `force`."""
     try:
         at = time.fromisoformat(at).strftime("%H:%M")
     except (TypeError, ValueError) as exc:
@@ -466,6 +597,7 @@ def schedule_by_trainer(conn: sqlite3.Connection, user: dict, app_id: int, day: 
             raise ServiceError("Дата обучения уже прошла", 422, "past_date")
         if (app["training_date"], app["training_time"], app["training_location"]) == (day.isoformat(), at, location):
             return app, False, old  # nothing changed: the confirmations stay
+        check_load(conn, app, user["id"], day.isoformat(), force)
         _apply_schedule(conn, app, day.isoformat(), at, location, app["trainer_id"], user["telegram_id"])
         conn.execute("UPDATE applications SET trainer_confirmed_at = ? WHERE id = ?", (now_iso(), app_id))
         _stale_changes(conn, app_id)
@@ -685,6 +817,8 @@ def _payload(conn, app: dict, data: dict) -> dict:
     if data.get("trainer_id") and data["trainer_id"] != app["trainer_id"]:
         _trainer_ok(conn, data["trainer_id"], app)
         out["trainer_id"] = data["trainer_id"]
+    if data.get("force"):  # 18.12: «Всё равно назначить» past the recommended load
+        out["force"] = True
     if data.get("note"):
         out["note"] = " ".join(str(data["note"]).split())[:300]
     return out
@@ -799,6 +933,7 @@ def _apply_request(conn, actor: dict, r: dict, app: dict, payload: dict | None) 
         raise ServiceError("Укажите новую дату, время и место", 422, "schedule_required")
     with transaction(conn):
         _trainer_ok(conn, trainer_id, app)
+        check_load(conn, app, trainer_id, day, bool(data.get("force")))  # 18.12: the load on the new date counts too
         _apply_schedule(conn, app, day, at, place, trainer_id, actor["telegram_id"])
         _stale_changes(conn, app["id"], keep=r["id"])
     return {"kind": "change", "app": get(conn, app["id"]),

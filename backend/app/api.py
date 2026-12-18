@@ -1011,6 +1011,21 @@ class TrainingBody(BaseModel):
     location: str
     trainer_id: int | None = None
     idempotency_key: str
+    # 18.12 (ТЗ онбординга §4): «Всё равно назначить» — the trainer is past the recommended load on the date
+    force: bool = False
+
+
+class TrainingDayTrainer(BaseModel):
+    """18.12: one trainer marked ready for the date, with the recommended number of candidates (1 by default)."""
+    id: int
+    recommended: int = Field(default=1, ge=1, le=20)
+
+
+class TrainingDayBody(BaseModel):
+    """18.12: «Обучающие на дату» — the whole ready list of the date; who is not named is no longer ready."""
+    date: str
+    trainers: list[TrainingDayTrainer] = Field(default_factory=list, max_length=200)
+    idempotency_key: str
 
 
 class TrainerBody(BaseModel):
@@ -1037,6 +1052,7 @@ class TrainerScheduleBody(BaseModel):
     time: str
     location: str
     idempotency_key: str
+    force: bool = False  # 18.12 (ТЗ онбординга §4): past the recommended load on the date — «Всё равно назначить»
 
 
 class ReasonKeyBody(BaseModel):
@@ -1070,6 +1086,8 @@ class DecideBody(BaseModel):
     location: str | None = None
     trainer_id: int | None = None
     idempotency_key: str
+    # 18.12 (ТЗ онбординга §4): the completion of a change request past the recommended load — «Всё равно назначить»
+    force: bool = False
 
 
 class AllowBody(BaseModel):
@@ -3979,7 +3997,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/onboarding/{app_id}/training")
     async def admin_training(app_id: int, body: TrainingBody, admin: dict = Depends(staff("registrations"))):
         a, changed, previous = training.schedule(conn, admin, app_id, svc.parse_date(body.date), body.time, body.location,
-                                                 body.trainer_id, body.idempotency_key)
+                                                 body.trainer_id, body.idempotency_key, body.force)
         if changed:
             notifier.spawn(notifier.training_assigned(a, previous))
         return {"application": application_out(a)}
@@ -4063,7 +4081,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/admin/training-requests/{request_id}/decide")
     async def admin_training_decide(request_id: int, body: DecideBody, admin: dict = Depends(staff("registrations"))):
         """«Ожидает согласования»: the same decision as the buttons in the bot."""
-        payload = {k: v for k, v in body.model_dump(include={"date", "time", "location", "trainer_id"}).items() if v}
+        payload = {k: v for k, v in body.model_dump(include={"date", "time", "location", "trainer_id", "force"}).items() if v}
         req, changed, effect = training.decide(conn, admin, request_id, body.approve, body.reason,
                                                body.idempotency_key, payload)
         if changed:
@@ -4104,6 +4122,22 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Раздел «Обучение» вам недоступен", 403, "no_training_access")
         return user
 
+    def day_reader(user: dict = Depends(current_user)) -> dict:
+        """18.12 (ТЗ онбординга §4): «Обучающие на дату» — who leads the onboarding or has «Обучение»."""
+        if not (perms.can(user, "registrations") or training.has_access(conn, user)):
+            raise svc.ServiceError("Недостаточно прав", 403, "forbidden")
+        return user
+
+    @api.get("/training-day")
+    async def training_day(day: str = "", user: dict = Depends(day_reader)):
+        """18.12: the trainers who can be marked ready for the date, each one's load on it, and who is assigned."""
+        return training.day_view(conn, day or None)
+
+    @api.put("/admin/training-day")
+    async def admin_training_day(body: TrainingDayBody, admin: dict = Depends(staff("registrations"))):
+        """18.12: mark the trainers ready for the date (with the recommended number of candidates)."""
+        return training.set_day(conn, admin, body.date, [(t.id, t.recommended) for t in body.trainers], body.idempotency_key)
+
     @api.get("/training")
     async def my_training(user: dict = Depends(trainer_user)):
         people = [{"id": u["id"], "name": svc.full_name(u)} for u in svc.list_users(conn)
@@ -4133,7 +4167,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         """ТЗ 30.10 §2: «Назначить дату» / «Изменить дату» — the trainer's own candidate; the notifications go after
         the save only."""
         a, changed, old = training.schedule_by_trainer(conn, user, app_id, svc.parse_date(body.date), body.time,
-                                                       body.location, body.idempotency_key)
+                                                       body.location, body.idempotency_key, body.force)
         if changed:
             notifier.spawn(notifier.training_set_by_trainer(a, old))
         return {**app_out(app_id), "changed": changed}
