@@ -8,6 +8,7 @@
   deploy/pc-workmode.ps1 allow browser|telegram|vpn|all     владелец подтвердил, что нужно: оставить и пускать
   deploy/pc-workmode.ps1 deny browser|telegram|vpn|all      закрыть и не пускать до allow или off
   deploy/pc-workmode.ps1 status                             что включено, что разрешено, что закрыто
+  deploy/pc-workmode.ps1 shortcuts                          два ярлыка на рабочем столе: «Рабочий режим ВКЛ» и «ВЫКЛ»
   deploy/pc-workmode.ps1 enforce                            один шаг слежения — его раз в минуту запускает планировщик
 
 Правила безопасности: без ответа владельца его браузер, Telegram и VPN не трогаются (при включении все три разрешены);
@@ -61,7 +62,7 @@ function Say($msg) {   # Write-Host, не Write-Output: функцию с Say в
 
 function Usage {
   @'
-Рабочий режим ПК: deploy/pc-workmode.ps1 on | off | allow <browser|telegram|vpn|all> | deny <...> | status | enforce
+Рабочий режим ПК: deploy/pc-workmode.ps1 on | off | allow <browser|telegram|vpn|all> | deny <...> | status | shortcuts | enforce
 '@ | Write-Output
 }
 
@@ -262,6 +263,23 @@ function Invoke-Elevated($what) {   # один запрос UAC; повышен�
   }
 }
 
+function New-Shortcuts {   # два ярлыка на рабочем столе владельца: включить и выключить режим; окно остаётся с результатом
+  $desktop = [Environment]::GetFolderPath('Desktop')
+  $repo = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
+  $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $ws = New-Object -ComObject WScript.Shell
+  foreach ($p in @(@('on', 'Рабочий режим ВКЛ.lnk'), @('off', 'Рабочий режим ВЫКЛ.lnk'))) {
+    $lnk = $ws.CreateShortcut((Join-Path $desktop $p[1]))
+    $lnk.TargetPath = $ps
+    $lnk.Arguments = '-NoProfile -ExecutionPolicy Bypass -NoExit -Command "& ''' + $PSCommandPath + ''' ' + $p[0] + '"'
+    $lnk.WorkingDirectory = $repo
+    $lnk.Description = "Рабочий режим ПК (deploy/pc-workmode.ps1): $($p[0])"
+    $lnk.Save()
+    Say "ярлык: $(Join-Path $desktop $p[1])"
+  }
+  Say 'окно ярлыка остаётся открытым с результатом (ВКЛ спросит права администратора); закрыть — крестиком'
+}
+
 function Show-Status($s) {
   if ($s.on) { Write-Output "Рабочий режим: ВКЛЮЧЁН с $($s.since)" } else { Write-Output "Рабочий режим: выключен" }
   foreach ($c in $Categories) {
@@ -356,6 +374,7 @@ switch ($Action) {
     } else { Say 'рабочий режим сейчас выключен — при включении все три снова разрешены до ответа владельца' }
   }
   'status' { Show-Status $s }
+  'shortcuts' { New-Shortcuts }
   'enforce' {
     if (-not $s.on) { exit 0 }
     if ($IsAdmin) { Sync-Services $s }
