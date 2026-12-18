@@ -141,24 +141,31 @@ def set_member(conn: sqlite3.Connection, actor: dict, user_id: int, network_id: 
         actor = _owner(conn, actor)
         if network_id is not None:
             _active(conn, network_id)
-        if user["network_id"] == network_id:
+        if not _member(conn, actor, user, network_id, key):
             return user, False
-        led = conn.execute("SELECT id FROM networks WHERE trainer_id = ? AND status = 'active'", (user_id,)).fetchone()
-        target_lead = conn.execute("SELECT trainer_id FROM networks WHERE id = ?", (network_id,)).fetchone() \
-            if network_id is not None else None
-        if user["role"] == "trainer" and target_lead is not None and target_lead[0] not in (None, user_id):
-            # ТЗ 28.10 В32: one trainer per network — the trainer of a network is networks.trainer_id
-            raise ServiceError("У этой сети уже есть тренер — сначала смените тренера сети", 409, "network_has_trainer")
-        if led and led["id"] != network_id:
-            conn.execute("UPDATE networks SET trainer_id = NULL WHERE id = ?", (led["id"],))
-        if user["role"] == "trainer" and target_lead is not None and target_lead[0] is None:
-            conn.execute("UPDATE networks SET trainer_id = ? WHERE id = ?", (user_id, network_id))
-        # another network: the person leaves their instructor; an instructor's people go back to their trainer
-        conn.execute("UPDATE users SET network_id = ?, instructor_id = NULL WHERE id = ?", (network_id, user_id))
-        conn.execute("UPDATE users SET instructor_id = NULL WHERE instructor_id = ?", (user_id,))
-        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="NETWORK_MEMBER_SET", key=key,
-                  old={"network": user["network_id"]}, new={"network": network_id})
     return svc.get_user(conn, user_id), True
+
+
+def _member(conn: sqlite3.Connection, actor: dict, user: dict, network_id: int | None, key: str) -> bool:
+    """Inside the caller's transaction: what moving a person into a network writes. Returns whether it changed."""
+    if user["network_id"] == network_id:
+        return False
+    led = conn.execute("SELECT id FROM networks WHERE trainer_id = ? AND status = 'active'", (user["id"],)).fetchone()
+    target_lead = conn.execute("SELECT trainer_id FROM networks WHERE id = ?", (network_id,)).fetchone() \
+        if network_id is not None else None
+    if user["role"] == "trainer" and target_lead is not None and target_lead[0] not in (None, user["id"]):
+        # ТЗ 28.10 В32: one trainer per network — the trainer of a network is networks.trainer_id
+        raise ServiceError("У этой сети уже есть тренер — сначала смените тренера сети", 409, "network_has_trainer")
+    if led and led["id"] != network_id:
+        conn.execute("UPDATE networks SET trainer_id = NULL WHERE id = ?", (led["id"],))
+    if user["role"] == "trainer" and target_lead is not None and target_lead[0] is None:
+        conn.execute("UPDATE networks SET trainer_id = ? WHERE id = ?", (user["id"], network_id))
+    # another network: the person leaves their instructor; an instructor's people go back to their trainer
+    conn.execute("UPDATE users SET network_id = ?, instructor_id = NULL WHERE id = ?", (network_id, user["id"]))
+    conn.execute("UPDATE users SET instructor_id = NULL WHERE instructor_id = ?", (user["id"],))
+    log_event(conn, user_id=user["id"], actor_id=actor["telegram_id"], event_type="NETWORK_MEMBER_SET", key=key,
+              old={"network": user["network_id"]}, new={"network": network_id})
+    return True
 
 
 def set_trainer(conn: sqlite3.Connection, actor: dict, network_id: int, user_id: int | None, key: str) -> tuple[dict, dict | None]:
@@ -238,20 +245,72 @@ def set_instructor(conn: sqlite3.Connection, actor: dict, user_id: int, instruct
         if _seen(conn, key):
             return user, False
         actor = _owner(conn, actor)
-        if instructor_id is not None:
-            instructor = svc.get_user(conn, instructor_id)
-            if instructor is None or perms.role_of(instructor) != perms.INSTRUCTOR or instructor["account_state"] == "blocked":
-                raise ServiceError("Инструктор не найден", 404, "not_found")
-            if user["network_id"] is None or instructor["network_id"] != user["network_id"]:
-                raise ServiceError("Инструктор должен быть из той же сети", 409, "other_network")
-            if perms.role_of(user) != perms.EMPLOYEE:
-                raise ServiceError("Инструктору назначают только сотрудников", 409, "not_employee")
-        if user["instructor_id"] == instructor_id:
+        if not _instructor(conn, actor, user, instructor_id, key):
             return user, False
-        conn.execute("UPDATE users SET instructor_id = ? WHERE id = ?", (instructor_id, user_id))
-        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="INSTRUCTOR_SET", key=key,
-                  old={"instructor": user["instructor_id"]}, new={"instructor": instructor_id})
     return svc.get_user(conn, user_id), True
+
+
+def _instructor(conn: sqlite3.Connection, actor: dict, user: dict, instructor_id: int | None, key: str) -> bool:
+    """Inside the caller's transaction: what putting a person under an instructor writes. Returns whether it changed."""
+    if instructor_id is not None:
+        instructor = svc.get_user(conn, instructor_id)
+        if instructor is None or perms.role_of(instructor) != perms.INSTRUCTOR or instructor["account_state"] == "blocked":
+            raise ServiceError("Инструктор не найден", 404, "not_found")
+        if user["network_id"] is None or instructor["network_id"] != user["network_id"]:
+            raise ServiceError("Инструктор должен быть из той же сети", 409, "other_network")
+        if perms.role_of(user) != perms.EMPLOYEE:
+            raise ServiceError("Инструктору назначают только сотрудников", 409, "not_employee")
+    if user["instructor_id"] == instructor_id:
+        return False
+    conn.execute("UPDATE users SET instructor_id = ? WHERE id = ?", (instructor_id, user["id"]))
+    log_event(conn, user_id=user["id"], actor_id=actor["telegram_id"], event_type="INSTRUCTOR_SET", key=key,
+              old={"instructor": user["instructor_id"]}, new={"instructor": instructor_id})
+    return True
+
+
+# ---------------------------------------------------------------- with the access and the acceptance (ТЗ онбординга §12)
+
+
+def check_place(conn: sqlite3.Connection, actor: dict, network_id: int | None, instructor_id: int | None) -> None:
+    """18.12 (ТЗ онбординга §12; the owner's decision of 18.12, question 3 — variant A): before the access to the
+    app or the acceptance into the team is written, placing the person (a network and/or an instructor) is allowed
+    only to who holds the right «Сети» — the same rule as in «Сети». Nothing to place — anyone passes."""
+    if network_id is None and instructor_id is None:
+        return
+    _owner(conn, actor)
+
+
+def place(conn: sqlite3.Connection, actor: dict, user_id: int, network_id: int | None, instructor_id: int | None) -> bool:
+    """Inside the caller's transaction (the access to the app or the acceptance): the new person goes into the
+    network and under an instructor of that network; without an instructor — directly under the trainer of the
+    network. Returns whether anything was written. The right is checked by `check_place` before anything is."""
+    user = svc.get_user(conn, user_id)
+    if user is None:
+        raise ServiceError("Пользователь не найден", 404, "not_found")
+    if network_id is not None:
+        _active(conn, network_id)
+    if instructor_id is not None and network_id is None and user["network_id"] is None:
+        raise ServiceError("Сначала выберите сеть", 422, "network_required")
+    changed = _member(conn, actor, user, network_id, svc.new_key()) if network_id is not None else False
+    if instructor_id is not None:
+        changed = _instructor(conn, actor, svc.get_user(conn, user_id), instructor_id, svc.new_key()) or changed
+    return changed
+
+
+def for_placement(conn: sqlite3.Connection) -> list[dict]:
+    """What the window of the access and of the acceptance offers: the active networks, each with its trainer and
+    its instructors."""
+    out = []
+    for net in conn.execute("SELECT * FROM networks WHERE status = 'active' ORDER BY name"):
+        trainer = svc.get_user(conn, net["trainer_id"]) if net["trainer_id"] else None
+        instructors = [{"id": u["id"], "name": svc.full_name(dict(u))} for u in conn.execute(
+            """SELECT id, first_name, last_name, middle_name FROM users WHERE network_id = ? AND role = 'instructor'
+               AND status = 'approved' AND account_state != 'blocked' AND hidden_at IS NULL
+               ORDER BY last_name, first_name, id""", (net["id"],))]
+        out.append({"id": net["id"], "name": net["name"],
+                    "trainer": {"id": trainer["id"], "name": svc.full_name(trainer)} if trainer else None,
+                    "instructors": instructors})
+    return out
 
 
 def instructor_of(conn: sqlite3.Connection, user: dict) -> dict | None:

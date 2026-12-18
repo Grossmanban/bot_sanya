@@ -17,6 +17,7 @@ from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, goals, groups, invites, lifecycle, networks, payouts, rates
 from . import achievements, analytics, assign, duels, ladder, limits, lp, polls, rating, recruiting
+from . import history as candidate_history  # «history» inside the factory is the route of the employee's own history
 from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations, waves
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -1151,6 +1152,15 @@ class StageBody(BaseModel):
     counted: int
     bonus: int = 0
     idempotency_key: str
+    # 18.12 (ТЗ онбординга §12): with «Принять в команду» — into the network and under an instructor (the right «Сети»)
+    network_id: int | None = None
+    instructor_id: int | None = None
+
+
+class StartBody(KeyOnly):
+    """18.12 (ТЗ онбординга §12): «Выдать доступ» may place the person at once (the right «Сети»)."""
+    network_id: int | None = None
+    instructor_id: int | None = None
 
 
 class InternshipUnits(BaseModel):
@@ -3959,7 +3969,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {**recruiting.view(conn, a), "avatar_url": media.photo_url(a["user_id"], kind="avatar")}
 
     @api.get("/admin/onboarding")
-    async def admin_onboarding(tab: str = "new", _: dict = Depends(staff("registrations"))):
+    async def admin_onboarding(tab: str = "new", admin: dict = Depends(staff("registrations"))):
         # §2: any active employee may train a candidate (the inviter is put first on each card); 18.11: the
         # owners and the trainers/instructors are marked and sorted first in the picker
         people = [{"id": u["id"], "name": svc.full_name(u), "username": u["username"], "role": perms.role_of(u)}
@@ -3974,10 +3984,21 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                 # 18.12 (ТЗ онбординга §6): the filter «опыт в продажах» is offered only while the category is in the list
                 "sales": rating.sales_offered(cfg["experience_directions"]),
                 "requests": training.pending_requests(conn),
-                "targets": {k: cfg[k] for k in ("internship_units", "second_stage_units")}}
+                "targets": {k: cfg[k] for k in ("internship_units", "second_stage_units")},
+                # 18.12 (ТЗ онбординга §12): what the windows of the access and of the acceptance offer — only to
+                # who holds the right «Сети» (the decision of the owner, question 3)
+                "networks": networks.for_placement(conn) if perms.can(admin, "networks") else []}
 
     def app_out(app_id: int) -> dict:
         return {"application": application_out(recruiting.get(conn, app_id))}
+
+    @api.get("/admin/onboarding/{app_id}/history")
+    async def admin_onboarding_history(app_id: int, _: dict = Depends(staff("registrations"))):
+        """18.12 (ТЗ онбординга §15): the unified history of the candidate — one list, newest first."""
+        a = recruiting.get(conn, app_id)
+        if a is None:
+            raise svc.ServiceError("Анкета не найдена", 404, "not_found")
+        return {"items": candidate_history.items(conn, a)}
 
     @api.get("/admin/onboarding/refresh")
     async def admin_refresh_list(_: dict = Depends(staff("registrations"))):
@@ -4080,8 +4101,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return app_out(app_id)
 
     @api.post("/admin/onboarding/{app_id}/start-training")
-    async def admin_training_start(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
-        a, changed = training.start(conn, admin, app_id, body.idempotency_key)
+    async def admin_training_start(app_id: int, body: StartBody, admin: dict = Depends(staff("registrations"))):
+        a, changed = training.start(conn, admin, app_id, body.idempotency_key, body.network_id, body.instructor_id)
         if changed:
             notifier.spawn(notifier.internship_started(a))
             if a["trainer_id"]:
@@ -4119,7 +4140,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         """Stage 1 is «Принять в команду» (§6): the internship is counted and the main group invitation goes out."""
         before = recruiting.progress(conn, recruiting.get(conn, app_id) or {"status": None})
         a, tx, changed = recruiting.confirm_stage(conn, admin, app_id, body.stage, body.counted, body.bonus,
-                                                  body.idempotency_key)
+                                                  body.idempotency_key, body.network_id, body.instructor_id)
         if changed:
             notifier.spawn(notifier.stage_confirmed(a, body.stage, tx, before["units"] if before else None))
             if body.stage == 1:

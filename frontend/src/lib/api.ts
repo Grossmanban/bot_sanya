@@ -496,6 +496,33 @@ export interface Application {
   /** 18.12 (ТЗ онбординга §5): the dates the candidate was invited on and how they answered */
   invitations?: { wave_id: number; date: string; time: string | null; location: string | null; status: Invitation["status"];
     answer_title: string | null; overdue: boolean; changes: number; late_answer: WaveAnswer | null; wave_status: WaveStatus }[];
+  /** 18.12 (ТЗ онбординга, этап 8): where the person stands — the network, the instructor and the one who manages
+   *  them (the instructor, or — without one — the trainer of the network); null — not in any network yet */
+  network_id?: number | null;
+  network?: string | null;
+  instructor?: string | null;
+  manager?: string | null;
+}
+
+/** 18.12 (ТЗ онбординга, этап 8): where to put the person on «Выдать доступ» and «Принять в команду» — the network
+ *  and the instructor of that network; null — leave as is (the network alone is «directly under the trainer») */
+export type Placement = { network_id: number | null; instructor_id: number | null };
+
+/** 18.12 (ТЗ онбординга, этап 8): a network as the placement window needs it — whom to put under */
+export interface PlacementNetwork {
+  id: number;
+  name: string;
+  trainer: { id: number; name: string } | null;
+  instructors: { id: number; name: string }[];
+}
+
+/** 18.12 (ТЗ онбординга §15): one line of the candidate's unified history; `by` — who did it (null — the system) */
+export interface CandidateHistoryItem {
+  at: string;
+  kind: string;
+  title: string;
+  text: string | null;
+  by: string | null;
 }
 
 export type Agreement = "agreed" | "candidate_confirmed" | "waiting_candidate" | "no_date" | "cancelled";
@@ -2832,7 +2859,10 @@ export const api = {
         trainers: { id: number; name: string; username: string | null }[]; points: string[]; requests: TrainingRequest[];
         targets: { internship_units: number; second_stage_units: number };
         /** 18.12 (ТЗ онбординга §6): the filter «опыт в продажах» is offered — the category is in the list of directions */
-        sales: boolean }>(`/api/admin/onboarding?tab=${tab}`),
+        sales: boolean;
+        /** 18.12 (ТЗ онбординга, этап 8): the networks to place into on «Выдать доступ» and «Принять в команду» —
+         *  only for who holds the right «Сети», the rest get an empty list */
+        networks: PlacementNetwork[] }>(`/api/admin/onboarding?tab=${tab}`),
     /** 18.12 (ТЗ онбординга §8): «Актуализация» — whom the request can still go to and how the sent ones stand */
     onboardingRefresh: () =>
       request<{ pool: Application[]; items: Application[]; counts: RefreshCounts }>("/api/admin/onboarding/refresh"),
@@ -2855,8 +2885,10 @@ export const api = {
       post<{ application: Application }>(`/api/admin/onboarding/${id}/hide`, { on, idempotency_key: key }),
     remindReferrer: (id: number, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/remind-referrer`, { idempotency_key: key }),
-    startTraining: (id: number, key: string) =>
-      post<{ application: Application }>(`/api/admin/onboarding/${id}/start-training`, { idempotency_key: key }),
+    /** 18.12 (ТЗ онбординга, этап 8): with a placement the network and the instructor are set in the same request —
+     *  whoever has no right «Сети» sends null and the owner places later */
+    startTraining: (id: number, placement: Placement | null, key: string) =>
+      post<{ application: Application }>(`/api/admin/onboarding/${id}/start-training`, { ...placement, idempotency_key: key }),
     cancelAck: (id: number, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/cancel-ack`, { idempotency_key: key }),
     decideRequest: (id: number, body: { approve: boolean; reason?: string | null; date?: string; time?: string; location?: string;
@@ -2924,8 +2956,13 @@ export const api = {
       post<{ application: Application }>(`/api/admin/onboarding/${id}/contact`, { manager }),
     startInternship: (id: number, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/internship`, { idempotency_key: key }),
-    confirmStage: (id: number, stage: 1 | 2, counted: number, bonus: number, key: string) =>
-      post<{ application: Application }>(`/api/admin/onboarding/${id}/stage`, { stage, counted, bonus, idempotency_key: key }),
+    /** 18.12 (ТЗ онбординга, этап 8): the placement is taken only by the first stage — «Принять в команду» */
+    confirmStage: (id: number, stage: 1 | 2, counted: number, bonus: number, key: string, placement?: Placement | null) =>
+      post<{ application: Application }>(`/api/admin/onboarding/${id}/stage`,
+        { stage, counted, bonus, ...placement, idempotency_key: key }),
+    /** 18.12 (ТЗ онбординга §15): the candidate's whole path in one list, newest first */
+    onboardingHistory: (id: number) =>
+      request<{ items: CandidateHistoryItem[] }>(`/api/admin/onboarding/${id}/history`),
     // 18.11: the owner corrects the internship's paid counter by hand; reaching the target closes it
     setInternshipUnits: (id: number, units: number, key: string) =>
       post<{ application: Application; closed: boolean }>(`/api/admin/onboarding/${id}/internship-units`,

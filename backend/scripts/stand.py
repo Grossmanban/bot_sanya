@@ -82,6 +82,10 @@ CANDIDATES = {
     "refused": {"id": 1027, "first_name": "Тимофей", "last_name": "Ершов", "username": "timofey_e"},
     # 18.12 (окончательный выбор): taken on the date by the staff — her «могу» was the confirmation
     "chosen": {"id": 1028, "first_name": "Кира", "last_name": "Орлова", "username": "kira_o"},
+    # 18.12 (переход в штат): two who got the access to the app — «hired» is in the team but in no network yet,
+    # «placed» was put into «Север» under the instructor at once
+    "hired": {"id": 1032, "first_name": "Лев", "last_name": "Тихонов", "username": "lev_t"},
+    "placed": {"id": 1033, "first_name": "Алиса", "last_name": "Горева", "username": "alisa_g"},
 }
 
 
@@ -485,6 +489,30 @@ def seed(conn, admin: bool = False) -> dict:
         duels.accept(conn, who, tied["id"], svc.new_key(), now)
         duels.accept(conn, who, by_report["id"], svc.new_key(), now)
     duels.accept(conn, maria, race["id"], svc.new_key(), now)               # the employee hasn't answered yet
+    # 18.12 (переход в штат и история, ТЗ онбординга §11–12, §15): a third network — «Север» of Максим Селезнёв with the
+    # instructor Ира. A candidate is in no network until they pass into the team (the blanket «Москва» above is for the
+    # team's screens). Two got the access: Лев is left without a network — the owner sees him in «Не распределены по
+    # сети» and chooses the network and the manager on «Принять в команду»; Алиса was put into «Север» under Ира at once,
+    # and Вера who taught her is not her manager. They come after the events, and the four do not work yet, so the
+    # wheels and the marathon stay as they are; they are out of the rating too — its picture stays the same
+    north = networks.create(conn, owner, "Север", svc.new_key())
+    maksim, ira = person(1034, "Максим", "Селезнёв", "maksim_s"), person(1035, "Ира", "Соколова", "ira_s")
+    networks.set_trainer(conn, owner, north["id"], maksim["id"], svc.new_key())
+    networks.set_member(conn, owner, ira["id"], north["id"], svc.new_key())
+    svc.set_role(conn, owner, ira["id"], "instructor", svc.new_key())
+    conn.execute("UPDATE users SET network_id = NULL WHERE status != 'approved'")
+    for tg, first, last, username, trainer, placed in ((1032, "Лев", "Тихонов", "lev_t", pyotr, False),
+                                                        (1033, "Алиса", "Горева", "alisa_g", vera, True)):
+        assert invites.use(conn, tg, invites.current_ref(conn, vera))
+        app = recruiting.submit(conn, {"id": tg, "username": username}, {
+            "full_name": f"{last} {first}", "age": 20, "metro": "Чкаловская", "min_days": 2, "training_days": [5],
+            "communication": 7, "exp_kind": "people", "exp_people": ["Промоутер"], "exp_duration": "3 месяца",
+            "truthful": True, "consent": True})[1]
+        training.assign_trainer(conn, owner, app["id"], trainer["id"], svc.new_key())
+        training.schedule(conn, owner, app["id"], day(4), "15:00", "Азия", trainer["id"], svc.new_key(), True)
+        training.start(conn, owner, app["id"], svc.new_key(), north["id"] if placed else None, ira["id"] if placed else None)
+    # the four do not work yet and are out of the rating: the marathon keeps its nine, the rating — its picture
+    conn.execute("UPDATE users SET rating_exempt = 1, work_status = 'not_working' WHERE telegram_id IN (1032, 1033, 1034, 1035)")
     fund_demo(conn, owner, day)                                              # «Фонд»: the owner's finance section
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)

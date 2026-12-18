@@ -22,7 +22,7 @@ import json
 import sqlite3
 from datetime import date, datetime, time, timedelta
 
-from . import app_settings, finance, invites, rating
+from . import app_settings, finance, invites, networks, rating
 from . import permissions as perms
 from . import services as svc
 from .db import transaction
@@ -886,9 +886,12 @@ def start_internship(conn: sqlite3.Connection, actor: dict, app_id: int, key: st
 
 
 def confirm_stage(conn: sqlite3.Connection, actor: dict, app_id: int, stage: int, counted: int, bonus: int,
-                  key: str) -> tuple[dict, dict | None, bool]:
+                  key: str, network_id: int | None = None, instructor_id: int | None = None
+                  ) -> tuple[dict, dict | None, bool]:
     """Staff check a stage: `counted` — what really counts (may be less than done), `bonus` — to the referrer
-    (0 — none). Stage 1 ends the internship. Returns (app, bonus tx, changed)."""
+    (0 — none). Stage 1 ends the internship. Returns (app, bonus tx, changed).
+    18.12 (ТЗ онбординга §12; the owner's decision of 18.12, question 3): «Принять в команду» may put the person
+    into a network and under an instructor of it too (`networks.place`) — only for who holds the right «Сети»."""
     counted = _int(counted, 0, 100_000, "Засчитано — целое число штук")
     bonus = _int(bonus, 0, 1_000_000, "Бонус — целое число рублей")
     if stage not in (1, 2):
@@ -902,11 +905,14 @@ def confirm_stage(conn: sqlite3.Connection, actor: dict, app_id: int, stage: int
             raise ServiceError("Стажировка уже проверена", 409, "bad_status")
         if stage == 2 and (app["status"] != "done" or app["stage2_at"]):
             raise ServiceError("Второй этап уже проверен или ещё не начался", 409, "bad_status")
+        if stage == 1:  # the right «Сети» for the placement — before anything is written
+            networks.check_place(conn, actor, network_id, instructor_id)
         user = svc.get_user(conn, app["user_id"])
         if stage == 1:
             conn.execute("UPDATE applications SET status = 'done', stage1_counted = ?, stage1_at = ? WHERE id = ?",
                          (counted, now_iso(), app_id))
             conn.execute("UPDATE users SET trainee_done_at = ? WHERE id = ?", (now_iso(), user["id"]))
+            networks.place(conn, actor, user["id"], network_id, instructor_id)
         else:
             conn.execute("UPDATE applications SET stage2_counted = ?, stage2_at = ? WHERE id = ?", (counted, now_iso(), app_id))
         log_event(conn, user_id=user["id"], actor_id=actor["telegram_id"], event_type=f"REFERRAL_STAGE{stage}_CONFIRMED",

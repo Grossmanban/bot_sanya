@@ -373,6 +373,15 @@ idempotency_key}`: волна, обучающие и приглашения пи
 в `GET /api/admin/onboarding` — счётчик `counts.waves` (ответившие «Я могу» в открытых волнах) и в каждой карточке —
 `invitations`: `[{wave_id, date, time, location, status, answer_title, overdue, changes, late_answer, wave_status}]`;
 порядок «по времени ответа» на карточке волны экран считает сам из `answered_at` ·
+**18.12 (ТЗ онбординга §12, §15) — переход в штат и история.** `POST /api/admin/onboarding/{app}/start-training` и
+`POST /api/admin/onboarding/{app}/stage` (этап 1) принимают необязательные `network_id` и `instructor_id` — тем же
+действием человек ставится в сеть и под инструктора этой сети (`networks.place`), только у кого есть право «Сети»
+(иначе 403 `owner_only`, ничего не записано); 409 `other_network` (инструктор из другой сети), `not_employee`;
+422 `network_required` (инструктор без сети); 404 `not_found` (архивная сеть, не инструктор). В карточке ответа —
+`network_id`, `network`, `instructor`, `manager`. В `GET /api/admin/onboarding` — `networks: [{id, name, trainer:
+{id, name} | null, instructors: [{id, name}]}]` (активные сети, только держателю права «Сети», иначе `[]`) и те же
+поля в каждой карточке. `GET /api/admin/onboarding/{app}/history` — история кандидата, свежие сверху:
+`{items: [{at, kind, title, text, by}]}` (право `registrations`; 404 `not_found`) ([[10 - Обучение кандидата]]) ·
 `GET /api/admin/onboarding/{app}/trainer-preview` ·
 `POST /api/admin/onboarding/{app}/trainer|trainer-message|timer-reset|priority|hide|remind-referrer|training|reject|cancel-training|start-training|cancel-ack|return|contact|internship|stage|internship-units`
 (`internship-units`, 18.11: `{units}` — правка зачёта стажировки владельцем; цель закрывает стажировку;
@@ -442,7 +451,7 @@ kind запроса `internship` — для уже висящих запросо
 номер — только `+` и 7–15 цифр, иначе 422 `bad_phone`; `no-store`. 11.12: необязательный `name` — имя человека
 на странице (экранируется, ≤ 80 знаков, аватар с инициалами); оформление в стиле Telegram — карточка, синяя кнопка,
 тёмная тема по системе; кнопка «← Вернуться в Telegram» — ссылка `tg://`, Safari открывает приложение).
-Счётчики: `GET /api/admin/pending` (18.11: ключ `no_network` — сотрудники без сети, для владельца/админов). Экспорт: `POST /api/admin/export`.
+Счётчики: `GET /api/admin/pending` (18.11: ключ `no_network` — сотрудники без сети, для владельца/админов; 18.12 — там же получившие доступ без сети, пока их не переведут в сеть). Экспорт: `POST /api/admin/export`.
 
 > [!note] Новые эндпоинты — дописать в эту таблицу (регламент [[00 - Регламент документации]]).
 

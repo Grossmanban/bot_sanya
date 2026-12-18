@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app_settings, assign, calllist, duels, events, ladder, limits, networks, permissions as perms, point_stats
+from app import app_settings, assign, calllist, duels, events, ladder, limits, networks, pending, permissions as perms, point_stats
 from app import profiles, reports, training
 from app import services as svc
 from app.api import create_app
@@ -479,7 +479,8 @@ def test_demo_calls(conn):
     tomorrow = svc.today_local() + DAY
     view = calllist.day_view(conn, people["owner"], tomorrow)
     names = {u["id"]: f"{u['first_name']} {u['last_name']}" for u in view["users"]}
-    assert len(view["users"]) == 9 and people["owner"]["id"] not in names          # everyone but the caller
+    # everyone but the caller: the team and the four of the staffing demo (18.12), without numbers
+    assert len(view["users"]) == 13 and people["owner"]["id"] not in names
     called = {names[uid]: calllist.TITLES[c["result"]] for uid, c in view["calls"].items()}
     assert called == {"Артём Соколов": "Выйдет", "Мария Лебедева": "Не выйдет", "Пётр Ильин": "Перезвонить",
                       "Ольга Морозова": "Не берёт", "Вера Кузнецова": "Выйдет", "Никита Орлов": "Не берёт"}
@@ -492,9 +493,10 @@ def test_demo_calls(conn):
     waiting = profiles.pending_list(conn, people["owner"])
     assert [(r["kind"], [c["phone"] for c in r["data"]["contacts"]]) for r in waiting if r["kind"] == "contacts"] == [
         ("contacts", ["+79093334455", "+79850001122"])]
-    # networks give the filter something to divide: two networks in the list
+    # networks give the filter something to divide: three networks in the list (18.12: «Север» of the staffing demo);
+    # Лев of that demo is in the list without a network
     nets = networks.names(conn)
-    assert sorted({nets[u["network_id"]] for u in view["users"]}) == ["Москва", "Питер"]
+    assert sorted(n for n in {nets.get(u["network_id"]) for u in view["users"]} if n) == ["Москва", "Питер", "Север"]
 
 
 def test_demo_candidates(conn):
@@ -693,6 +695,70 @@ def test_demo_wave(conn):
     assert [(x["date"], x["time"], x["status"]) for x in board["Орлова"]["invitations"]] == [(final["date"], "14:00", "selected")]
     (mark,) = [a for a in client.get("/api/admin/onboarding?tab=new", headers=h).json()["items"] if a["full_name"].startswith("Сухов")]
     assert (mark["status"], mark["invitations"][0]["status"], mark["invitations"][0]["answer_title"]) == ("new", "not_selected", "Я могу")
+
+
+def test_demo_placement(conn):
+    """18.12 (переход в штат и история, ТЗ онбординга §11–12, §15): the stand's staffing — the network «Север» of
+    Максим with the instructor Ира is what «Выдать доступ» and «Принять в команду» offer; Лев got the access without a
+    network (the owner's «Не распределены по сети» counts him), Алиса — at once in «Север» under Ира, though it was Вера
+    who taught her. Through the routes: the access with the network, the acceptance with the network; the history
+    tells the whole path, newest first."""
+    stand.seed(conn)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    h = {"X-Telegram-Init-Data": init["owner"]}
+    name = lambda tg: svc.full_name(svc.get_user_by_tg(conn, tg))  # noqa: E731
+    owner = svc.get_user_by_tg(conn, 999)
+    board = client.get("/api/admin/onboarding?tab=internship", headers=h).json()
+    assert [n["name"] for n in board["networks"]] == ["Москва", "Питер", "Север"]  # by name; «Москва» has neither a head nor instructors
+    north = board["networks"][2]
+    assert north == {"id": north["id"], "name": "Север", "trainer": {"id": svc.get_user_by_tg(conn, 1034)["id"], "name": name(1034)},
+                     "instructors": [{"id": svc.get_user_by_tg(conn, 1035)["id"], "name": name(1035)}]}
+    assert (board["networks"][0]["trainer"], board["networks"][0]["instructors"]) == (None, [])
+    cards = {a["full_name"].split()[0]: a for a in board["items"]}
+    lev = cards["Тихонов"]
+    assert (lev["status"], lev["network"], lev["instructor"], lev["manager"]) == ("internship", None, None, None)
+    assert lev["trainer"]["name"] == name(1002)  # Пётр taught him — he is not the manager
+    alisa = cards["Горева"]
+    assert (alisa["network"], alisa["instructor"], alisa["manager"], alisa["trainer"]["name"]) == (
+        "Север", name(1035), name(1035), name(1006))
+    assert pending.counts(conn, owner)["no_network"] == 1
+    # what they see themselves: both are in the team, Алиса's header names «Север», Лев has no network yet
+    for role in ("hired", "placed"):
+        assert validate_init_data(init[role], settings.bot_token, 3600)["id"] == stand.CANDIDATES[role]["id"]
+    me = client.get("/api/me", headers={"X-Telegram-Init-Data": init["placed"]}).json()
+    assert me["registered"] and me["user"]["status"] == "approved" and me["network"] == "Север"
+    assert client.get("/api/me", headers={"X-Telegram-Init-Data": init["hired"]}).json()["network"] is None
+    # «Выдать доступ» with the network: Глеб, who is still «На обучении», goes into «Север» under Ира in one request
+    gleb = conn.execute("SELECT id FROM applications WHERE user_id = (SELECT id FROM users WHERE telegram_id = 1025)"
+                        ).fetchone()[0]
+    body = {"network_id": north["id"], "instructor_id": north["instructors"][0]["id"], "idempotency_key": svc.new_key()}
+    r = client.post(f"/api/admin/onboarding/{gleb}/start-training", json=body, headers=h)
+    assert r.status_code == 200, r.text
+    assert (r.json()["application"]["network"], r.json()["application"]["manager"]) == ("Север", name(1035))
+    # «Принять в команду»: Лев — into «Север» without an instructor, directly under its trainer
+    client.get("/healthz")
+    r = client.post(f"/api/admin/onboarding/{lev['id']}/stage", headers=h,
+                    json={"stage": 1, "counted": 5, "bonus": 0, "network_id": north["id"], "idempotency_key": svc.new_key()})
+    assert r.status_code == 200, r.text
+    done = r.json()["application"]
+    assert (done["status"], done["network"], done["instructor"], done["manager"]) == ("done", "Север", None, name(1034))
+    assert pending.counts(conn, owner)["no_network"] == 0
+    # the history of Лев: everything in one list, newest first
+    titles = [x["title"] for x in client.get(f"/api/admin/onboarding/{lev['id']}/history", headers=h).json()["items"]]
+    assert titles[:2] == ["Принят в команду", "Сеть: «Север»"] and titles[-1] == "Анкета отправлена"
+    assert {"Выдан доступ к приложению — стажировка начата", "Стажировка начата", f"Обучающий: {name(1002)}"} <= set(titles)
+    # …of Кира, who came through a wave: the invitation, her answer, the choice, and the training with Вера in one line
+    kira = conn.execute("SELECT id FROM applications WHERE user_id = (SELECT id FROM users WHERE telegram_id = 1028)"
+                        ).fetchone()[0]
+    items = client.get(f"/api/admin/onboarding/{kira}/history", headers=h).json()["items"]
+    titles = [x["title"] for x in items]
+    assert {"Приглашение на обучение доставлено", "Выбран на обучение по приглашению", "Анкета отправлена"} <= set(titles)
+    assert any(t.startswith("Ответ на приглашение") and t.endswith(": Я могу") for t in titles)
+    assert titles.index("Выбран на обучение по приглашению") < titles.index("Приглашение на обучение доставлено")
+    (assigned,) = [x for x in items if x["title"].startswith("Назначены дата и время")]
+    assert assigned["text"] == f"Азия · обучающий: {name(1006)}"
+    assert client.get(f"/api/admin/onboarding/{kira}/history", headers={"X-Telegram-Init-Data": init["chosen"]}).status_code == 403
 
 
 async def page(scope, receive, send):

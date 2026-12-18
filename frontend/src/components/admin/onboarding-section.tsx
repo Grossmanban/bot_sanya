@@ -1,18 +1,19 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CalendarPlus, CalendarX, Check, Eye, EyeOff, GraduationCap, LoaderCircle, MessageCircle, Minus, MoreHorizontal, Play, Plus, RotateCcw, Search, Send, ShieldCheck, Star, Timer, UserCog, UserX, Users } from "lucide-react";
+import { AlertTriangle, CalendarPlus, CalendarX, Check, ChevronDown, Eye, EyeOff, GraduationCap, LoaderCircle, MessageCircle, Minus, MoreHorizontal, Play, Plus, RotateCcw, Search, Send, ShieldCheck, Star, Timer, UserCog, UserX, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { ApiError, api, type Application, type Role, type StageProgress, type TrainingDay, type TrainingRequest, type User } from "@/lib/api";
+import { ApiError, api, type Application, type Placement, type PlacementNetwork, type Role, type StageProgress, type TrainingDay, type TrainingRequest, type User } from "@/lib/api";
+import { useCan } from "@/lib/caps";
 import { ddmm, plural } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, LoadLine, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted,
-  TrainingLine, WaitingBadge, agreedCard, overLoad, requestLines, useLoadOn } from "../training/shared";
+  TrainingLine, WaitingBadge, agreedCard, mskShort, overLoad, requestLines, useLoadOn } from "../training/shared";
 import { byRating, byWaited, CandidateFilterRows, filtersOn, fits, noFilters, whyRating, type CandidateFilters } from "../training/candidate-filters";
 import { InvitationsLine, WavesPanel } from "./waves-panel";
 
@@ -261,7 +262,7 @@ export function OnboardingSection({ me }: { me: User }) {
                 </li>
               )}
               {shown.map((a) => (
-                <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} onDone={reload} />
+                <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} networks={data.networks} onDone={reload} />
               ))}
             </ul>
           )}
@@ -273,7 +274,7 @@ export function OnboardingSection({ me }: { me: User }) {
               </summary>
               <ul className="space-y-3 border-t p-4 md:p-5">
                 {hiddenItems.map((a) => (
-                  <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} onDone={reload} />
+                  <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} networks={data.networks} onDone={reload} />
                 ))}
               </ul>
             </details>
@@ -284,7 +285,7 @@ export function OnboardingSection({ me }: { me: User }) {
   );
 }
 
-type Panel = "trainer" | "training" | "reject" | "contact" | "stage" | "cancel" | null;
+type Panel = "trainer" | "training" | "reject" | "contact" | "stage" | "cancel" | "access" | "history" | null;
 
 /** 18.12 (ТЗ онбординга §8–9): «Актуализация» — old questionnaires without the experience block. The request to
  * update goes to everyone who can still be asked, or to the chosen ones; under it — how each sent one stands:
@@ -505,13 +506,17 @@ function RefreshRow({ a }: { a: Application }) {
   );
 }
 
-function Candidate({ a, me, trainers, points, onDone }: {
-  a: Application; me: User; trainers: Trainer[]; points: string[]; onDone: () => void;
+function Candidate({ a, me, trainers, points, networks, onDone }: {
+  a: Application; me: User; trainers: Trainer[]; points: string[]; networks: PlacementNetwork[]; onDone: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>(null);
   const [broken, setBroken] = useState(false);
   const { busy, run } = useAction();
   const p = a.progress;
+  // 18.12 (ТЗ онбординга §12, решение 3 — вариант А): the network and the manager on the way to the team are chosen by
+  // who holds the right «Сети», and only for a person who is in no network yet; the rest are placed by the owner later
+  const canPlace = useCan("networks");
+  const place = canPlace && networks.length > 0 && !a.network_id;
   const openTg = () => openProfile(a.username, a.telegram_id, a.full_name);
   const link = "font-semibold text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground";
   /** Returns the error's code when the action failed (the toast is already shown) — the form decides what to do with it. */
@@ -544,8 +549,9 @@ function Candidate({ a, me, trainers, points, onDone }: {
     </Button>);
   add(scheduled && a.trainer && !a.training_started_at, "start",
     <Button size="sm" variant="secondary" className="h-9 rounded-xl" disabled={!!busy}
-            onClick={() => act("start", (k) => api.admin.startTraining(a.id, k), "Доступ открыт, стажировка началась")}>
-      <Play /> Выдать доступ к приложению
+            onClick={() => (place ? toggle("access")
+              : act("start", (k) => api.admin.startTraining(a.id, null, k), "Доступ открыт, стажировка началась"))}>
+      {busy === "start" ? <LoaderCircle className="animate-spin" /> : <Play />} Выдать доступ к приложению
     </Button>);
   // 10.12: доступ к приложению сам начинает стажировку; кнопка осталась только для тех, кому доступ выдали раньше
   add(scheduled && a.trainer && a.training_started_at, "intern",
@@ -677,6 +683,13 @@ function Candidate({ a, me, trainers, points, onDone }: {
             <button type="button" className={link} onClick={() => openProfile(a.trainer!.username, a.trainer_tg?.telegram_id, a.trainer!.name)}>{a.trainer.name}</button>
           </p>
         )}
+        {/* 18.12 (ТЗ онбординга §11–12): the network and the manager are a third and a fourth link — not the trainer */}
+        {(a.status === "internship" || a.status === "done") && (
+          <p className="text-muted-foreground">
+            Сеть: <b className="text-foreground">{a.network ?? "не распределён"}</b>
+            {a.network && <> · Руководитель: <b className="text-foreground">{a.manager ?? "не назначен"}</b></>}
+          </p>
+        )}
         {a.contact_timer_at && <ContactTimer since={a.contact_timer_at} />}
         {a.contact_answer && scheduled && a.trainer && (
           <p className="text-xs">{a.contact_answer === "wrote" ? <b className="text-go">Кандидат написал тренеру</b>
@@ -685,9 +698,21 @@ function Candidate({ a, me, trainers, points, onDone }: {
         {(scheduled || (a.cancel_count ?? 0) > 0) && <CancelCounter a={a} />}
         <InvitationsLine a={a} />
         <AttemptsHistory a={a} />
+        {/* 18.12 (ТЗ онбординга §15): the whole path of the candidate — from the questionnaire to the team */}
+        <button type="button" aria-expanded={panel === "history"} onClick={() => toggle("history")}
+                className="-my-1 inline-flex items-center gap-1 py-1 text-xs font-semibold text-muted-foreground underline-offset-2 hover:underline">
+          История кандидата
+          <ChevronDown className={cn("size-3.5 transition-transform", panel === "history" && "rotate-180")} />
+        </button>
+        {panel === "history" && <CandidateHistory id={a.id} />}
       </div>
 
       {scheduled && <TrainingLine a={a} />}
+      {scheduled && a.trainer && !a.training_started_at && !a.network_id && !place && (
+        <p className="text-xs text-muted-foreground">
+          {canPlace ? "Активных сетей нет — человек останется без сети, назначить можно позже в «Команде»" : "Сеть и руководителя назначит владелец"}
+        </p>
+      )}
       <AgreementMark a={a} />
       {(a.requests?.length ?? 0) > 0 && (
         <p className="rounded-2xl bg-wait-soft px-4 py-2.5 text-sm text-wait">
@@ -762,10 +787,96 @@ function Candidate({ a, me, trainers, points, onDone }: {
                     note="Кандидат получит отказ, аккаунт будет заблокирован, бот исключит его из «Предзакрепа». Если отказали по ошибке — «Вернуть в резерв» в «Отклонённых»."
                     onSave={(reason) => act("reject", (k) => api.admin.rejectApplication(a.id, reason, k), "Кандидату отказано")} />
       )}
-      {panel === "stage" && p && <StageForm a={a} busy={!!busy}
-                                            onSave={(counted, bonus) => act("stage", (k) => api.admin.confirmStage(a.id, p.stage, counted, bonus, k),
-                                              p.stage === 1 ? "Принят в команду: приглашение в основную группу отправлено" : "Засчитано")} />}
+      {panel === "access" && <AccessForm networks={networks} busy={!!busy}
+                                         onSave={(placement) => act("start", (k) => api.admin.startTraining(a.id, placement, k),
+                                           "Доступ открыт, стажировка началась")} />}
+      {panel === "stage" && p && <StageForm a={a} networks={place ? networks : []} busy={!!busy}
+                                            onSave={(counted, bonus, placement) =>
+                                              act("stage", (k) => api.admin.confirmStage(a.id, p.stage, counted, bonus, k, placement),
+                                                p.stage === 1 ? "Принят в команду: приглашение в основную группу отправлено" : "Засчитано")} />}
     </li>
+  );
+}
+
+/** 18.12 (ТЗ онбординга §12): the network and the manager chosen for one action. One network — it is taken at once;
+ *  the manager by default is the trainer of the network, null `instructor` means exactly that. */
+function usePlacement(networks: PlacementNetwork[]) {
+  const [network, setNetwork] = useState<number | null>(networks.length === 1 ? networks[0].id : null);
+  const [instructor, setInstructor] = useState<number | null>(null);
+  const pick = (id: number | null) => {
+    setNetwork(id);
+    setInstructor(null);
+  };
+  const current = networks.find((n) => n.id === network) ?? null;
+  const value: Placement = { network_id: network, instructor_id: instructor };
+  return { network, instructor, current, pick, setInstructor, value };
+}
+type PlacementState = ReturnType<typeof usePlacement>;
+
+/** The two selects of the placement: the network and who the person stands under — the trainer of the network (without
+ *  an instructor) or one of its instructors. */
+function PlacementFields({ networks, s }: { networks: PlacementNetwork[]; s: PlacementState }) {
+  const options = [
+    ...(s.current?.trainer ? [{ id: null as number | null, tag: "Тренер сети", name: s.current.trainer.name }] : []),
+    ...(s.current?.instructors ?? []).map((x) => ({ id: x.id as number | null, tag: "Инструктор", name: x.name })),
+  ];
+  return (
+    <>
+      <select className={field} aria-label="Сеть" value={s.network ?? ""} onChange={(e) => s.pick(e.target.value ? Number(e.target.value) : null)}>
+        <option value="">Пока без сети</option>
+        {networks.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+      </select>
+      {s.current && (options.length > 0 ? (
+        <select className={field} aria-label="Непосредственный руководитель" value={s.instructor ?? ""}
+                onChange={(e) => s.setInstructor(e.target.value ? Number(e.target.value) : null)}>
+          {options.map((o) => <option key={o.id ?? "trainer"} value={o.id ?? ""}>{o.tag} — {o.name}</option>)}
+        </select>
+      ) : (
+        <p className="text-xs text-muted-foreground">В этой сети нет ни тренера, ни инструкторов — руководителя выбрать нельзя.</p>
+      ))}
+      <p className="text-xs text-muted-foreground">
+        Без инструктора человек встаёт прямо под тренера сети. Сеть и руководителя можно сменить позже — в «Команде».
+      </p>
+    </>
+  );
+}
+
+/** 18.12 (ТЗ онбординга §12): «Выдать доступ» and at once into the network under a manager — for who holds the right «Сети» */
+function AccessForm({ networks, busy, onSave }: { networks: PlacementNetwork[]; busy: boolean; onSave: (placement: Placement) => void }) {
+  const place = usePlacement(networks);
+  return (
+    <div className="row-in space-y-2 rounded-2xl bg-muted/50 p-3">
+      <p className="text-xs font-semibold">Сеть и руководитель</p>
+      <PlacementFields networks={networks} s={place} />
+      <Button className="press h-auto min-h-11 w-full whitespace-normal rounded-xl" disabled={busy} onClick={() => onSave(place.value)}>
+        {busy && <LoaderCircle className="animate-spin" />} <Play /> Выдать доступ{place.network ? " и добавить в сеть" : ""}
+      </Button>
+    </div>
+  );
+}
+
+/** 18.12 (ТЗ онбординга §15): the candidate's whole path in one list, newest first — what happened, when and who did it;
+ *  the past is never rewritten, a later change of the network or the manager does not touch the old lines. */
+function CandidateHistory({ id }: { id: number }) {
+  const { data, error } = useLoad(() => api.admin.onboardingHistory(id), [id], false);
+  if (error) return <p className="row-in text-xs text-cancel">История не загрузилась — попробуйте ещё раз.</p>;
+  if (!data) return <Skeleton className="h-24 rounded-2xl" />;
+  return (
+    <div className="row-in text-xs">
+      {data.items.length === 0 ? (
+        <p className="mt-1 text-muted-foreground">Событий пока нет.</p>
+      ) : (
+        <ol className="mt-1.5 space-y-2 border-l-2 border-border pl-3">
+          {data.items.map((x, i) => (
+            <li key={i} className="space-y-0.5">
+              <p className="font-semibold text-foreground">{x.title}</p>
+              {x.text && <p className="break-words text-muted-foreground">{x.text}</p>}
+              <p className="text-muted-foreground"><span className="tabular">{mskShort(x.at)}</span>{x.by ? ` · ${x.by}` : ""}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 
@@ -1058,14 +1169,24 @@ function PaidUnits({ a, p, onDone }: { a: Application; p: StageProgress; onDone:
   );
 }
 
-function StageForm({ a, busy, onSave }: { a: Application; busy: boolean; onSave: (counted: number, bonus: number) => void }) {
+function StageForm({ a, networks, busy, onSave }: { a: Application; networks: PlacementNetwork[]; busy: boolean;
+  onSave: (counted: number, bonus: number, placement: Placement | null) => void }) {
   const p = a.progress!;
   const [counted, setCounted] = useState(String(Math.min(p.units, p.target) || p.units));
   const [bonus, setBonus] = useState<number | "custom">(p.stage === 1 ? 500 : 1000);
   const [custom, setCustom] = useState("");
   const amount = bonus === "custom" ? Number(custom) || 0 : bonus;
+  // 18.12 (ТЗ онбординга §12): «Принять в команду» — the network and the manager in the same request
+  const picking = p.stage === 1 && networks.length > 0;
+  const place = usePlacement(networks);
   return (
     <div className="row-in space-y-3 rounded-2xl bg-muted/50 p-3">
+      {picking && (
+        <div className="space-y-2 border-b border-border pb-3">
+          <p className="text-xs font-semibold">Сеть и руководитель</p>
+          <PlacementFields networks={networks} s={place} />
+        </div>
+      )}
       <label className="block space-y-1">
         <span className="text-xs text-muted-foreground">
           Засчитать, шт. — сделано {p.units}{p.stage === 1 ? " (можно меньше: ошибки, брак)" : ""}
@@ -1091,10 +1212,12 @@ function StageForm({ a, busy, onSave }: { a: Application; busy: boolean; onSave:
       ) : (
         <p className="text-xs text-muted-foreground">Кандидат пришёл без приглашения — бонус начислять некому.</p>
       )}
-      <Button className="press h-11 w-full rounded-xl" disabled={busy || counted === ""}
-              onClick={() => onSave(Number(counted), a.referrer ? amount : 0)}>
+      <Button className={cn("press w-full rounded-xl", picking && place.network ? "h-auto min-h-11 whitespace-normal py-2" : "h-11")}
+              disabled={busy || counted === ""}
+              onClick={() => onSave(Number(counted), a.referrer ? amount : 0, picking ? place.value : null)}>
         {busy && <LoaderCircle className="animate-spin" />}
         {p.stage === 1 ? "Принять в команду" : "Засчитать второй этап"}{a.referrer && amount ? ` и начислить ${amount} ₽` : ""}
+        {picking && place.network ? " и добавить в сеть" : ""}
       </Button>
     </div>
   );

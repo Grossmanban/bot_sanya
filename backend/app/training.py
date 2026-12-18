@@ -28,7 +28,7 @@ import json
 import sqlite3
 from datetime import date, time
 
-from . import app_settings, recruiting, templates
+from . import app_settings, networks, recruiting, templates
 from . import permissions as perms
 from . import services as svc
 from .config import settings
@@ -257,8 +257,23 @@ def extra(conn: sqlite3.Connection, app: dict) -> dict:
             "agreement_rank": AGREEMENT[agree][0] if agree else None, "attempt": n + 1,
             "attempts": attempts(conn, app, cancels),
             "pre_invited_at": app.get("pre_invited_at"), "team_invited_at": app.get("team_invited_at"),
+            # 18.12 (ТЗ онбординга §12): where the person stands in the team — the network and the direct manager
+            # (no instructor — directly under the trainer of the network)
+            **_placement(conn, app),
             # 18.12 (ТЗ онбординга §5): the dates the candidate was invited on and how they answered
             "invitations": _invitations(conn, app["id"])}
+
+
+def _placement(conn: sqlite3.Connection, app: dict) -> dict:
+    """The network, the instructor and who is the direct manager: the instructor, or the trainer of the network."""
+    who = svc.get_user(conn, app["user_id"]) or {}
+    net = conn.execute("SELECT name, trainer_id FROM networks WHERE id = ?", (who["network_id"],)).fetchone() \
+        if who.get("network_id") else None
+    instructor = svc.get_user(conn, who["instructor_id"]) if who.get("instructor_id") else None
+    trainer = svc.get_user(conn, net["trainer_id"]) if net and net["trainer_id"] else None
+    return {"network_id": who.get("network_id"), "network": net["name"] if net else None,
+            "instructor": svc.full_name(instructor) if instructor else None,
+            "manager": svc.full_name(instructor or trainer) if (instructor or trainer) else None}
 
 
 def _invitations(conn: sqlite3.Connection, app_id: int) -> list[dict]:
@@ -757,9 +772,13 @@ def ack_cancellations(conn: sqlite3.Connection, actor: dict, app_id: int, key: s
     return get(conn, app_id)
 
 
-def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str) -> tuple[dict, bool]:
+def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str, network_id: int | None = None,
+          instructor_id: int | None = None) -> tuple[dict, bool]:
     """«Выдать доступ к приложению» (18.11): the candidate's account is approved and the Mini App opens.
-    10.12: the internship starts at the same moment — the candidate is a trainee («Работаю») right away."""
+    10.12: the internship starts at the same moment — the candidate is a trainee («Работаю») right away.
+    18.12 (ТЗ онбординга §12; the owner's decision of 18.12, question 3): with the access the person can be put
+    into a network and under an instructor of it at once — the same writes as in «Сети» (`networks.place`), only
+    for who holds the right «Сети» (`networks.check_place`, before anything is written)."""
     _check_key(key)
     with transaction(conn):
         actor, app = _load(conn, actor, app_id)
@@ -767,7 +786,8 @@ def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str) -> tuple
             return app, False
         # «internship» here is a legacy row: the internship was started by hand before the access was granted
         if app["status"] not in ("scheduled", "internship") or not app["trainer_id"]:
-            raise ServiceError("Сначала назначьте тренера", 409, "bad_status")
+            raise ServiceError("Сначала назначите тренера", 409, "bad_status")
+        networks.check_place(conn, actor, network_id, instructor_id)
         _bump(conn, app_id, training_started_at=now_iso())
         conn.execute("""UPDATE users SET status = 'approved', decided_at = ?, decided_by = ? WHERE id = ?
                         AND status != 'approved'""", (now_iso(), actor["telegram_id"], app["user_id"]))
@@ -775,6 +795,7 @@ def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str) -> tuple
                   new={"app_access": True})
         if app["status"] == "scheduled":
             recruiting._internship_begin(conn, actor, app, svc.new_key())
+        networks.place(conn, actor, app["user_id"], network_id, instructor_id)
     return get(conn, app_id), True
 
 
