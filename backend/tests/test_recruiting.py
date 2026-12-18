@@ -153,8 +153,10 @@ def test_http_register_with_start_param_and_onboarding(conn, make_user):
     data["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
     candidate = {"X-Telegram-Init-Data": urlencode(data)}
 
+    # 18.12: with the questionnaire the stranger gets the list of the experience directions
     assert client.get("/api/me", headers=candidate).json() | {} == {"registered": False, "entry": "ref", "stale_link": False,
-                                                                   "bot_username": None}
+                                                                   "bot_username": None,
+                                                                   "experience_directions": ["Промоутер", "Продажи", "Обзвон по телефону"]}
     r = client.post("/api/register", json=FORM, headers=candidate)
     assert r.status_code == 200, r.text
     me = client.get("/api/me", headers=candidate).json()

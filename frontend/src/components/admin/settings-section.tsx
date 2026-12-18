@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Archive, ChevronRight, LoaderCircle, RotateCcw } from "lucide-react";
+import { Archive, ChevronRight, LoaderCircle, Plus, RotateCcw, X } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
@@ -442,6 +442,33 @@ export function SettingsSection({ onOpenFund }: { onOpenFund?: () => void }) {
               ))}
             </div>
           </Block>
+          {/* 18.12 (ТЗ онбординга §7): the list the questionnaire's experience step offers — editable without touching the code */}
+          <A k="experience_directions">
+            <Block title="Опыт работы в анкете кандидата">
+              <p className="text-sm text-muted-foreground">
+                Направления работы с людьми, которые кандидат отмечает в анкете. Одно направление — одна строка. Список
+                можно менять в любой момент: уже отправленные анкеты остаются как были.
+              </p>
+              <ul className="space-y-2">
+                {(cfg.experience_directions ?? []).map((d, i, all) => (
+                  <li key={i} className="flex items-center gap-2">
+                    <input aria-label={`Направление ${i + 1}`} maxLength={40} value={d}
+                           onChange={(e) => set({ experience_directions: all.map((x, n) => (n === i ? e.target.value : x)) })}
+                           className="h-11 min-w-0 flex-1 rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25" />
+                    <button type="button" aria-label="Убрать направление" disabled={all.length <= 1}
+                            onClick={() => set({ experience_directions: all.filter((_, n) => n !== i) })}
+                            className="press grid size-11 shrink-0 place-items-center rounded-xl text-cancel hover:bg-cancel-soft disabled:opacity-40">
+                      <X className="size-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <Button variant="secondary" className="press h-11 rounded-xl" disabled={(cfg.experience_directions ?? []).length >= 30}
+                      onClick={() => set({ experience_directions: [...(cfg.experience_directions ?? []), ""] })}>
+                <Plus /> Добавить направление
+              </Button>
+            </Block>
+          </A>
           <Block title="Группы «Предзакреп» и «Основная команда»">
             <p className="text-sm text-muted-foreground">
               С какого подтверждённого рабочего дня — в основную команду; сверка членства раз в день; автоматические личные приглашения

@@ -90,8 +90,10 @@ def test_http_access(conn, make_user):
     owner = headers(999, "Саня", "Владелец", "boss")
     client.get("/api/me", headers=owner)
     stranger = headers(8101, "Незнакомец", "")
+    # 18.12: with the questionnaire the stranger gets the list of the experience directions
     assert client.get("/api/me", headers=stranger).json() == {"registered": False, "entry": None, "stale_link": False,
-                                                             "bot_username": "test_bot"}
+                                                             "bot_username": "test_bot",
+                                                             "experience_directions": ["Промоутер", "Продажи", "Обзвон по телефону"]}
     assert client.post("/api/register", json={"full_name": "Иванов Иван", "age": 20, "metro": "Чкаловская",
                                               "min_days": 3, "training_days": [1], "communication": 5,
                                               "truthful": True, "consent": True},

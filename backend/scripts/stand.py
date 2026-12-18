@@ -5,6 +5,8 @@ with a stub of Telegram.WebApp, so the app opens outside Telegram exactly as the
 
 Open http://127.0.0.1:8090/?as=employee (also `trainer`, `owner`); the person is remembered by the browser.
 STAND_ADMIN=1 adds a fourth person — an administrator (`?as=admin`): «Настройки» without the owner's groups, «Фонд» closed.
+18.12: two more people for the onboarding screens — `candidate` (a sent questionnaire, waiting for a training date)
+and `newbie` (opened the app by a live link, sees the questionnaire from its first step).
 Nothing here touches production: the bot token is a dummy, polling is off, the database is a temporary file.
 In Docker — the image built from the repository Dockerfile:
 
@@ -39,7 +41,7 @@ if __name__ == "__main__":
 
 import uvicorn  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, duels, events, fund, limits, lp, media, networks, reports, training, violations  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, duels, events, fund, invites, limits, lp, media, networks, recruiting, reports, training, violations  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -57,6 +59,18 @@ PEOPLE = {
 # the fourth one, only with STAND_ADMIN=1 (11.12): the trainer has no «Настройки» at all, so the view without the
 # owner's groups («Ставки и расчёты», «Финансовая система») can be looked at only as an administrator
 ADMIN = {"id": 1010, "first_name": "Игорь", "last_name": "Смирнов", "username": "igor_s"}
+# 18.12 (анкета кандидата): двое онбординга — отдельно от PEOPLE: они не команда, и тест «открывается каждым
+# человеком» ждёт от каждой роли роль и сеть. «candidate» — отправленная анкета с заполненным опытом работы, за ней
+# закреплена Вера (ждёт даты обучения); «newbie» — открыл приложение по живой ссылке Веры и видит анкету с первого шага
+CANDIDATES = {
+    "candidate": {"id": 1021, "first_name": "Ольга", "last_name": "Приорова", "username": "olya_p"},
+    "newbie": {"id": 1022, "first_name": "Никита", "last_name": "Новиков", "username": "nikita_n"},
+}
+
+
+def everyone() -> dict:
+    """Everyone the stand can be opened as: the team, the candidates (and the administrator, with STAND_ADMIN=1)."""
+    return {**PEOPLE, **CANDIDATES}
 
 
 class SilentBot:
@@ -102,6 +116,24 @@ def seed(conn, admin: bool = False) -> dict:
     olga = person(1003, "Ольга", "Морозова", "olga_m")
     dmitry = person(1004, "Дмитрий", "Ковалёв", "dmitry_k")
     maria = person(1005, "Мария", "Лебедева", "maria_l")
+
+    # 18.12 (анкета кандидата): двое в онбординге — «candidate» (Ольга Приорова) с заполненным блоком опыта работы,
+    # приоритетная анкета, ждёт второй день, за ней закреплена Вера; и анкета от 18.11 без блока опыта (Семён Волков) —
+    # «Ожидают рассмотрения» показывают обе: с опытом и «не заполнено». «newbie» открыл приложение по ссылке Веры
+    for tg in (1021, 1023):
+        assert invites.use(conn, tg, invites.current_ref(conn, vera))
+    _, pri = recruiting.submit(conn, {"id": 1021, "username": "olya_p"}, {
+        "full_name": "Приорова Ольга Дмитриевна", "age": 21, "metro": "Чкаловская", "min_days": 3, "training_days": [0, 2, 5],
+        "communication": 8, "truthful": True, "consent": True, "priority": True,
+        "exp_kind": "people", "exp_people": ["Продажи", "Промоутер"], "exp_duration": "6 месяцев"})
+    recruiting.submit(conn, {"id": 1023, "username": "semyon_v"}, {
+        "full_name": "Волков Семён Андреевич", "age": 19, "metro": "Автово", "min_days": 2, "training_days": [1, 3],
+        "communication": 6, "truthful": True, "consent": True})
+    ago = (svc.now_local() - timedelta(days=2)).replace(hour=12, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
+    conn.execute("UPDATE applications SET created_at = ?, updated_at = ? WHERE user_id IN "
+                 "(SELECT id FROM users WHERE telegram_id IN (1021, 1023))", (ago, ago))
+    training.assign_trainer(conn, owner, pri["id"], vera["id"], svc.new_key())
+    assert invites.use(conn, 1022, invites.current_ref(conn, vera))
 
     svc.create_point(conn, owner, "Азия", None,
                      {"tiers": [{"from": 21, "amount": 500}, {"from": 28, "amount": 1000}], "days": [0, 1, 2]})
@@ -551,8 +583,8 @@ def fund_demo(conn, owner: dict, day) -> None:
 
 
 def init_data() -> dict[str, str]:
-    """Signed Telegram init data for each of the three people — what the stub hands to the app."""
-    return {role: sign_init_data(person, settings.bot_token) for role, person in PEOPLE.items()}
+    """Signed Telegram init data for each person — what the stub hands to the app."""
+    return {role: sign_init_data(person, settings.bot_token) for role, person in everyone().items()}
 
 
 STUB = """<script>(function () {
@@ -578,7 +610,7 @@ STUB = """<script>(function () {
 
 
 def stub_script() -> str:
-    return STUB % (json.dumps(init_data()), json.dumps(PEOPLE, ensure_ascii=False))
+    return STUB % (json.dumps(init_data()), json.dumps(everyone(), ensure_ascii=False))
 
 
 class StandApp:

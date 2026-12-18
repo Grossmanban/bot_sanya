@@ -9,6 +9,32 @@ from .services import ServiceError
 
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
+# 18.12: список строк в настройке (направления опыта работы): 1–30 непустых строк до 40 символов, без повторов
+LIST_MAX_ITEMS = 30
+LIST_MAX_LEN = 40
+
+
+def clean_list(value) -> list[str]:
+    """A list-of-strings setting: each line is trimmed and squashed, empty lines are dropped, repeats (case
+    insensitive) are refused — two directions with one name would be indistinguishable in the questionnaire."""
+    if not isinstance(value, list):
+        raise ServiceError("Ожидается список строк", 422, "bad_setting")
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ServiceError("Ожидается список строк", 422, "bad_setting")
+        text = " ".join(item.split())
+        if not text:
+            continue
+        if len(text) > LIST_MAX_LEN:
+            raise ServiceError(f"Каждая строка — не длиннее {LIST_MAX_LEN} символов", 422, "bad_setting")
+        if text.casefold() in (t.casefold() for t in out):
+            raise ServiceError("Повторяющаяся строка — уберите одну из них", 422, "bad_setting")
+        out.append(text)
+    if not 1 <= len(out) <= LIST_MAX_ITEMS:
+        raise ServiceError(f"От 1 до {LIST_MAX_ITEMS} строк", 422, "bad_setting")
+    return out
+
 # 19.11: how often the grouped staff notifications («Сводка») may flush
 DIGEST_EVERY = (15, 30, 60, 120, 180, 360, 720, 1440)
 
@@ -62,6 +88,9 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "second_stage_units": ("50", "count"),
     # ТЗ 28.10 §5: at this many cancellations of a candidate's training staff get a warning (never an automatic refusal)
     "training_cancel_limit": ("3", "count"),
+    # 18.12 (ТЗ онбординга §7): направления опыта работы «с людьми» в анкете кандидата — список редактируется
+    # в «Настройки → Обучение и группы», логика анкеты от него не зависит; в ответах хранятся названия
+    "experience_directions": ('["Промоутер","Продажи","Обзвон по телефону"]', "str_list"),
     # ТЗ 27.10 §8: referral links and their QR codes change this often; the old one stops working
     "link_ttl_minutes": ("60", "ttl"),
     # ТЗ 27.10 §26–27: «Основная команда» from this many confirmed work days; personal invitations; a daily check
@@ -143,6 +172,10 @@ def _parse(kind: str, raw: str):
         return int(raw)
     if kind == "hours":
         return float(raw)
+    if kind == "str_list":
+        import json
+
+        return json.loads(raw)
     if kind == "json":
         import json
 
@@ -208,6 +241,11 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
             ):
                 raise ServiceError("Лимиты по дням: 7 значений (пн–вс), каждое — число или пусто", 422, "bad_setting")
             raw = json.dumps(value)
+        elif kind == "str_list":
+            import json
+
+            lines = clean_list(value)
+            raw = json.dumps(lines, ensure_ascii=False)
         elif kind.startswith("choice:"):
             if value not in kind[7:].split("|"):
                 raise ServiceError("Недопустимое значение", 422, "bad_setting")

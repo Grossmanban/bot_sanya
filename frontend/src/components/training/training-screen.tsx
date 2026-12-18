@@ -173,6 +173,9 @@ function Card({ a, trainers, points, onDone }: { a: Application; trainers: { id:
           <div><dt className="text-xs text-muted-foreground">Навыки общения</dt><dd>{a.communication}/10</dd></div>
           <div className="col-span-2"><dt className="text-xs text-muted-foreground">Удобные дни для обучения</dt>
             <dd>{a.training_days.map((d) => DAYS[d]).join(", ")}</dd></div>
+          {/* 18.12: «Предыдущий опыт работы»; a questionnaire from before it says «не заполнено» */}
+          <div className="col-span-2"><dt className="text-xs text-muted-foreground">Опыт работы</dt>
+            <dd>{a.experience ?? "не заполнено"}</dd></div>
           <div className="col-span-2"><dt className="text-xs text-muted-foreground">Приоритет обучения</dt>
             <dd>{a.priority ? "⭐ приоритетная анкета — кандидат подтвердил оперативную связь" : "нет"}</dd></div>
           <div className="col-span-2"><dt className="text-xs text-muted-foreground">Анкета отправлена</dt>

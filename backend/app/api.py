@@ -973,6 +973,30 @@ class ApplicationBody(BaseModel):
     consent: bool = False
     # the last toggle: «приоритетная анкета» — the candidate confirms they will respond promptly
     priority: bool = False
+    # 18.12 (ТЗ онбординга §7): «Предыдущий опыт работы» — none / no_people / people / both; the sphere and the
+    # directions follow the answer, the duration is optional. Absent — a client from before the update: stored empty
+    exp_kind: str | None = None
+    exp_sphere: str | None = None
+    exp_people: list[str] | None = None
+    exp_duration: str | None = None
+
+
+class ApplicationUpdate(BaseModel):
+    """18.12: the candidate rewrites their questionnaire (the same application). The block of experience is
+    required here — checked by recruiting.update."""
+    full_name: str
+    age: int
+    metro: str
+    min_days: int
+    training_days: list[int]
+    communication: int
+    truthful: bool = False
+    consent: bool = False
+    exp_kind: str | None = None
+    exp_sphere: str | None = None
+    exp_people: list[str] | None = None
+    exp_duration: str | None = None
+    application_id: int | None = None
 
 
 class TrainingBody(BaseModel):
@@ -1398,14 +1422,25 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             if entry is None and not stale:
                 invites.log_attempt(conn, tg, "app_no_link")
             return {"registered": False, "entry": entry, "stale_link": stale and entry is None,
-                    "bot_username": app.state.bot_username}
+                    "bot_username": app.state.bot_username,
+                    # 18.12: the list the questionnaire's «Предыдущий опыт работы» offers
+                    "experience_directions": recruiting.directions(conn)}
         application = recruiting.current(conn, user["id"])
         if user["status"] != "approved":
             # a candidate: the questionnaire (none yet / returned to the reserve) or where it stands
             return {"registered": True, "user": public_user(user), "bot_username": app.state.bot_username,
-                    "header": header(), "application": {"status": application["status"],
-                    "priority": bool(application["priority"]), "training": {
-                        k: application[k] for k in ("training_date", "training_time", "training_location")}}
+                    "header": header(), "experience_directions": recruiting.directions(conn),
+                    "application": {"status": application["status"],
+                                    "priority": bool(application["priority"]), "training": {
+                                        k: application[k] for k in ("training_date", "training_time", "training_location")},
+                                    # 18.12: the questionnaire's values — «Обновить анкету» opens with them; the
+                                    # candidate may rewrite it while the application is new or scheduled
+                                    "form": recruiting.form_of(application), "editable": application["status"] in recruiting.OPEN,
+                                    "id": application["id"],
+                                    "updated_at": application.get("updated_at"),
+                                    # rewritten by the candidate at least once (on the first send updated_at == created_at)
+                                    "updated": bool(application.get("updated_at")
+                                                    and application["updated_at"] > application["created_at"])}
                     if application else None}
         return {
             "registered": True,
@@ -1455,6 +1490,14 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         user, application = recruiting.submit(conn, tg, body.model_dump(), start_param(request))
         notifier.spawn(notifier.application_submitted(application))
         return {"application": {"status": application["status"]}}
+
+    @api.post("/me/application")
+    async def update_application(body: ApplicationUpdate, tg: dict = Depends(tg_user)):
+        """18.12 (ТЗ онбординга §8): the candidate rewrites the questionnaire — the same application, the block of
+        experience is required; the status and the training assignment stay."""
+        application = recruiting.update(conn, tg, body.model_dump(), body.application_id)
+        return {"application": {"status": application["status"], "updated_at": application.get("updated_at"),
+                                "form": recruiting.form_of(application)}}
 
     @api.get("/me/referrals")
     async def my_referrals(user: dict = Depends(current_user)):

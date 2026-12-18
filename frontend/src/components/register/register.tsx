@@ -16,35 +16,72 @@ import {
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { Switch } from "@/components/ui/switch";
-import { api, ApiError, type ApplicationForm, type Me } from "@/lib/api";
+import { api, ApiError, type ApplicationForm, type ExperienceKind, type Me } from "@/lib/api";
 import { dayMonth, plural } from "@/lib/format";
 import { ensureWriteAccess, haptic, openBotChat, tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 
 const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const field = "h-12 w-full rounded-2xl border-0 bg-card px-4 text-base shadow-lift outline-none focus:ring-2 focus:ring-ring/25";
+/** 18.12: the questionnaire has five steps (the fourth is «Предыдущий опыт работы»), then the draft */
+const DRAFT = 6;
 
-/** The questionnaire (the customer's module 3): start → 4 steps → a draft to check and edit → sent. */
-export function Registration({ onSent, botUsername }: { onSent: () => void; botUsername?: string | null }) {
-  const [step, setStep] = useState(0); // 0 — start, 1–4 — steps, 5 — the draft
+/** The draft line is two lines wide at 390 px — the prefix of the two long answers is shorter here than on the step. */
+const EXP_SHORT: Record<ExperienceKind, string> = {
+  none: "Не работал", no_people: "Без общения с людьми", people: "Работал с людьми", both: "С людьми и без",
+};
+
+/** The form's state: `ApplicationForm` with the experience fields always present (empty when not filled). */
+type FormState = ApplicationForm & { exp_sphere: string; exp_duration: string; exp_people: string[] };
+
+/** The saved values as the form's state: what was not filled is empty; the consent is given again on every save. */
+function fromSaved(f: ApplicationForm | null | undefined): FormState {
+  return {
+    full_name: f?.full_name ?? "", age: f?.age ?? 0, metro: f?.metro ?? "", min_days: f?.min_days ?? 0,
+    training_days: f?.training_days ?? [], communication: f?.communication ?? 0, truthful: false, consent: false,
+    priority: false, exp_kind: f?.exp_kind ?? null, exp_sphere: f?.exp_sphere ?? "", exp_people: f?.exp_people ?? [],
+    exp_duration: f?.exp_duration ?? "",
+  };
+}
+
+/** «Работал с людьми: Продажи, Промоутер · 6 месяцев» — the draft line and the saved screen. */
+export function experienceSummary(f: ApplicationForm): string {
+  if (!f.exp_kind) return "Не заполнено";
+  const people = f.exp_kind === "people" || f.exp_kind === "both" ? f.exp_people ?? [] : [];
+  const sphere = (f.exp_kind === "no_people" || f.exp_kind === "both") && f.exp_sphere?.trim() ? [f.exp_sphere.trim()] : [];
+  return EXP_SHORT[f.exp_kind] + ([...people, ...sphere].length ? `: ${[...people, ...sphere].join(", ")}` : "")
+    + (f.exp_duration?.trim() ? ` · ${f.exp_duration.trim()}` : "");
+}
+
+/** The questionnaire (the customer's module 3): start → 5 steps → a draft to check and edit → sent.
+ * 18.12 (ТЗ онбординга §8): `edit` — «Обновить анкету»: the same questionnaire opened on the draft with the saved
+ * values, saved into the same application (never a new one). */
+export function Registration({ onSent, botUsername, directions = [], edit, initial, applicationId }: {
+  onSent: () => void; botUsername?: string | null;
+  /** the list the experience step offers (the owner edits it in «Настройки») */
+  directions?: string[];
+  edit?: boolean; initial?: ApplicationForm | null; applicationId?: number | null;
+}) {
+  const [step, setStep] = useState(edit ? DRAFT : 0); // 0 — start, 1–5 — steps, DRAFT — the draft
   const [back, setBack] = useState<number | null>(null); // edit from the draft: «Готово» returns there
-  const [form, setForm] = useState<ApplicationForm>({
-    full_name: "", age: 0, metro: "", min_days: 0, training_days: [], communication: 0, truthful: false, consent: false,
-    priority: false,
-  });
+  const [form, setForm] = useState<FormState>(() => fromSaved(initial));
   const [askDays, setAskDays] = useState(false);
   const [askPriority, setAskPriority] = useState(false);
   const [consentText, setConsentText] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [noWrite, setNoWrite] = useState(false); // refused to let the bot write: notifications would never come
-  const set = (patch: Partial<ApplicationForm>) => setForm((f) => ({ ...f, ...patch }));
+  const set = (patch: Partial<FormState>) => setForm((f) => ({ ...f, ...patch }));
 
+  const needsSphere = form.exp_kind === "no_people" || form.exp_kind === "both";
+  const needsPeople = form.exp_kind === "people" || form.exp_kind === "both";
   const ok: Record<number, boolean> = {
     1: form.full_name.trim().split(/\s+/).length >= 2 && form.age >= 14 && form.age <= 80 && form.metro.trim().length > 0,
     2: form.min_days >= 1,
     3: form.training_days.length > 0,
-    4: form.communication >= 1,
+    // 18.12: the experience is required — the sphere without people, a direction at least with people
+    4: !!form.exp_kind && (!needsSphere || form.exp_sphere.trim().length > 0) && (!needsPeople || form.exp_people.length > 0),
+    5: form.communication >= 1,
   };
   const next = () => {
     tapHaptic();
@@ -53,20 +90,21 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
       setBack(null);
     } else setStep((s) => s + 1);
   };
-  const edit = (s: number) => {
-    setBack(5);
+  const editFrom = (s: number) => {
+    setBack(DRAFT);
     setStep(s);
   };
 
   async function send() {
     setBusy(true);
     try {
-      await api.register(form);
+      if (edit) await api.updateApplication(form, applicationId);
+      else await api.register(form);
       haptic("success");
       setSent(true);
     } catch (e) {
       haptic("error");
-      toast.error(e instanceof ApiError ? e.message : "Не удалось отправить анкету");
+      toast.error(e instanceof ApiError ? e.message : edit ? "Не удалось сохранить анкету" : "Не удалось отправить анкету");
     } finally {
       setBusy(false);
     }
@@ -87,7 +125,7 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
     }
   }
 
-  if (sent) return <Sent onDone={onSent} />;
+  if (sent) return <Sent onDone={onSent} updated={!!edit} />;
 
   if (noWrite) {
     return (
@@ -133,12 +171,12 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
     <div className="mb-6">
       <div className="mb-4 flex items-center gap-2">
         <button aria-label="Назад" className="press -ml-2 grid size-10 place-items-center rounded-full hover:bg-muted"
-                onClick={() => (back !== null ? (setStep(back), setBack(null)) : setStep((s) => s - 1))}>
+                onClick={() => (back !== null ? (setStep(back), setBack(null)) : setStep((s) => (edit && s === 1 ? DRAFT : s - 1)))}>
           <ChevronLeft className="size-5" />
         </button>
-        {step <= 4 && (
-          <div className="flex flex-1 gap-1.5" aria-label={`Шаг ${step} из 4`}>
-            {[1, 2, 3, 4].map((i) => <span key={i} className={cn("h-1.5 flex-1 rounded-full", i <= step ? "bg-primary" : "bg-muted")} />)}
+        {step <= 5 && (
+          <div className="flex flex-1 gap-1.5" aria-label={`Шаг ${step} из 5`}>
+            {[1, 2, 3, 4, 5].map((i) => <span key={i} className={cn("h-1.5 flex-1 rounded-full", i <= step ? "bg-primary" : "bg-muted")} />)}
           </div>
         )}
       </div>
@@ -237,7 +275,73 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
     );
   }
 
+  // 18.12 (ТЗ онбординга §7): «Предыдущий опыт работы» — one of four answers; the sphere and the directions
+  // follow the answer, the duration is optional
   if (step === 4) {
+    const options: [ExperienceKind, string, string?][] = [
+      ["none", "Не работал"],
+      ["no_people", "Работал, но без общения с людьми"],
+      ["people", "Работал с людьми"],
+      ["both", "Оба направления", "Работал и с людьми, и без"],
+    ];
+    const toggle = (d: string) => {
+      tapHaptic();
+      set({ exp_people: form.exp_people.includes(d) ? form.exp_people.filter((x) => x !== d) : [...form.exp_people, d] });
+    };
+    return (
+      <Screen>
+        {header("Предыдущий опыт работы", "Так проще подобрать подходящее обучение и точку")}
+        <ul className="space-y-2">
+          {options.map(([kind, label, note]) => {
+            const on = form.exp_kind === kind;
+            return (
+              <li key={kind}>
+                <button onClick={() => { tapHaptic(); set({ exp_kind: kind, ...(kind === "none" ? { exp_sphere: "", exp_people: [], exp_duration: "" } : {}) }); }}
+                        aria-pressed={on}
+                        className={cn("press flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl px-5 py-3 text-left font-semibold shadow-lift",
+                                      on ? "bg-primary text-primary-foreground" : "bg-card")}>
+                  <span className="min-w-0">
+                    {label}
+                    {note && <span className="block text-sm font-normal opacity-80">{note}</span>}
+                  </span>
+                  <span className={cn("grid size-7 shrink-0 place-items-center rounded-full", on ? "bg-white/20" : "bg-muted")}>{on && <Check className="size-4" />}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {needsSphere && (
+          <label className="mt-4 block space-y-1.5"><span className="text-sm text-muted-foreground">Сфера или место работы</span>
+            <input className={field} placeholder="Например, кофейня" value={form.exp_sphere ?? ""}
+                   onChange={(e) => set({ exp_sphere: e.target.value.slice(0, 60) })} /></label>
+        )}
+        {needsPeople && (
+          <div className="mt-4">
+            <span className="block text-sm text-muted-foreground">Направления с общением — отметьте все подходящие</span>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {directions.map((d) => {
+                const on = form.exp_people.includes(d);
+                return (
+                  <button key={d} onClick={() => toggle(d)} aria-pressed={on}
+                          className={cn("press min-h-11 rounded-full px-4 text-[15px] font-semibold shadow-lift",
+                                        on ? "bg-primary text-primary-foreground" : "bg-card")}>{d}</button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {/* «Не работал» has nothing to last — the field appears with any other answer */}
+        {form.exp_kind && form.exp_kind !== "none" && (
+          <label className="mt-4 block space-y-1.5"><span className="text-sm text-muted-foreground">Сколько по времени — необязательно</span>
+            <input className={field} placeholder="Например, 6 месяцев" value={form.exp_duration ?? ""}
+                   onChange={(e) => set({ exp_duration: e.target.value.slice(0, 60) })} /></label>
+        )}
+        {nextButton()}
+      </Screen>
+    );
+  }
+
+  if (step === 5) {
     return (
       <Screen>
         {header("Навыки общения", "Оцените себя от 1 до 10: насколько легко заговорить с незнакомым человеком")}
@@ -263,7 +367,8 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
     ["Метро", form.metro.trim(), 1],
     ["Дней в неделю", `от ${form.min_days}`, 2],
     ["Дни для обучения", form.training_days.map((d) => DAYS[d]).join(", "), 3],
-    ["Навыки общения", `${form.communication} из 10`, 4],
+    ["Опыт работы", experienceSummary(form), 4],
+    ["Навыки общения", `${form.communication} из 10`, 5],
   ];
   return (
     <Screen>
@@ -271,10 +376,11 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
       <ul className="overflow-hidden rounded-3xl bg-card shadow-lift">
         {rows.map(([label, value, s]) => (
           <li key={label} className="border-b last:border-b-0">
-            <button className="press flex w-full items-center gap-3 px-5 py-3.5 text-left" onClick={() => edit(s)}>
+            <button className="press flex w-full items-center gap-3 px-5 py-3.5 text-left" onClick={() => editFrom(s)}>
               <span className="min-w-0 flex-1">
                 <span className="block text-xs text-muted-foreground">{label}</span>
-                <span className="block truncate font-medium">{value}</span>
+                {/* the experience line is the longest one — two lines instead of an ellipsis */}
+                <span className={cn("block font-medium", s === 4 ? "line-clamp-2" : "truncate")}>{value}</span>
               </span>
               <Pencil className="size-4 shrink-0 text-muted-foreground" />
             </button>
@@ -296,7 +402,9 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
           </span>
         </label>
       </div>
-      {/* 19.11: the priority mark of the questionnaire — a warning about the responsibility before it turns on */}
+      {/* 19.11: the priority mark of the questionnaire — a warning about the responsibility before it turns on.
+          18.12: the mark is not changed by «Обновить анкету» — it has its own switch */}
+      {!edit && (
       <div className="mt-5 rounded-3xl bg-card p-5 shadow-lift">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -314,8 +422,9 @@ export function Registration({ onSent, botUsername }: { onSent: () => void; botU
           </p>
         )}
       </div>
+      )}
       <Button size="lg" className="press mt-6 h-14 w-full rounded-2xl text-base font-semibold" disabled={busy || !form.truthful || !form.consent} onClick={send}>
-        {busy && <LoaderCircle className="animate-spin" />} Отправить заявку
+        {busy && <LoaderCircle className="animate-spin" />} {edit ? "Сохранить анкету" : "Отправить заявку"}
       </Button>
       <AlertDialog open={askPriority} onOpenChange={setAskPriority}>
         <AlertDialogContent className="rounded-3xl">
@@ -355,16 +464,17 @@ function Screen({ children }: { children: React.ReactNode }) {
   return <div className="pt-safe mx-auto flex min-h-dvh max-w-md flex-col px-5 pb-8">{children}</div>;
 }
 
-/** After sending (ТЗ: the final screen text). */
-function Sent({ onDone }: { onDone: () => void }) {
+/** After sending (ТЗ: the final screen text). 18.12: `updated` — the questionnaire was rewritten, not sent. */
+function Sent({ onDone, updated }: { onDone: () => void; updated?: boolean }) {
   return (
     <Screen>
       <div className="flex flex-1 flex-col items-center justify-center text-center">
         <span className="grid size-16 place-items-center rounded-3xl bg-go-soft text-go shadow-lift"><Check className="size-8" /></span>
-        <h1 className="mt-6 font-display text-2xl font-semibold">Заявка принята!</h1>
+        <h1 className="mt-6 font-display text-2xl font-semibold">{updated ? "Анкета обновлена" : "Заявка принята!"}</h1>
         <p className="mt-3 max-w-xs text-[15px] leading-relaxed text-muted-foreground">
-          Данные переданы кураторам. Не выключайте уведомления! Бот свяжется с вами после согласования с тренерами,
-          чтобы назначить день, время и место обучения.
+          {updated
+            ? "Изменения сохранены — кураторы увидят их на вашей карточке. Место в очереди и назначенное обучение не меняются."
+            : "Данные переданы кураторам. Не выключайте уведомления! Бот свяжется с вами после согласования с тренерами, чтобы назначить день, время и место обучения."}
         </p>
       </div>
       <Button variant="secondary" size="lg" className="press h-12 w-full rounded-2xl" onClick={onDone}>Готово</Button>
@@ -372,8 +482,11 @@ function Sent({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** A candidate whose questionnaire is with the curators: where it stands. */
-export function ApplicationStatus({ application }: { application: NonNullable<Me["application"]> }) {
+/** A candidate whose questionnaire is with the curators: where it stands. 18.12: «Обновить анкету» — while the
+ * application is new or scheduled, the questionnaire can be rewritten (the same application). */
+export function ApplicationStatus({ application, onEdit }: {
+  application: NonNullable<Me["application"]>; onEdit?: () => void;
+}) {
   const t = application.training;
   const scheduled = application.status === "scheduled" && t.training_date;
   return (
@@ -393,7 +506,15 @@ export function ApplicationStatus({ application }: { application: NonNullable<Me
             <Sparkles className="size-4 shrink-0" /> Анкета приоритетная — рассмотрим в первую очередь
           </p>
         )}
+        {application.updated && application.updated_at && (
+          <p className="mt-3 text-sm text-muted-foreground">Анкета обновлена {dayMonth(application.updated_at.slice(0, 10))}</p>
+        )}
       </div>
+      {application.editable && onEdit && (
+        <Button variant="secondary" size="lg" className="press h-12 w-full rounded-2xl" onClick={onEdit}>
+          <Pencil /> Обновить анкету
+        </Button>
+      )}
     </Screen>
   );
 }
@@ -408,7 +529,7 @@ function ConsentText() {
         закона от 27.07.2006 № 152-ФЗ «О персональных данных»).
       </p>
       <p><b className="text-foreground">Данные:</b> фамилия, имя, отчество; возраст; ближайшая станция метро; сведения о
-        занятости и удобных днях; самооценка навыков; идентификатор, имя пользователя и фото профиля Telegram; сведения
+        занятости и удобных днях; сведения о предыдущем опыте работы; самооценка навыков; идентификатор, имя пользователя и фото профиля Telegram; сведения
         о том, кто меня пригласил; данные о выходах на работу и их результатах.</p>
       <p><b className="text-foreground">Цели:</b> рассмотрение кандидатуры, назначение и проведение обучения, связь со
         мной, организация работы и расчёт вознаграждения, учёт приглашений.</p>

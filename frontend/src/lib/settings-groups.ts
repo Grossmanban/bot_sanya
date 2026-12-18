@@ -76,7 +76,7 @@ export const GROUPS: Group[] = [
            "ladder_block_profiles", "ladder_hide_names", "ladder_group_tags", "ladder_instructor_from"] },
   { id: "training", title: "Обучение и группы", hint: "Стажировка, второй этап, группы состава",
     keys: ["internship_units", "second_stage_units", "training_cancel_limit", "main_team_days", "groups_check_time",
-           "groups_auto_invite"] },
+           "groups_auto_invite", "experience_directions"] },
   { id: "referral", title: "Реферальная программа", hint: "Как часто меняются ссылки", keys: ["link_ttl_minutes"] },
   { id: "money", title: "Ставки и расчёты", hint: "За штуку, комиссии, налог на лень", owner: true,
     keys: ["rate_base", "rate_lazy", "lazy_threshold", "lazy_day_tolerance", "trainer_commission", "instructor_commission",
@@ -123,6 +123,8 @@ export const SEARCH: Hit[] = [
   { group: "training", title: "Стажировка и второй этап", anchor: "internship_units", words: "единицы обучение отмены к оплате" },
   { group: "training", title: "Группы «Предзакреп» и «Основная команда»", anchor: "main_team_days", words: "состав приглашения сверка дни" },
   { group: "training", title: "Приглашать автоматически", anchor: "groups_auto_invite", words: "приглашения группы состав" },
+  { group: "training", title: "Опыт работы в анкете: направления", anchor: "experience_directions",
+    words: "анкета кандидат опыт работы направления продажи промоутер обзвон люди регистрация" },
   // «Реферальная программа»
   { group: "referral", title: "Реферальные ссылки меняются", anchor: "link_ttl_minutes", words: "ссылка qr код таймер рефералы частота" },
   // «Ставки и расчёты» — только владельцу

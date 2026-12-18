@@ -1043,8 +1043,10 @@ class Notifier:
         user = svc.get_user(self.conn, app["user_id"])
         ref = svc.get_user(self.conn, app["referrer_id"]) if app["referrer_id"] else None
         sent = msk_datetime(app.get("created_at"))
+        experience = recruiting.experience_text(app)  # 18.12: «Предыдущий опыт работы» — when it is filled
         return (f"👤 {person_link(user, svc.fio_text(app['full_name']))}, {app['age']} лет, м. {escape(app['metro'])}\n"
                 f"Дней в неделю: от {app['min_days']}, обучение: {recruiting.days_text(app)}, общение: {app['communication']}/10"
+                + (f"\nОпыт работы: {escape(experience)}" if experience else "")
                 + (f"\nПригласил(а): {escape(svc.full_name(ref))}" if ref else "")
                 # 19.11: the questionnaire's priority mark — «в первую очередь на обучение»
                 + ("\n⭐ <b>Приоритетная анкета</b> — назначить обучение в первую очередь" if app.get("priority") else "")

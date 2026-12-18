@@ -16,8 +16,9 @@
 
 | Метод и путь | Что |
 |---|---|
-| `GET /api/me` | всё о текущем: user, role_title, capabilities, products, manageable_products, training, manuals, internship, pricing, global_link, header, events, `festive_theme`, `header_image_url` (10.12); 24.11: `pricing.point_locked` — настройка «Запретить самостоятельно выбирать точку» действует на этого человека |
-| `POST /api/register` | анкета кандидата |
+| `GET /api/me` | всё о текущем: user, role_title, capabilities, products, manageable_products, training, manuals, internship, pricing, global_link, header, events, `festive_theme`, `header_image_url` (10.12); 24.11: `pricing.point_locked` — настройка «Запретить самостоятельно выбирать точку» действует на этого человека; `experience_directions` — список направлений опыта для анкеты (у незарегистрированного и у кандидата); у кандидата в `application` — `form` (значения анкеты для «Обновить анкету»), `id`, `editable` (анкета в `new`/`scheduled`), `updated_at`, `updated` (переписывалась ли анкета) |
+| `POST /api/register` | анкета кандидата; блок опыта: `exp_kind` (`none`/`no_people`/`people`/`both`), `exp_sphere`, `exp_people` (список названий из `experience_directions`), `exp_duration` — 422 `exp_required`/`bad_exp`/`exp_sphere_required`/`exp_people_required`/`exp_people_unknown`; форма совсем без `exp_kind` (приложение открыто до обновления) принимается с пустым блоком |
+| `POST /api/me/application` | «Обновить анкету»: поля анкеты (те же, что в `/api/register`, без `priority`) + `truthful`, `consent`, `application_id` (необязателен: сверяется, чтобы не перезаписать не ту анкету); пишет в ту же анкету, блок опыта обязателен; статус, приоритет и обучающий не меняются; → `{application: {status, updated_at, form}}`; 404 `not_found`, 409 `bad_status` (стажировка/завершена), 422 `consent_required`; журнал `APPLICATION_UPDATED` |
 | `GET /api/me/referrals` · `/qr` | реферальная ссылка (TTL, секунды), QR SVG, список приглашённых; 19.11: у каждого `hidden` и `bonuses [{stage, amount, paid, status}]` — бонус «ждёт выплаты» (`active`) / «выплачен» (`offset`), статус меняет только выплата |
 | `POST /api/me/referrals/{app}/hide` | 19.11: `{on}` — пригласивший скрывает своего реферала из списка (чужой — 403 `forbidden`) |
 | `PATCH /api/me/work-status` | «Работаю/Не работаю» (18.11: сам сотрудник не переключает — 403; персонал свой статус меняет) |
@@ -315,7 +316,9 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 `GET /api/admin/onboarding` (18.11: у тренеров в `trainers` — `role` для приоритета в списке; 19.11: в анкетах
 `priority` и `waiting {hours, text}` — «сколько ждёт» в «Ожидают рассмотрения»; в `done` заблокированные
-не показываются и не считаются, скрытые (`hidden` в анкете) — только в блоке «Скрытые» на клиенте) ·
+не показываются и не считаются, скрытые (`hidden` в анкете) — только в блоке «Скрытые» на клиенте;
+в каждой анкете `exp_kind`, `exp_sphere`, `exp_people` (список), `exp_duration`, `experience` — опыт работы
+словами, `updated_at`) ·
 `GET /api/admin/onboarding/{app}/trainer-preview` ·
 `POST /api/admin/onboarding/{app}/trainer|trainer-message|timer-reset|priority|hide|remind-referrer|training|reject|cancel-training|start-training|cancel-ack|return|contact|internship|stage|internship-units`
 (`internship-units`, 18.11: `{units}` — правка зачёта стажировки владельцем; цель закрывает стажировку;
