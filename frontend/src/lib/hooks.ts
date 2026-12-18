@@ -84,7 +84,8 @@ export function useAction() {
         // keep the key only for network failures (request may have reached the server)
         if (!(e instanceof ApiError) || e.status !== 0) delete keys.current[name];
         haptic("error");
-        if (!(e instanceof ApiError && e.code === "final_confirm_required")) {
+        // these two are questions the screen asks with its own dialog — a toast next to it would double it
+        if (!(e instanceof ApiError && (e.code === "final_confirm_required" || e.code === "ocr_confirm"))) {
           toast.error(e instanceof ApiError ? e.message : "Что-то пошло не так");
         }
         throw e;

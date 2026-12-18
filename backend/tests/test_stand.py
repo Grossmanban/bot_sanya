@@ -639,3 +639,36 @@ def test_stub_lands_in_html_only():
     assert html.index("telegram-web-app.js") < html.index("var stub = 1") < html.index("</head>")
     assert client.get("/").headers["content-length"] == str(len(html))
     assert "var stub" not in client.get("/api/me").text and "var stub" not in client.get("/app.js").text
+
+
+def test_vision_model_stub_answers_a_sheet(conn, monkeypatch):
+    """18.12: «Заполнить по фото» on the stand talks to the stub inside the stand — through the real route
+    (stand.main mounts it on the app), with the request the app really sends (the prompt and the photo). Its reply
+    is read by the app's own parsers: the payout sheet matches the stand's team («Итого» is dropped, a name
+    without a sum keeps its line), the quality screenshots get their own table."""
+    import json
+
+    from fastapi import FastAPI
+    from app import ocr
+    monkeypatch.setattr(stand, "STAND_OCR_SECONDS", 0)
+    stand.seed(conn)
+    stub = FastAPI()
+    stub.post("/stand-ocr/chat/completions")(stand.stand_ocr)
+
+    def ask(prompt: str) -> str:
+        body = {"model": "stand/vision", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]}]}
+        r = TestClient(stub).post("/stand-ocr/chat/completions", content=json.dumps(body),
+                                  headers={"Content-Type": "application/json"})
+        assert r.status_code == 200, r.text
+        return r.json()["choices"][0]["message"]["content"]
+
+    rows, dropped = ocr.parse_report(ask(ocr.PROMPT))
+    assert dropped == ["Итого"]
+    out = {r["text"]: r for r in ocr.match_rows(conn, rows, None)}
+    assert out["Соколов Артём"]["matched"] and out["Орлов Никита"]["amount"] == 7650
+    assert out["Морозова Ольга"]["no_amount"] and out["Морозова Ольга"]["matched"]
+    assert out["Незнакомец Кто"]["matched"] is False  # the stand shows an unmatched line too
+    career, dropped = ocr.parse_career_report(ask(ocr.CAREER_PROMPT))
+    assert dropped == ["Итого"] and [(c["name"], c["published"], c["quality"]) for c in career] == [
+        ("Соколов А.", 28, 96.5), ("Кузнецова В.", 25, None), ("Орлов Н.", 33, 81.0)]

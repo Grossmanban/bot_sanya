@@ -38,10 +38,20 @@ if __name__ == "__main__":
     os.environ["DB_PATH"] = str(WORK / "stand.db")
     os.environ["MEDIA_DIR"] = str(WORK / "media")
     os.environ.setdefault("FRONTEND_DIST", str(BACKEND.parent / "frontend" / "out"))
+    # «Заполнить по фото» on the stand: the app talks to the vision model stub inside the stand itself
+    # (STAND_OCR=0 — the feature is off, as without OCR in .env). The limit is counted as with the OpenCode bridge
+    if os.environ.get("STAND_OCR", "1") != "0":
+        os.environ["OCR_BASE_URL"] = f"http://127.0.0.1:{os.environ.get('STAND_PORT', '8090')}/stand-ocr"
+        os.environ["OCR_KIND"] = "openai"
+        os.environ["OCR_MODEL"] = "stand/vision"
+        os.environ["OCR_LIMIT"] = "10"
+
+import asyncio  # noqa: E402
 
 import uvicorn  # noqa: E402
+from fastapi import Request  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, duels, events, fund, invites, limits, lp, media, networks, recruiting, reports, training, violations  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, duels, events, fund, invites, limits, lp, media, networks, ocr, recruiting, reports, training, violations  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -655,6 +665,37 @@ def stub_script() -> str:
     return STUB % (json.dumps(init_data()), json.dumps(everyone(), ensure_ascii=False))
 
 
+# «Заполнить по фото» on the stand: the vision model stub the app is pointed at (OCR_BASE_URL above). It answers
+# like an OpenAI-compatible endpoint — after STAND_OCR_SECONDS of «thinking» the same table to every photo: the
+# payout sheet gets the stand's people, one name the team does not have (an unmatched line) and a line without a
+# sum; the quality screenshots (LADDER) get their own table, told apart by the prompt that travels with the photo.
+STAND_OCR_SECONDS = 4
+STAND_SHEET = [
+    {"name": "Соколов Артём", "amount": 9840}, {"name": "Кузнецова Вера", "amount": 12000},
+    {"name": "Орлов Никита", "amount": "7 650"}, {"name": "Морозова Ольга", "amount": None},
+    {"name": "Незнакомец Кто", "amount": 3000}, {"name": "Итого", "amount": 32490},
+]
+STAND_CAREER_SHEET = [
+    {"name": "Соколов А.", "done": 30, "published": 28, "quality": 96.5},
+    {"name": "Кузнецова В.", "done": 25, "published": 25, "quality": None},
+    {"name": "Орлов Н.", "done": 40, "published": 33, "quality": 81.0},
+    {"name": "Итого", "done": 95, "published": 86, "quality": 90.5},
+]
+
+
+async def stand_ocr(request: Request):
+    body = await request.body()  # the photo itself is not looked into — every photo gets the same table
+    table = STAND_SHEET
+    try:
+        if "качества" in json.loads(body)["messages"][0]["content"][0]["text"]:
+            table = STAND_CAREER_SHEET
+    except (ValueError, KeyError, IndexError, TypeError):
+        pass  # not the app's request shape — the payout sheet anyway
+    await asyncio.sleep(STAND_OCR_SECONDS)
+    reply = "Вот таблица:\n```json\n" + json.dumps(table, ensure_ascii=False) + "\n```"
+    return {"choices": [{"message": {"role": "assistant", "content": reply}}]}
+
+
 class StandApp:
     """The app itself, with the Telegram stub put into every HTML page — after the SDK tag in <head>, so the stub wins."""
 
@@ -695,7 +736,10 @@ def main() -> None:
     # itself leaves it off — the tests check that it is off by default
     if os.environ.get("STAND_SNOW", "1") != "0":
         app_settings.update(conn, {"festive_theme": True})
-    app = StandApp(create_app(conn, Notifier(SilentBot(), conn), "stand_bot"), stub_script())
+    app = create_app(conn, Notifier(SilentBot(), conn), "stand_bot")
+    if ocr.configured():  # the vision model stub — on the same port as the app
+        app.post("/stand-ocr/chat/completions")(stand_ocr)
+    app = StandApp(app, stub_script())
     host, port = os.environ.get("STAND_HOST", "0.0.0.0"), int(os.environ.get("STAND_PORT", "8090"))
     who = "trainer, owner, admin" if with_admin else "trainer, owner"
     print(f"stand: http://127.0.0.1:{port}/?as=employee  ({who}) · demo database in {WORK}", flush=True)

@@ -1339,7 +1339,16 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @app.exception_handler(svc.ServiceError)
     async def service_error(_: Request, exc: svc.ServiceError):
-        return JSONResponse({"detail": exc.message, "code": exc.code}, status_code=exc.status)
+        return JSONResponse({"detail": exc.message, "code": exc.code, **exc.data}, status_code=exc.status)
+
+    def ocr_pause_notice(exc: svc.ServiceError | None) -> None:
+        """18.12: the recognition limit is reached (OpenCode refused — `exc` — or our counter ran out after a
+        successful photo): the owners learn it at once, once per pause."""
+        if exc is not None and exc.code != "ocr_limit":
+            return
+        view = ocr.pause_notice(conn)
+        if view:
+            notifier.spawn(notifier.ocr_paused(view))
 
     async def tg_user(x_telegram_init_data: str = Header(default="")) -> dict:
         try:
@@ -2253,7 +2262,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/ladder")
     async def admin_ladder(admin: dict = Depends(staff("ladder"))):
-        return {"items": [{**it, "user": public_user(it["user"])} for it in ladder.overview(conn, admin)]}
+        # 18.12: how many recognitions are left before the pause — «Заполнить по скриншоту» spends the same limit
+        return {"items": [{**it, "user": public_user(it["user"])} for it in ladder.overview(conn, admin)],
+                "ocr_budget": ocr.budget(conn) if ocr.configured() else None}
 
     @api.get("/admin/ladder/recommendations")
     async def admin_ladder_recs(status: str | None = None, admin: dict = Depends(staff("ladder"))):
@@ -2344,10 +2355,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"changed": changed}
 
     @api.post("/admin/ladder/ocr-photo")
-    async def admin_ladder_ocr(body: CareerOcrBody, _: dict = Depends(staff("ladder"))):
+    async def admin_ladder_ocr(body: CareerOcrBody, confirm: bool = False, admin: dict = Depends(staff("ladder"))):
         """10.12: 1–3 скриншота качества (Фамилия И., сделано, опубликовано, % качества) → строки,
         сопоставленные с командой. Ничего не сохраняется — владелец подтверждает запись в недели.
-        Картинки — base64 в JSON (как фото отчётов), без multipart-зависимости."""
+        Картинки — base64 в JSON (как фото отчётов), без multipart-зависимостей.
+        18.12: каждый скриншот — распознавание из общего лимита; `confirm=1` — приложение спросило
+        (409 ocr_confirm), когда остаются последние."""
         photos = []
         for p in body.photos:
             try:
@@ -2360,7 +2373,13 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             if ext is None:
                 raise svc.ServiceError("Нужна картинка: JPG, PNG или WebP", 415, "bad_image")
             photos.append((data, "image/jpeg" if ext == "jpg" else f"image/{ext}"))
-        return await ocr.parse_career_photos(conn, photos, body.network_id)
+        try:
+            out = await ocr.parse_career_photos(conn, photos, body.network_id, admin["id"], confirm)
+        except svc.ServiceError as exc:
+            ocr_pause_notice(exc)
+            raise
+        ocr_pause_notice(None)
+        return out
 
     @api.post("/admin/ladder/week-source")
     async def admin_ladder_week_source(body: WeekSourceBody, admin: dict = Depends(staff("ladder"))):
@@ -4582,15 +4601,26 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/payouts")
     async def admin_payouts(_: dict = Depends(staff("money"))):
-        return {"items": payouts.history(conn), "rates": pricing.current(), "ocr": ocr.configured()}
+        # 18.12: how many recognitions are left before the pause (ocr.budget; null when not configured)
+        return {"items": payouts.history(conn), "rates": pricing.current(), "ocr": ocr.configured(),
+                "ocr_budget": ocr.budget(conn) if ocr.configured() else None}
 
     @api.post("/admin/payouts/parse-photo")
-    async def admin_payout_parse_photo(request: Request, network_id: int | None = None,
-                                       owner: dict = Depends(staff("money"))):
-        """18.11: the accountant's photo → rows «name → rubles» matched to the team. Nothing is saved."""
+    async def admin_payout_parse_photo(request: Request, network_id: int | None = None, confirm: bool = False,
+                                       fresh: bool = False, owner: dict = Depends(staff("money"))):
+        """18.11: the accountant's photo → rows «name → rubles» matched to the team. Nothing is saved.
+        18.12: `confirm=1` — the app asked before spending one of the last recognitions (409 ocr_confirm);
+        `fresh=1` — ask the model even though this photo was recognized a minute ago (otherwise the earlier
+        result comes back, `cached: true`)."""
         data, ext = await read_photo(request, required=True)
         mime = "image/jpeg" if ext == "jpg" else f"image/{ext}"
-        return await ocr.parse_photo(conn, data, mime, network_id)
+        try:
+            out = await ocr.parse_photo(conn, data, mime, network_id, owner["id"], confirm, fresh)
+        except svc.ServiceError as exc:
+            ocr_pause_notice(exc)
+            raise
+        ocr_pause_notice(None)
+        return out
 
     @api.get("/admin/payouts/{batch_id}")
     async def admin_payout(batch_id: int, _: dict = Depends(staff("money"))):
