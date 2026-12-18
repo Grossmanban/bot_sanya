@@ -311,7 +311,9 @@ export interface Me {
    * 18.12 (ТЗ онбординга §8): `form` — the questionnaire's values («Обновить анкету» opens with them), `editable` —
    * while the application is new or scheduled, `updated_at` — when the candidate last saved it */
   application?: { status: ApplicationStatus; priority: boolean; training: { training_date: string | null;
-    training_time: string | null; training_location: string | null };
+    training_time: string | null; training_location: string | null;
+    /** 18.12 (ТЗ онбординга §5): the candidate confirmed the record — with the button or by the answer «Я могу» */
+    training_confirmed_at?: string | null };
     form?: ApplicationForm | null; editable?: boolean; updated_at?: string | null; updated?: boolean; id?: number;
     /** 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire; whose refusal closed it */
     refresh?: RefreshInfo | null; reject_side?: "staff" | "candidate" | null } | null;
@@ -617,6 +619,8 @@ export interface Invitation {
   experience: string | null;
   /** 18.12 (ТЗ онбординга §6): the rating with its explanation; null — the application is gone */
   rating: Rating | null;
+  /** 18.12 (ТЗ онбординга §5): how the training of this choice ended later — a cancellation or a no-show; null — it did not */
+  ended?: { kind: "cancel" | "no_show"; at: string; text: string | null; reason: string | null } | null;
 }
 
 export type WaveStatus = "sent" | "selected" | "closed";
@@ -657,6 +661,15 @@ export interface Wave {
   trainers: { id: number; name: string | null; recommended: number; current: number }[];
 }
 
+export interface WaveOption {
+  id: number;
+  name: string | null;
+  /** the seats the trainer recommends for the date */
+  recommended: number;
+  /** the candidates already assigned to the trainer on the date */
+  current: number;
+}
+
 export interface WaveDetail extends Wave {
   /** those who agreed — by the rating (the ⭐ ones first, an equal rating — the earlier answer); the screen can
    *  switch the order to the pure answer time */
@@ -664,6 +677,10 @@ export interface WaveDetail extends Wave {
   cannot: Invitation[];
   waiting: Invitation[];
   rest: Invitation[];
+  /** 18.12 (ТЗ онбординга §5): whom the chosen are assigned to at the final choice, with the seats and the load;
+   *  `seats` — the recommended seats in total */
+  options: WaveOption[];
+  seats: number;
 }
 
 /** The candidate as the new wave's wizard shows them: the card and what is known about them on the date. */
@@ -2889,6 +2906,14 @@ export const api = {
       post<{ wave: Wave; queued: number }>("/api/admin/training-waves", { ...body, idempotency_key: key }),
     resendWave: (id: number, key: string) =>
       post<{ queued: number; wave: WaveDetail }>(`/api/admin/training-waves/${id}/resend`, { idempotency_key: key }),
+    /** 18.12 (ТЗ онбординга §5): «Сформировать список» — the final choice: the time and the place of the training
+     *  and the chosen with their trainers (`force` — «Всё равно сформировать» past the recommended seats); «Закрыть
+     *  без выбора» */
+    selectWave: (id: number, body: { time: string | null; location: string | null;
+      chosen: { application_id: number; trainer_id: number }[]; force: boolean }, key: string) =>
+      post<{ wave: WaveDetail; queued: number }>(`/api/admin/training-waves/${id}/select`, { ...body, idempotency_key: key }),
+    closeWave: (id: number, key: string) =>
+      post<{ wave: WaveDetail; queued: number }>(`/api/admin/training-waves/${id}/close`, { idempotency_key: key }),
     rejectApplication: (id: number, reason: string | null, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/reject`, { reason, idempotency_key: key }),
     cancelTraining: (id: number, reason: string, kind: "cancel" | "no_show", key: string) =>

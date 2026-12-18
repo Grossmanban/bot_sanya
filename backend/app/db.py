@@ -2781,3 +2781,10 @@ CREATE TABLE training_invitations (
 CREATE INDEX ix_training_invitations_app ON training_invitations (application_id, id);
 CREATE INDEX ix_training_invitations_wave ON training_invitations (wave_id, status);
 """)
+
+# 18.12 (ТЗ онбординга §5, §13): отменённое обучение или неявка помнят приглашение волны, из которого вышла эта
+# попытка, — на карточке волны видно, чем закончился выбор. При удалении аккаунта приглашение уходит вместе с
+# кандидатом, ссылка в его же отмене просто очищается (ON DELETE SET NULL). Номер 90 — на линии онбординга.
+MIGRATIONS.append("""
+ALTER TABLE training_cancellations ADD COLUMN invitation_id INTEGER REFERENCES training_invitations(id) ON DELETE SET NULL;
+""")

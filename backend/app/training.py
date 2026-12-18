@@ -574,20 +574,30 @@ def schedule(conn: sqlite3.Connection, actor: dict, app_id: int, day: date, at: 
             return app, False, None
         if app["status"] not in recruiting.OPEN:
             raise ServiceError("Обучение назначают кандидату до стажировки", 409, "bad_status")
-        if day < now_local().date():
-            raise ServiceError("Дата обучения уже прошла", 422, "past_date")
-        trainer_id = trainer_id or app["trainer_id"]
-        if not trainer_id:
-            raise ServiceError("Сначала назначьте тренера", 422, "trainer_required")
-        _trainer_ok(conn, trainer_id, app)
-        check_load(conn, app, trainer_id, day.isoformat(), force)
-        previous = app["trainer_id"] if app["trainer_id"] and app["trainer_id"] != trainer_id else None
-        _apply_schedule(conn, app, day.isoformat(), at, location, trainer_id, actor["telegram_id"])
-        _stale_changes(conn, app_id)
-        log_event(conn, user_id=app["user_id"], actor_id=actor["telegram_id"], event_type="TRAINING_ASSIGNED", key=key,
-                  old={k: app[k] for k in ("training_date", "training_time", "training_location", "trainer_id")},
-                  new={"date": day.isoformat(), "time": at, "location": location, "trainer": trainer_id})
+        previous = _schedule(conn, actor, app, day, at, location, trainer_id, key, force)
     return get(conn, app_id), True, previous
+
+
+def _schedule(conn, actor: dict, app: dict, day: date, at: str, location: str, trainer_id: int | None, key: str,
+              force: bool = False) -> int | None:
+    """Inside the caller's transaction: the date, time and place are set or changed — both confirm again, the
+    reminders start over. Returns the previous trainer if replaced. 18.12 (ТЗ онбординга §5): the final choice of a
+    wave puts every chosen candidate through here too — the same record, confirmations and history as a manual
+    assignment."""
+    if day < now_local().date():
+        raise ServiceError("Дата обучения уже прошла", 422, "past_date")
+    trainer_id = trainer_id or app["trainer_id"]
+    if not trainer_id:
+        raise ServiceError("Сначала назначьте тренера", 422, "trainer_required")
+    _trainer_ok(conn, trainer_id, app)
+    check_load(conn, app, trainer_id, day.isoformat(), force)
+    previous = app["trainer_id"] if app["trainer_id"] and app["trainer_id"] != trainer_id else None
+    _apply_schedule(conn, app, day.isoformat(), at, location, trainer_id, actor["telegram_id"])
+    _stale_changes(conn, app["id"])
+    log_event(conn, user_id=app["user_id"], actor_id=actor["telegram_id"], event_type="TRAINING_ASSIGNED", key=key,
+              old={k: app[k] for k in ("training_date", "training_time", "training_location", "trainer_id")},
+              new={"date": day.isoformat(), "time": at, "location": location, "trainer": trainer_id})
+    return previous
 
 
 def schedule_by_trainer(conn: sqlite3.Connection, user: dict, app_id: int, day: date, at: str, location: str,
@@ -701,13 +711,18 @@ def _cancel(conn, app: dict, actor_tg: int, initiator_id: int | None, role: str,
         raise ServiceError("Отменить можно только назначенное обучение — обновите экран", 409, "bad_status")
     if kind == "no_show" and not app["training_date"]:
         raise ServiceError("Дата обучения ещё не назначена", 409, "no_date")
+    # 18.12 (ТЗ онбординга §5, §13): an attempt that came out of a wave remembers its invitation — the latest one
+    # the candidate was chosen by
+    invitation = conn.execute("""SELECT id FROM training_invitations WHERE application_id = ? AND status = 'selected'
+                                 ORDER BY id DESC LIMIT 1""", (app["id"],)).fetchone()
     conn.execute("""INSERT INTO training_cancellations (application_id, kind, at, initiator_id, initiator_role, reason,
                     trainer_id, training_date, training_time, training_location, candidate_confirmed_at,
-                    trainer_confirmed_at, attempt_started_at, training_started_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    trainer_confirmed_at, attempt_started_at, training_started_at, invitation_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                  (app["id"], kind, now_iso(), initiator_id, role, reason, app["trainer_id"], app["training_date"],
                   app["training_time"], app["training_location"], app["training_confirmed_at"],
-                  app["trainer_confirmed_at"], app["trainer_assigned_at"], app["training_started_at"]))
+                  app["trainer_confirmed_at"], app["trainer_assigned_at"], app["training_started_at"],
+                  invitation["id"] if invitation else None))
     _bump(conn, app["id"], status="new", trainer_id=None, trainer_assigned_at=None, training_date=None, training_time=None,
           training_location=None, training_set_by=None, training_set_at=None, training_confirmed_at=None,
           trainer_confirmed_at=None, training_started_at=None, contact_timer_at=None, contact_answer=None,

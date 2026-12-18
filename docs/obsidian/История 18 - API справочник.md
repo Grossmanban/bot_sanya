@@ -6,6 +6,8 @@
 
 ## История изменений
 
+- 2026-12-18 — этап 7 ТЗ онбординга (§5): маршруты `POST /api/admin/training-waves/{id}/select` и `…/close`; в карточке волны — `options`, `seats`, у приглашения — `ended`; в `/api/me` кандидата — `training.training_confirmed_at`.
+
 - 2026-12-18 — этап 6 ТЗ онбординга (§6): `rating` {score, hours, parts} в каждой анкете `GET /api/admin/onboarding`, в кандидатах мастера `GET /api/admin/training-waves/new` и в приглашениях `GET /api/admin/training-waves/{id}`; `sales` — в ответе списка онбординга и в материале мастера; порядок кандидатов мастера и списка `can` — по рейтингу (⭐ выше; прежде `can` шёл по времени ответа, мастер — новые сверху).
 - 2026-12-18 — этап 5 ТЗ онбординга: маршруты `/api/admin/training-waves` (список, материал мастера, предпросмотр, карточка, отправка, повтор недоставленным), счётчик `counts.waves` в `GET /api/admin/onboarding`, поле `invitations` в карточке кандидата ([[10 - Обучение кандидата]]).
 - 2026-12-18 — ТЗ онбординга, этап 4: `GET /api/training-day` и `PUT /api/admin/training-day` (список обучающих на дату; 422 `past_date`/`bad_recommended`/`bad_trainer`); необязательный `force` в `POST /api/admin/onboarding/{app}/training`, `POST /api/training/{app}/schedule` и `POST /api/admin/training-requests/{id}/decide` — без него при превышении рекомендуемой нагрузки 409 `trainer_overloaded` — [[10 - Обучение кандидата]].

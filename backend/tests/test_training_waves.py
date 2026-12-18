@@ -413,4 +413,4 @@ def test_screens_the_pill_and_the_migration(conn, make_user):
         assert [chat for chat, _ in n.sent] == [*tg, tg[1]]
         assert conn.execute("SELECT COUNT(*) FROM training_invitations WHERE delivered = 1").fetchone()[0] == 2
         assert client.post(url, json={"idempotency_key": key()}, headers=h).status_code == 409  # nobody is left
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 89
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 90

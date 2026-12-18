@@ -1120,6 +1120,32 @@ class Notifier:
         """§4: the date, time and place are set or changed — the candidate and the trainer confirm (В9)."""
         user = svc.get_user(self.conn, app["user_id"])
         await self.send(user["telegram_id"], self._training_text(app), self._candidate_buttons(app))
+        await self._trainer_assigned(app, previous_id)
+
+    async def training_selected(self, app: dict, previous_id: int | None = None, by_answer: bool = False) -> None:
+        """18.12 (ТЗ онбординга §5, the owner's decision of 18.12 — question 2): the final choice of the wave took the
+        candidate. The trainer confirms as always; the candidate — with the button, unless their «Я могу» already was
+        the confirmation (the invitation named the time and the place) — then the message only says they are taken."""
+        from datetime import date as _date
+
+        user = svc.get_user(self.conn, app["user_id"])
+        trainer = svc.get_user(self.conn, app["trainer_id"])
+        details = (f"🗓 Дата: {ddmm_wd(_date.fromisoformat(app['training_date']))}\n⏰ Время: {app['training_time']}\n"
+                   f"📍 Место: {escape(app['training_location'])}\n👨‍🏫 Ваш тренер: {person_link(trainer)}")
+        if by_answer:
+            await self.send(user["telegram_id"],
+                            f"✅ <b>Вы прошли на обучение — запись подтверждена вашим ответом «Я могу».</b>\n{details}\n\n"
+                            "Ждём вас. Если планы изменятся, нажмите «Я не могу» в приглашении — администратор увидит.")
+        else:
+            await self.send(user["telegram_id"],
+                            f"📅 <b>Вас выбрали на обучение — подтвердите запись.</b>\n{details}\n\n"
+                            "‼️ <b>ВАЖНО:</b> в случае неявки без предупреждения тренера дальнейшее сотрудничество может быть "
+                            "прекращено.\n✅ Пожалуйста, нажмите кнопку ниже, чтобы подтвердить запись.", self._candidate_buttons(app))
+        await self._trainer_assigned(app, previous_id)
+
+    async def _trainer_assigned(self, app: dict, previous_id: int | None) -> None:
+        """The trainer learns the date, time and place and confirms them (В9); the replaced one — that the candidate
+        was handed over."""
         trainer = svc.get_user(self.conn, app["trainer_id"])
         markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
             text="✅ Подтверждаю", callback_data=f"ttc:{app['id']}:{app['version']}")]])
@@ -1194,6 +1220,18 @@ class Notifier:
 
     async def training_invite_reminder(self, invitation: dict) -> bool:
         return await self._invite("training_invite_reminder", invitation)
+
+    async def training_not_selected(self, invitation: dict) -> bool:
+        """18.12 (ТЗ онбординга §5, the owner's decision of 18.12 — question 6): the one who agreed but did not get
+        a seat on the date — a short editable message; the person stays a candidate."""
+        from . import templates, waves
+
+        user = svc.get_user(self.conn, invitation["user_id"])
+        if user is None:
+            return False
+        return await self.send(user["telegram_id"], templates.render(
+            self.conn, "training_not_selected", имя=escape(user["first_name"]),
+            дата=waves.day_text(invitation["training_date"]), день_недели=waves.weekday_text(invitation["training_date"])))
 
     async def candidate_declined(self, app: dict) -> None:
         """The onboarding staff learn at once: the person refused themselves; «Вернуть в резерв» brings them back."""

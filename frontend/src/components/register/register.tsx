@@ -498,7 +498,8 @@ export function ApplicationStatus({ application, onEdit }: {
         <h1 className="mt-6 font-display text-2xl font-semibold">{scheduled ? "Обучение назначено" : "Анкета у кураторов"}</h1>
         <p className="mt-3 max-w-xs text-[15px] leading-relaxed text-muted-foreground">
           {scheduled
-            ? `${dayMonth(t.training_date!)} в ${t.training_time}, ${t.training_location}. Подтвердите запись в сообщении от бота.`
+            ? `${dayMonth(t.training_date!)} в ${t.training_time}, ${t.training_location}. `
+              + (t.training_confirmed_at ? "Запись подтверждена." : "Подтвердите запись в сообщении от бота.")
             : "Не выключайте уведомления: бот напишет, когда согласует с тренерами день, время и место обучения."}
         </p>
         {application.priority && (

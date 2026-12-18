@@ -21,10 +21,16 @@ earlier process was interrupted, not «still going».
 first, as on every onboarding list, then the higher rating; an equal one — the newest questionnaire (the wizard) or who
 answered earlier (those who said «могу» — the screen can switch to the pure answer time). The rating helps to choose
 and does not choose: any candidate can be invited or taken.
+
+The final choice (ТЗ онбординга §3.2, §5) — «Сформировать список» (`select`): every chosen candidate gets the usual
+training assignment with a trainer named for them, their invitation becomes `selected`; those who agreed and were not
+taken — `not_selected` and a short message; the wave is no longer `sent`, so answers after it go to the history only.
+«Закрыть без выбора» (`close`) makes the wave `closed` — nobody is scheduled, those who agreed get the same message.
 """
 
 import json
 import sqlite3
+from collections import Counter
 from datetime import date, datetime, time, timedelta
 from html import escape
 
@@ -268,6 +274,160 @@ def resend(conn: sqlite3.Connection, actor: dict, wave_id: int, key: str) -> lis
     return ids
 
 
+# ---------------------------------------------------------------- the final choice (ТЗ онбординга §3.2, §5)
+
+
+def _options(conn: sqlite3.Connection, wave_id: int, day: str) -> list[dict]:
+    """Whom the chosen ones are assigned to at the final choice: the wave's trainers with their recommended seats as
+    they were, and next to them those marked ready for the date since; nobody — everyone who can be marked on the
+    date, a seat each. With the load on the date each."""
+    seats = {r["trainer_id"]: r["recommended"] for r in conn.execute(
+        "SELECT trainer_id, recommended FROM training_day_trainers WHERE training_date = ?", (day,))}
+    own = [(r["trainer_id"], r["recommended"]) for r in conn.execute(
+        "SELECT trainer_id, recommended FROM training_wave_trainers WHERE wave_id = ? ORDER BY trainer_id", (wave_id,))]
+    for trainer_id, recommended in own:
+        seats[trainer_id] = recommended
+    mine = {trainer_id for trainer_id, _ in own}
+    ids = [trainer_id for trainer_id, _ in own] + [i for i in sorted(seats) if i not in mine]
+    if not ids:
+        ids = [u["id"] for u in training.day_pool(conn, day)]
+        seats = dict.fromkeys(ids, training.DEFAULT_RECOMMENDED)
+    loads = training.loads_on(conn, day)
+    out = []
+    for trainer_id in ids:
+        who = svc.get_user(conn, trainer_id)
+        out.append({"id": trainer_id, "name": svc.full_name(who) if who else "—", "recommended": seats[trainer_id],
+                    "current": loads.get(trainer_id, 0)})
+    return out
+
+
+def _wave(conn, wave_id: int) -> dict:
+    row = conn.execute("SELECT * FROM training_waves WHERE id = ?", (wave_id,)).fetchone()
+    if row is None:
+        raise ServiceError("Волна не найдена", 404, "not_found")
+    return dict(row)
+
+
+def select(conn: sqlite3.Connection, actor: dict, wave_id: int, at: str | None, location: str | None,
+           chosen: list[tuple[int, int]], force: bool, key: str) -> tuple[dict, list[dict], list[int], bool]:
+    """«Сформировать список» — the final choice of the wave (ТЗ онбординга §3.2, §5; the owner's decisions of 18.12).
+    Every chosen candidate — those who said «могу» and anyone else still without an answer — gets the usual training
+    assignment (`training._schedule`: the same record, confirmations, reminders and history) with a trainer named for
+    them; their invitation becomes `selected`. «Я могу» is the candidate's confirmation when the invitation named the
+    same time and place (decision 2); otherwise the candidate confirms with the usual button. Those who agreed and
+    were not taken become `not_selected` and get a short message (decision 6); those without an answer stay as they
+    are. The wave is no longer `sent`, so the answers after the choice go to the history only (decision 8). A trainer
+    past the recommended seats is 409 `trainer_overloaded` without `force` — nothing is written at all.
+    Returns (the wave, the taken — {application_id, previous, by_answer}, the not taken, created)."""
+    _check_key(key)
+    at = _time(at)
+    if not at:
+        raise ServiceError("Укажите время обучения", 422, "bad_time")
+    location = recruiting._text(location, "Место") if location and str(location).strip() else None
+    if not location:
+        raise ServiceError("Укажите место обучения", 422, "required")
+    picks = list(dict.fromkeys((a, t) for a, t in chosen))
+    if not picks:
+        raise ServiceError("Выберите хотя бы одного кандидата", 422, "nobody")
+    if len({a for a, _ in picks}) != len(picks):
+        raise ServiceError("Один кандидат выбран дважды", 422, "bad_choice")
+    with transaction(conn):
+        if _seen(conn, key):
+            return wave_view(conn, wave_id), [], [], False
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "registrations"):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        w = _wave(conn, wave_id)
+        if w["status"] != "sent":
+            raise ServiceError("По этой волне список уже сформирован или она закрыта", 409, "bad_status")
+        day = w["training_date"]
+        if date.fromisoformat(day) < now_local().date():
+            raise ServiceError("Дата уже прошла", 422, "past_date")
+        rows = {r["application_id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM training_invitations WHERE wave_id = ?", (wave_id,))}
+        apps = {}
+        for app_id, _ in picks:
+            r = rows.get(app_id)
+            app = recruiting.get(conn, app_id)
+            user = svc.get_user(conn, r["user_id"]) if r else None
+            if (r is None or r["status"] not in ("can", "invited") or app is None or app["status"] not in recruiting.OPEN
+                    or user is None or user["account_state"] != "active"):
+                raise ServiceError("Кто-то из выбранных больше не подходит на эту дату — обновите экран", 409, "not_available")
+            apps[app_id] = app
+        # the seats — for all the chosen at once, before anything is written
+        seats = {o["id"]: o for o in _options(conn, wave_id, day)}
+        for trainer_id, n in Counter(t for _, t in picks).items():
+            seat = seats.get(trainer_id) or {"current": 0, "recommended": training.DEFAULT_RECOMMENDED}
+            if seat["current"] + n > seat["recommended"] and not force:
+                who = svc.full_name(svc.get_user(conn, trainer_id))
+                raise ServiceError(f"На {day[8:10]}.{day[5:7]} у {who} уже {seat['current']} {training._candidates(seat['current'])}, "
+                                   f"выбирается ещё {n}, рекомендуется {seat['recommended']}: превысить можно кнопкой "
+                                   "«Всё равно сформировать»", 409, "trainer_overloaded")
+        stamp = now_iso()
+        conn.execute("UPDATE training_waves SET training_time = ?, training_location = ?, status = 'selected' WHERE id = ?",
+                     (at, location, wave_id))
+        taken = []
+        for app_id, trainer_id in picks:
+            r = rows[app_id]
+            previous = training._schedule(conn, actor, apps[app_id], date.fromisoformat(day), at, location, trainer_id,
+                                          svc.new_key(), True)
+            by_answer = r["status"] == "can" and (w["training_time"], w["training_location"]) == (at, location)
+            if by_answer:  # the decision of 18.12, question 2: the answer was the confirmation
+                conn.execute("UPDATE applications SET training_confirmed_at = ? WHERE id = ?", (stamp, app_id))
+            conn.execute("UPDATE training_invitations SET status = 'selected', selected_at = ?, trainer_id = ? WHERE id = ?",
+                         (stamp, trainer_id, r["id"]))
+            taken.append({"application_id": app_id, "previous": previous, "by_answer": by_answer})
+        rest = []
+        for app_id, r in rows.items():
+            if r["status"] == "can" and app_id not in apps:
+                conn.execute("UPDATE training_invitations SET status = 'not_selected' WHERE id = ?", (r["id"],))
+                rest.append(app_id)
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="WAVE_SELECTED", key=key,
+                  new={"wave": wave_id, "date": day, "time": at, "location": location, "chosen": [list(p) for p in picks],
+                       "not_selected": rest},
+                  description=f"окончательный выбор на обучение {day[8:10]}.{day[5:7]}: выбрано {len(picks)}, не выбрано {len(rest)}")
+    return wave_view(conn, wave_id), taken, rest, True
+
+
+def close(conn: sqlite3.Connection, actor: dict, wave_id: int, key: str) -> tuple[dict, list[int], bool]:
+    """«Закрыть без выбора»: this wave takes nobody — nothing is scheduled; those who agreed become `not_selected` and
+    get the same short message, those without an answer stay as they are; the wave is `closed`. A wave with a choice
+    made is not closed — it is already `selected`. Returns (the wave, the not taken, closed)."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return wave_view(conn, wave_id), [], False
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "registrations"):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        w = _wave(conn, wave_id)
+        if w["status"] != "sent":
+            raise ServiceError("По этой волне список уже сформирован или она закрыта", 409, "bad_status")
+        rest = [r[0] for r in conn.execute(
+            "SELECT application_id FROM training_invitations WHERE wave_id = ? AND status = 'can' ORDER BY id", (wave_id,))]
+        conn.execute("UPDATE training_invitations SET status = 'not_selected' WHERE wave_id = ? AND status = 'can'", (wave_id,))
+        conn.execute("UPDATE training_waves SET status = 'closed' WHERE id = ?", (wave_id,))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="WAVE_CLOSED", key=key,
+                  new={"wave": wave_id, "date": w["training_date"], "not_selected": rest},
+                  description=f"волна закрыта без выбора: не выбрано {len(rest)}")
+    return wave_view(conn, wave_id), rest, True
+
+
+async def notify_choice(conn: sqlite3.Connection, notifier, wave_id: int, taken: list[dict], rest: list[int]) -> None:
+    """The messages of the final choice, one by one: the taken — the training assignment (the trainer confirms as
+    always, the candidate — by the answer or with the button), the not taken — the short message."""
+    day, at, place = conn.execute("SELECT training_date, training_time, training_location FROM training_waves WHERE id = ?",
+                                  (wave_id,)).fetchone()
+    for t in taken:
+        app = recruiting.get(conn, t["application_id"])
+        if app and app["status"] == "scheduled":
+            await notifier.training_selected(app, t["previous"], t["by_answer"])
+    for app_id in rest:
+        r = conn.execute("SELECT * FROM training_invitations WHERE wave_id = ? AND application_id = ?", (wave_id, app_id)).fetchone()
+        if r:
+            await notifier.training_not_selected({**dict(r), "training_date": day, "training_time": at, "training_location": place})
+
+
 # ---------------------------------------------------------------- the time control (the scheduler's step)
 
 
@@ -314,6 +474,8 @@ def answer(conn: sqlite3.Connection, telegram_id: int, invitation_id: int, can: 
         app = recruiting.get(conn, r["application_id"])
         if app is None or app["status"] not in recruiting.OPEN:
             raise ServiceError("Это приглашение больше не действует", 409, "gone")
+        if r["answered_at"] is not None and r["answer"] == want:
+            return invitation_view(conn, dict(r), dict(wave)), "same"  # nothing new — before or after the choice
         at = now_iso()
         if wave["status"] != "sent":
             conn.execute("UPDATE training_invitations SET late_answer = ?, late_answered_at = ? WHERE id = ?",
@@ -323,8 +485,6 @@ def answer(conn: sqlite3.Connection, telegram_id: int, invitation_id: int, can: 
             conn.execute("""UPDATE training_invitations SET status = ?, answer = ?, answered_at = ?, first_answered_at = ?
                             WHERE id = ?""", (want, want, at, at, invitation_id))
             what = "saved"
-        elif r["answer"] == want:
-            return invitation_view(conn, dict(r), dict(wave)), "same"
         else:
             conn.execute("""UPDATE training_invitations SET status = ?, answer = ?, answered_at = ?, answer_prev = ?,
                             answer_changes = answer_changes + 1 WHERE id = ?""",
@@ -363,9 +523,11 @@ def _hours(iso: str | None, now: datetime) -> tuple[float | None, str | None]:
     return round(hours, 2), recruiting.wait_text(hours)
 
 
-def invitation_view(conn: sqlite3.Connection, r: dict, wave: dict, now: datetime | None = None) -> dict:
+def invitation_view(conn: sqlite3.Connection, r: dict, wave: dict, now: datetime | None = None,
+                    ended: dict | None = None) -> dict:
     """One invitation as the staff see it: the candidate, the answer with its exact time and how soon it came after
-    the message, the changes, the reminder, the overdue mark, and whether the message reached the person."""
+    the message, the changes, the reminder, the overdue mark, and whether the message reached the person. `ended` —
+    how the training that came out of this invitation ended (a cancellation or a no-show later), if it did."""
     now = now or now_local()
     app = recruiting.get(conn, r["application_id"]) or {}
     user = svc.get_user(conn, r["user_id"]) or {}
@@ -404,6 +566,9 @@ def invitation_view(conn: sqlite3.Connection, r: dict, wave: dict, now: datetime
         "priority": bool(app.get("priority")), "experience": recruiting.experience_text(app) if app else None,
         # ТЗ онбординга §6 — with the explanation; the waiting counts by the questionnaire's own clock (as on the card)
         "rating": rating.rate(app) if app else None,
+        # how the training of this choice ended later — a cancellation or a no-show (training_cancellations)
+        "ended": {"kind": ended["kind"], "at": ended["at"], "text": msk_datetime(ended["at"]), "reason": ended["reason"]}
+        if ended else None,
     }
 
 
@@ -442,15 +607,23 @@ def _head(conn: sqlite3.Connection, w: dict, now: datetime) -> dict:
 def wave_view(conn: sqlite3.Connection, wave_id: int, now: datetime | None = None) -> dict:
     """One wave in full: the counters, the trainers, and the invitations by the answer — those who can by the rating
     (the ⭐ ones first, an equal rating — the earlier answer; ТЗ онбординга §6), each with the rating and its
-    explanation; the screen can switch the list to the pure answer time (ТЗ онбординга §5)."""
+    explanation; `options` and `seats` — whom the chosen are assigned to at the final choice and how many seats;
+    the screen can switch the list to the pure answer time (ТЗ онбординга §5)."""
     now = now or now_local()
     row = conn.execute("SELECT * FROM training_waves WHERE id = ?", (wave_id,)).fetchone()
     if row is None:
         raise ServiceError("Волна не найдена", 404, "not_found")
     w = dict(row)
-    items = [invitation_view(conn, dict(r), w, now) for r in conn.execute(
-        "SELECT * FROM training_invitations WHERE wave_id = ? ORDER BY id", (wave_id,))]
+    raw = [dict(r) for r in conn.execute("SELECT * FROM training_invitations WHERE wave_id = ? ORDER BY id", (wave_id,))]
+    ended = {}
+    if raw:  # the latest end of each chosen one's training
+        for c in conn.execute(f"""SELECT invitation_id, kind, at, reason FROM training_cancellations
+                                   WHERE invitation_id IN ({','.join('?' * len(raw))}) ORDER BY id""", [r["id"] for r in raw]):
+            ended[c["invitation_id"]] = dict(c)
+    items = [invitation_view(conn, r, w, now, ended.get(r["id"])) for r in raw]
+    options = _options(conn, wave_id, w["training_date"])
     return {**_head(conn, w, now), "trainers": _trainers(conn, wave_id, w["training_date"]),
+            "options": options, "seats": sum(o["recommended"] for o in options),
             "counts": _tally([(i["status"], i["delivered"], i["state"] == "overdue", i["active"], i["sending"]) for i in items]),
             "can": sorted((i for i in items if i["status"] == "can"),
                           key=lambda i: (not i["priority"], -((i["rating"] or {}).get("score") or 0), i["answered_at"], i["id"])),

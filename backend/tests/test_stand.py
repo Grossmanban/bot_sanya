@@ -627,15 +627,18 @@ def test_demo_wave(conn):
     to him alone); an older wave: Глеб has not answered for three days («Просрочено», reminded). The trainers of the
     fresh wave are the ready list of its date; the wizard of that date says who is invited there already; the pill of
     the tab counts those who said «могу». 18.12 (ТЗ онбординга §6): those who can go by the rating — Дина above Евы
-    whatever the answer time; the wizard's list is by the rating too, each with the explanation."""
+    whatever the answer time; the wizard's list is by the rating too, each with the explanation. 18.12 (окончательный
+    выбор, ТЗ онбординга §5): the third wave — the choice is made: Кира is taken with Вера and confirmed by her «могу»,
+    Нина is taken without an answer and waits for her confirmation, Марк agreed and is not taken."""
     stand.seed(conn)
     client = TestClient(create_app(conn, Notifier(None, conn)))
     init = stand.init_data()
     header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
     h = header("owner")
     listed = client.get("/api/admin/training-waves", headers=h).json()["items"]
-    assert len(listed) == 2 and listed[0]["id"] > listed[1]["id"]  # the latest first
-    fresh = client.get(f"/api/admin/training-waves/{listed[0]['id']}", headers=h).json()
+    assert [w["status"] for w in listed] == ["selected", "sent", "sent"]  # the latest first: with the choice, fresh, older
+    final_id, fresh_id, older_id = [w["id"] for w in listed]
+    fresh = client.get(f"/api/admin/training-waves/{fresh_id}", headers=h).json()
     first = lambda items: [i["full_name"].split()[0] for i in items]  # noqa: E731
     assert first(fresh["can"]) == ["Романова", "Жданова"] and first(fresh["cannot"]) == ["Волков"]  # by the rating
     assert [i["rating"]["score"] for i in fresh["can"]] == [71, 34] and [p["title"] for p in fresh["can"][0]["rating"]["parts"]] == [
@@ -644,7 +647,7 @@ def test_demo_wave(conn):
     assert (fresh["counts"]["total"], fresh["counts"]["delivered"], fresh["counts"]["undelivered"], fresh["counts"]["can"]) == (4, 3, 1, 2)
     assert [(t["name"], t["recommended"]) for t in fresh["trainers"]] == [("Владелец Саня", 2), ("Кузнецова Вера", 1)]
     assert (fresh["time"], fresh["location"], fresh["weekday"] in ("вторник", "четверг")) == ("12:00", "Азия", True)
-    older = client.get(f"/api/admin/training-waves/{listed[1]['id']}", headers=h).json()
+    older = client.get(f"/api/admin/training-waves/{older_id}", headers=h).json()
     gleb = older["waiting"][0]
     assert first(older["waiting"]) == ["Поздняков"] and older["counts"]["overdue"] == 1
     assert gleb["state"] == "overdue" and gleb["reminded"] and gleb["overdue_text"] and gleb["answer"] is None
@@ -657,14 +660,39 @@ def test_demo_wave(conn):
     assert set(by_name) == {"Романова", "Жданова", "Волков", "Поздняков"} and by_name["Романова"]["invited"]["answer"] == "can"
     assert [c["full_name"].split()[0] for c in material["candidates"]] == ["Романова", "Поздняков", "Жданова", "Волков"]
     assert [c["rating"]["score"] for c in material["candidates"]] == [71, 34, 34, 25] and material["sales"] is True
-    assert (material["time"], material["location"]) == ("12:00", "Азия")  # of the last wave
-    assert client.get("/api/admin/onboarding?tab=new", headers=h).json()["counts"]["waves"] == 2
+    assert (material["time"], material["location"]) == ("14:00", "Азия")  # of the last wave
+    assert client.get("/api/admin/onboarding?tab=new", headers=h).json()["counts"]["waves"] == 2  # «могу» of the open waves only
     assert client.get("/api/admin/training-waves", headers=header("trainer")).status_code == 403
     assert client.get("/api/admin/training-waves", headers=header("employee")).status_code == 403
     # the candidate's card says where they were invited and how they answered
     board = client.get("/api/admin/onboarding?tab=new", headers=h).json()
     (dina,) = [a for a in board["items"] if a["full_name"].startswith("Романова")]
     assert [(x["date"], x["time"], x["status"]) for x in dina["invitations"]] == [(fresh["date"], "12:00", "can")]
+    # the wave with the choice made: the taken with their trainer and the one agreed but not taken; the trainers of
+    # the choice with their seats and the load of the date
+    final = client.get(f"/api/admin/training-waves/{final_id}", headers=h).json()
+    assert (final["time"], final["location"], final["weekday"], final["counts"]["selected"]) == ("14:00", "Азия", "понедельник", 2)
+    rest = {i["full_name"].split()[0]: (i["status"], i["trainer"] and i["trainer"]["name"], i["ended"]) for i in final["rest"]}
+    assert rest == {"Орлова": ("selected", "Кузнецова Вера", None), "Сухов": ("not_selected", None, None),
+                    "Белова": ("selected", "Владелец Саня", None)}
+    assert first(final["cannot"]) == ["Фролов"] and (final["can"], final["waiting"]) == ([], [])
+    # after the choice Нина answered «не могу» — the history only; the staff decide whether to cancel the training
+    nina = next(i for i in final["rest"] if i["full_name"].startswith("Белова"))
+    assert (nina["late_answer"], nina["late_answer_title"]) == ("cannot", "Я не могу") and nina["status"] == "selected"
+    # what the taken see themselves: Кира's record is confirmed — by her answer
+    mine = client.get("/api/me", headers=header("chosen")).json()["application"]
+    assert (mine["status"], mine["training"]["training_date"], mine["training"]["training_confirmed_at"] is not None) == (
+        "scheduled", final["date"], True)
+    assert [(o["name"], o["recommended"], o["current"]) for o in final["options"]] == [
+        ("Владелец Саня", 2, 1), ("Кузнецова Вера", 1, 1)] and final["seats"] == 3
+    # the taken are «На обучении» as after the usual assignment: Кира confirmed by her answer, Нина — not yet;
+    # Марк is back among those waiting for consideration
+    board = {a["full_name"].split()[0]: a for a in client.get("/api/admin/onboarding?tab=scheduled", headers=h).json()["items"]}
+    assert (board["Орлова"]["trainer"]["name"], board["Орлова"]["training_confirmed_at"] is not None) == ("Кузнецова Вера", True)
+    assert (board["Белова"]["trainer"]["name"], board["Белова"]["training_confirmed_at"]) == ("Владелец Саня", None)
+    assert [(x["date"], x["time"], x["status"]) for x in board["Орлова"]["invitations"]] == [(final["date"], "14:00", "selected")]
+    (mark,) = [a for a in client.get("/api/admin/onboarding?tab=new", headers=h).json()["items"] if a["full_name"].startswith("Сухов")]
+    assert (mark["status"], mark["invitations"][0]["status"], mark["invitations"][0]["answer_title"]) == ("new", "not_selected", "Я могу")
 
 
 async def page(scope, receive, send):

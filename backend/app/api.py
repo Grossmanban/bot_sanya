@@ -1044,6 +1044,23 @@ class WaveBody(BaseModel):
     idempotency_key: str
 
 
+class WavePick(BaseModel):
+    """18.12 (ТЗ онбординга §5): one candidate of the final choice — with the trainer who takes them."""
+    application_id: int
+    trainer_id: int
+
+
+class WaveSelectBody(BaseModel):
+    """18.12 (ТЗ онбординга §5): «Сформировать список» — the time and the place of the training (the candidates must
+    know where to come; they may differ from what the invitation named) and the chosen with their trainers."""
+    time: str | None = None
+    location: str | None = None
+    chosen: list[WavePick] = Field(min_length=1, max_length=300)
+    # «Всё равно сформировать» — a trainer is past the recommended seats on the date
+    force: bool = False
+    idempotency_key: str
+
+
 class TrainerBody(BaseModel):
     trainer_id: int
     send: bool = True  # §2: «свяжитесь с тренером» goes only after the admin saw it and pressed «Отправить»
@@ -1481,7 +1498,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                     "header": header(), "experience_directions": recruiting.directions(conn),
                     "application": {"status": application["status"],
                                     "priority": bool(application["priority"]), "training": {
-                                        k: application[k] for k in ("training_date", "training_time", "training_location")},
+                                        # 18.12 (ТЗ онбординга §5): the confirmed record is named so on the card
+                                        k: application[k] for k in ("training_date", "training_time", "training_location",
+                                                                    "training_confirmed_at")},
                                     # 18.12: the questionnaire's values — «Обновить анкету» opens with them; the
                                     # candidate may rewrite it while the application is new or scheduled
                                     "form": recruiting.form_of(application), "editable": application["status"] in recruiting.OPEN,
@@ -4215,6 +4234,25 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if chosen:
             notifier.spawn(waves.deliver(conn, notifier, wave_id, chosen))
         return {"queued": len(chosen), "wave": waves.wave_view(conn, wave_id)}
+
+    @api.post("/admin/training-waves/{wave_id}/select")
+    async def admin_wave_select(wave_id: int, body: WaveSelectBody, admin: dict = Depends(staff("registrations"))):
+        """«Сформировать список»: the final choice — everything is written at once; the messages (the assignment to
+        the chosen, «мест не хватило» to the rest) go out one by one in the background."""
+        wave, taken, rest, created = waves.select(conn, admin, wave_id, body.time, body.location,
+                                                  [(c.application_id, c.trainer_id) for c in body.chosen], body.force,
+                                                  body.idempotency_key)
+        if created:
+            notifier.spawn(waves.notify_choice(conn, notifier, wave_id, taken, rest))
+        return {"wave": wave, "queued": len(taken) + len(rest) if created else 0}
+
+    @api.post("/admin/training-waves/{wave_id}/close")
+    async def admin_wave_close(wave_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+        """«Закрыть без выбора»: nobody is scheduled; those who agreed learn that the date is closed."""
+        wave, rest, closed = waves.close(conn, admin, wave_id, body.idempotency_key)
+        if closed:
+            notifier.spawn(waves.notify_choice(conn, notifier, wave_id, [], rest))
+        return {"wave": wave, "queued": len(rest) if closed else 0}
 
     @api.get("/training")
     async def my_training(user: dict = Depends(trainer_user)):

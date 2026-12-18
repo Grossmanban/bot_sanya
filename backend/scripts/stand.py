@@ -80,6 +80,8 @@ CANDIDATES = {
     "late": {"id": 1025, "first_name": "Глеб", "last_name": "Поздняков", "username": "gleb_p"},
     "updated": {"id": 1026, "first_name": "Дина", "last_name": "Романова", "username": "dina_r"},
     "refused": {"id": 1027, "first_name": "Тимофей", "last_name": "Ершов", "username": "timofey_e"},
+    # 18.12 (окончательный выбор): taken on the date by the staff — her «могу» was the confirmation
+    "chosen": {"id": 1028, "first_name": "Кира", "last_name": "Орлова", "username": "kira_o"},
 }
 
 
@@ -221,6 +223,39 @@ def seed(conn, admin: bool = False) -> dict:
         moment = (real - timedelta(hours=2) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
         conn.execute("UPDATE training_invitations SET answered_at = ?, first_answered_at = ? WHERE id = ?",
                      (moment, moment, inv[app_id]))
+    # 18.12 (окончательный выбор, ТЗ онбординга §5): a third wave — on the Monday after the second date, for four people
+    # who find only Monday convenient (so they stay out of the lists of the other two dates). The staff have made the
+    # choice: Кира answered «могу» and is taken with Вера — the time and the place are those of the invitation, so her
+    # answer is the confirmation; Нина has not answered and is taken too, with the owner — she confirms with the
+    # button; Марк answered «могу» and is not taken («Не выбран»), Ян — «не могу». The experience is filled, so
+    # «Актуализация» does not wait for them
+    final_day = tu_thu(tu_thu(teaching)) + timedelta(
+        days=next(n for n in range(1, 8) if (tu_thu(tu_thu(teaching)) + timedelta(days=n)).weekday() == 0))
+    final = {}
+    for tg, first, last, username, exp in (
+            (1028, "Кира", "Орлова", "kira_o", {"exp_kind": "people", "exp_people": ["Продажи"], "exp_duration": "1 год"}),
+            (1029, "Марк", "Сухов", "mark_s", {"exp_kind": "none"}),
+            (1030, "Нина", "Белова", "nina_b", {"exp_kind": "no_people", "exp_sphere": "кофейня"}),
+            (1031, "Ян", "Фролов", "yan_f", {"exp_kind": "none"})):
+        assert invites.use(conn, tg, invites.current_ref(conn, vera))
+        final[tg] = recruiting.submit(conn, {"id": tg, "username": username}, {
+            "full_name": f"{last} {first}", "age": 23, "metro": "Чкаловская", "min_days": 2, "training_days": [0],
+            "communication": 7, "truthful": True, "consent": True, **exp})[1]
+    final_wave, _, _ = waves.create(conn, owner, final_day.isoformat(), "14:00", "Азия",
+                                    [final[t]["id"] for t in (1031, 1030, 1029, 1028)],
+                                    [(vera["id"], 1), (owner["id"], 2)], svc.new_key())
+    sent = (real - timedelta(days=1)).isoformat(timespec="seconds")
+    conn.execute("UPDATE training_waves SET created_at = ? WHERE id = ?", (sent, final_wave["id"]))
+    conn.execute("UPDATE training_invitations SET delivered = 1, invited_at = ? WHERE wave_id = ?", (sent, final_wave["id"]))
+    inv = {r["application_id"]: r["id"] for r in conn.execute(
+        "SELECT id, application_id FROM training_invitations WHERE wave_id = ?", (final_wave["id"],))}
+    for tg, can in ((1028, True), (1029, True), (1031, False)):
+        waves.answer(conn, tg, inv[final[tg]["id"]], can)
+    waves.select(conn, owner, final_wave["id"], "14:00", "Азия",
+                 [(final[1028]["id"], vera["id"]), (final[1030]["id"], owner["id"])], False, svc.new_key())
+    # after the choice Нина answered «не могу» — it goes to the history only; whether to cancel the training is for
+    # the staff to decide (the decision of 18.12, question 8)
+    waves.answer(conn, 1030, inv[final[1030]["id"]], False)
 
     svc.create_point(conn, owner, "Азия", None,
                      {"tiers": [{"from": 21, "amount": 500}, {"from": 28, "amount": 1000}], "days": [0, 1, 2]})
