@@ -391,6 +391,21 @@ export interface ApplicationForm {
   exp_duration?: string | null;
 }
 
+/** 18.12 (ТЗ онбординга §6): the candidate's rating, 0–100 — counted when a list is shown, stored nowhere; the
+ *  parts say where the points come from («Опыт с людьми +25», «Продажи +10», «7 дней +25», «Ждёт 6 дней +15»). */
+export interface RatingPart {
+  key: "experience" | "sales" | "communication" | "days" | "waiting";
+  title: string;
+  points: number;
+}
+
+export interface Rating {
+  score: number;
+  /** how many hours the person has been waiting in the onboarding (0 — not waiting) */
+  hours: number;
+  parts: RatingPart[];
+}
+
 /** The onboarding card (the customer's module 3). */
 export interface Application {
   id: number;
@@ -408,6 +423,8 @@ export interface Application {
   exp_people?: string[];
   exp_duration?: string | null;
   experience?: string | null;
+  /** 18.12 (ТЗ онбординга §6): the rating with its explanation */
+  rating?: Rating;
   /** 18.12: when the candidate last saved the questionnaire (equal to created_at until then) */
   updated_at?: string | null;
   /** 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire (null — was not asked) and, on a
@@ -598,6 +615,8 @@ export interface Invitation {
   telegram_id: number;
   priority: boolean;
   experience: string | null;
+  /** 18.12 (ТЗ онбординга §6): the rating with its explanation; null — the application is gone */
+  rating: Rating | null;
 }
 
 export type WaveStatus = "sent" | "selected" | "closed";
@@ -639,7 +658,8 @@ export interface Wave {
 }
 
 export interface WaveDetail extends Wave {
-  /** those who agreed — the earliest answer first */
+  /** those who agreed — by the rating (the ⭐ ones first, an equal rating — the earlier answer); the screen can
+   *  switch the order to the pure answer time */
   can: Invitation[];
   cannot: Invitation[];
   waiting: Invitation[];
@@ -654,7 +674,8 @@ export interface WaveCandidate extends Application {
   invited?: { id: number; wave_id: number; status: Invitation["status"]; answer: WaveAnswer | null } | null;
 }
 
-/** The material of a new wave: who fits the date, the trainers of the date, the time and the place of the last wave. */
+/** The material of a new wave: who fits the date (by the rating, each with it), the trainers of the date, the time
+ *  and the place of the last wave. */
 export interface WaveMaterial {
   date: string;
   date_text: string;
@@ -664,6 +685,8 @@ export interface WaveMaterial {
   candidates: WaveCandidate[];
   trainers: TrainingDay["trainers"];
   points: string[];
+  /** 18.12 (ТЗ онбординга §6): the filter «опыт в продажах» is offered — the category is in the list of directions */
+  sales: boolean;
 }
 
 export interface Referral {
@@ -2790,7 +2813,9 @@ export const api = {
     onboarding: (tab: "new" | "scheduled" | "internship" | "done" | "rejected") =>
       request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "waves", number>;
         trainers: { id: number; name: string; username: string | null }[]; points: string[]; requests: TrainingRequest[];
-        targets: { internship_units: number; second_stage_units: number } }>(`/api/admin/onboarding?tab=${tab}`),
+        targets: { internship_units: number; second_stage_units: number };
+        /** 18.12 (ТЗ онбординга §6): the filter «опыт в продажах» is offered — the category is in the list of directions */
+        sales: boolean }>(`/api/admin/onboarding?tab=${tab}`),
     /** 18.12 (ТЗ онбординга §8): «Актуализация» — whom the request can still go to and how the sent ones stand */
     onboardingRefresh: () =>
       request<{ pool: Application[]; items: Application[]; counts: RefreshCounts }>("/api/admin/onboarding/refresh"),

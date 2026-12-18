@@ -22,7 +22,7 @@ import json
 import sqlite3
 from datetime import date, datetime, time, timedelta
 
-from . import app_settings, finance, invites
+from . import app_settings, finance, invites, rating
 from . import permissions as perms
 from . import services as svc
 from .db import transaction
@@ -583,6 +583,8 @@ def view(conn: sqlite3.Connection, app: dict, now: datetime | None = None) -> di
         "exp_people": _exp_people(app),
         # 18.12: «Предыдущий опыт работы» in plain words for the cards and the bot's messages
         "experience": experience_text(app),
+        # 18.12 (ТЗ онбординга §6): the rating — counted here, stored nowhere; the waiting — by the same clock as above
+        "rating": rating.rate(app),
         # 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire and who refused — staff or the candidate
         "refresh": refresh_view(app, now),
         "reject_side": app["reject_side"],

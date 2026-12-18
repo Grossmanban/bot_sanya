@@ -13,6 +13,7 @@ import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, LoadLine, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted,
   TrainingLine, WaitingBadge, agreedCard, overLoad, requestLines, useLoadOn } from "../training/shared";
+import { byRating, byWaited, CandidateFilterRows, filtersOn, fits, noFilters, whyRating, type CandidateFilters } from "../training/candidate-filters";
 import { InvitationsLine, WavesPanel } from "./waves-panel";
 
 type Tab = "new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "day" | "waves";
@@ -32,7 +33,7 @@ const TABS: { id: Tab; label: string }[] = [
 const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 const field = "h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
 type Trainer = { id: number; name: string; username: string | null; role?: Role };
-type Sort = "new" | "age" | "skill" | "days" | "wait";
+type Sort = "new" | "rating" | "age" | "skill" | "days" | "wait";
 type Dir = "desc" | "asc";
 
 /** The questionnaire's moment — newer first; the id keeps the order stable. */
@@ -61,6 +62,8 @@ export function OnboardingSection({ me }: { me: User }) {
   // 19.11: quick chips — «конкретный вид людей»: the ⭐ ones, or without cancelled trainings and no-shows
   const [prioOnly, setPrioOnly] = useState(false);
   const [respOnly, setRespOnly] = useState(false);
+  // 18.12 (ТЗ онбординга §6): the questionnaire's filters the rating's parts suggest — experience, people, sales, days, waiting
+  const [cf, setCf] = useState<CandidateFilters>(noFilters);
   const [sort, setSort] = useState<Sort>("new");
   const [dir, setDir] = useState<Dir>("desc");
   // ТЗ 30.10 §4: the order follows the confirmations made elsewhere (the bot, the trainer) without a manual reload
@@ -83,20 +86,22 @@ export function OnboardingSection({ me }: { me: User }) {
       && days.every((d) => a.training_days.includes(d))
       && (!metroQ || a.metro.toLowerCase().includes(metroQ))
       && (!minDays || a.min_days >= Number(minDays))
-      && (!prioOnly || a.priority) && (!respOnly || !(a.cancel_count ?? 0)));
+      && (!prioOnly || a.priority) && (!respOnly || !(a.cancel_count ?? 0)) && fits(a, cf));
     const chosen = sort === "age" ? (a: Application, b: Application) => a.age - b.age
       : sort === "skill" ? (a: Application, b: Application) => b.communication - a.communication
-      // «кто дольше ждёт» — by the server's waiting hours (only «Ожидают рассмотрения» has them; elsewhere — newest)
-      : sort === "wait" ? (a: Application, b: Application) => (b.waiting?.hours ?? 0) - (a.waiting?.hours ?? 0)
+      // 18.12 (ТЗ онбординга §6): by the rating — an equal one, who has waited longer
+      : sort === "rating" ? byRating
+      // «кто дольше ждёт» — by the server's hours since the questionnaire (those out of the onboarding — 0, they go last)
+      : sort === "wait" ? byWaited
       : sort === "days" ? byDays(dir) : () => 0;
     // «На обучении» (§4): both confirmed first, then the rest by their progress; inside — the chosen sort, then the questionnaire
     const agreement = (a: Application) => (tab === "scheduled" ? a.agreement_rank ?? 9 : 0);
     // 19.11: the priority questionnaires (⭐) come right after the agreement (§4) — before the chosen sort, on every tab
     const prio = (a: Application) => Number(!!a.priority);
     return list.sort((a, b) => agreement(a) - agreement(b) || prio(b) - prio(a) || chosen(a, b) || byNewest(a, b));
-  }, [data, age, skill, days, metro, minDays, prioOnly, respOnly, q, sort, dir, tab]);
+  }, [data, age, skill, days, metro, minDays, prioOnly, respOnly, cf, q, sort, dir, tab]);
   const filtered = !!(age[0] || age[1]) || skill[0] > 1 || skill[1] < 10 || days.length > 0
-    || !!metro.trim() || !!minDays || prioOnly || respOnly || !!q.trim();
+    || !!metro.trim() || !!minDays || prioOnly || respOnly || filtersOn(cf) || !!q.trim();
   // the chip counts the ⭐ ones in the current tab (before the other filters)
   const prioCount = (data?.items ?? []).filter((a) => a.priority).length;
   // 19.11: hidden finished cards sit under «Скрытые» below the list — out of sight until brought back
@@ -204,10 +209,13 @@ export function OnboardingSection({ me }: { me: User }) {
               </button>
             ))}
           </div>
+          {/* 18.12 (ТЗ онбординга §6): the questionnaire's filters; «опыт в продажах» — while the category is in the list */}
+          <CandidateFilterRows f={cf} set={setCf} sales={data?.sales ?? false} />
           <div className="flex flex-wrap items-center gap-2">
             <span className="w-24 text-muted-foreground">Сортировка</span>
-            <select className={cn(field, "h-10 w-auto min-w-0 max-w-full")} value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+            <select aria-label="Сортировка" className={cn(field, "h-10 w-auto min-w-0 max-w-full")} value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
               <option value="new">сначала новые</option>
+              <option value="rating">по рейтингу</option>
               <option value="wait">кто дольше ждёт</option>
               <option value="age">по возрасту</option>
               <option value="skill">по навыкам</option>
@@ -224,7 +232,7 @@ export function OnboardingSection({ me }: { me: User }) {
               </div>
             )}
             {filtered && (
-              <Button variant="ghost" size="sm" className="rounded-lg" onClick={() => { setAge(["", ""]); setSkill([1, 10]); setDays([]); setMetro(""); setMinDays(""); setPrioOnly(false); setRespOnly(false); setQ(""); }}>
+              <Button variant="ghost" size="sm" className="rounded-lg" onClick={() => { setAge(["", ""]); setSkill([1, 10]); setDays([]); setMetro(""); setMinDays(""); setPrioOnly(false); setRespOnly(false); setCf(noFilters); setQ(""); }}>
                 Сбросить
               </Button>
             )}
@@ -246,6 +254,11 @@ export function OnboardingSection({ me }: { me: User }) {
             <ul className="space-y-3">
               {tab === "scheduled" && shown.some((a) => a.agreement === "agreed") && (
                 <li className="px-1 text-xs text-muted-foreground">Сверху — кандидаты, у которых дату и время подтвердили и кандидат, и тренер.</li>
+              )}
+              {sort === "rating" && (
+                <li className="px-1 text-xs text-muted-foreground">
+                  Сверху — приоритетные анкеты, дальше по рейтингу: опыт работы, общение, удобные дни и время ожидания.
+                </li>
               )}
               {shown.map((a) => (
                 <Candidate key={a.id} a={a} me={me} trainers={trainersSorted} points={data.points} onDone={reload} />
@@ -633,6 +646,12 @@ function Candidate({ a, me, trainers, points, onDone }: {
           <p className="mt-0.5 text-xs text-muted-foreground">
             Опыт: {a.experience ?? "не заполнено"}{a.updated_at && a.updated_at > a.created_at ? " · анкета обновлена" : ""}
           </p>
+          {/* 18.12 (ТЗ онбординга §6): the rating and where its points come from — on the cards of those still in the onboarding */}
+          {open && a.rating && (
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              <b className="font-semibold text-foreground">Рейтинг {a.rating.score}</b> · {whyRating(a.rating)}
+            </p>
+          )}
           <Submitted a={a} className="mt-0.5" />
           <div className="mt-2 flex flex-wrap items-center gap-1">
             <PriorityBadge a={a} />

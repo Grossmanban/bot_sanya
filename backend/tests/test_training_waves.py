@@ -1,9 +1,9 @@
 """18.12 (ТЗ онбординга, этап 5): приглашения на дату — «волна»: кого можно пригласить на дату (активные кандидаты, у
 кого этот день недели в «Удобных днях»), что пишется при отправке (волна, обучающие — он же список даты, по строке на
 кандидата, без дублей), сообщение с кнопками «Я могу» / «Я не могу», ответы отдельно на каждую дату с точным временем
-(первое нажатие, повтор, смена до окончательного выбора, ответ после выбора — только в историю), согласившиеся — по
-времени ответа, напоминание через сутки и «Просрочено» через двое (шаг планировщика), доставка и «Повторить
-недоставленным», экраны и счётчик вкладки, миграция 89."""
+(первое нажатие, повтор, смена до окончательного выбора, ответ после выбора — только в историю), согласившиеся — при
+равном рейтинге по времени ответа (сами веса и порядок — этап 6, test_rating.py), напоминание через сутки и «Просрочено»
+через двое (шаг планировщика), доставка и «Повторить недоставленным», экраны и счётчик вкладки, миграция 89."""
 
 import json
 from datetime import date, timedelta
@@ -158,7 +158,7 @@ def test_answers_are_kept_per_date_with_their_time(conn, make_user):
     row = conn.execute("SELECT status, answer FROM training_invitations WHERE id = ?", (i_a,)).fetchone()
     assert tuple(row) == ("can", "can")
     assert recruiting.get(conn, a["id"])["status"] == "new" and len(recruiting.listing(conn, "new")) == 3
-    # those who agreed — the earliest answer first; at the same time — in the order of the invitations
+    # those who agreed — by the rating (an equal one, as here — the earliest answer first; ТЗ онбординга §6 — test_rating.py)
     waves.answer(conn, tg_of(conn, b), i_b, True)
     waves.answer(conn, tg_of(conn, c), i_c, True)
     conn.execute("UPDATE training_invitations SET answered_at = ? WHERE id = ?",

@@ -188,9 +188,10 @@ def seed(conn, admin: bool = False) -> dict:
     training.set_day(conn, owner, teaching.isoformat(), [(vera["id"], 1), (owner["id"], 2)], svc.new_key())
     # 18.12 (приглашения на дату, ТЗ онбординга §5): two waves — on a Tuesday or a Thursday, the days of these
     # candidates. The older one went out three days ago: Глеб has not answered («Просрочено», reminded). The fresh one —
-    # two hours ago: Дина answered «могу» five minutes after the message, Ева — twenty, Семён — «не могу», the message to
+    # two hours ago: Дина answered «могу» twenty minutes after the message, Ева — five, Семён — «не могу», the message to
     # Глеб was not delivered; its trainers are the ready list of its date. The times are counted from the real clock,
-    # like the date of the training above
+    # like the date of the training above. 18.12 (ТЗ онбординга §6): by the rating Дина (71) stands above Евы (34)
+    # whatever the answer time — the switch «По времени ответа» on the card puts Ева first
     real = datetime.now(settings.tz)
 
     def tu_thu(after: date) -> date:
@@ -216,7 +217,7 @@ def seed(conn, admin: bool = False) -> dict:
         "SELECT id, application_id FROM training_invitations WHERE wave_id = ?", (fresh["id"],))}
     for tg, app_id, can in ((1026, asked[1026]["id"], True), (1024, asked[1024]["id"], True), (1023, semyon, False)):
         waves.answer(conn, tg, inv[app_id], can)
-    for app_id, minutes in ((asked[1026]["id"], 5), (asked[1024]["id"], 20), (semyon, 40)):
+    for app_id, minutes in ((asked[1026]["id"], 20), (asked[1024]["id"], 5), (semyon, 40)):
         moment = (real - timedelta(hours=2) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
         conn.execute("UPDATE training_invitations SET answered_at = ?, first_answered_at = ? WHERE id = ?",
                      (moment, moment, inv[app_id]))

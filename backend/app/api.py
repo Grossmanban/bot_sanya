@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StrictInt
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import achievements, analytics, assign, duels, ladder, limits, lp, polls, recruiting
+from . import achievements, analytics, assign, duels, ladder, limits, lp, polls, rating, recruiting
 from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations, waves
 from . import services as svc
 from .auth import InitDataError, validate_init_data
@@ -3952,6 +3952,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                 "counts": {**recruiting.counts(conn), "refresh": recruiting.refresh_counts(conn)["overdue"],
                            "waves": waves.pending_choices(conn)},
                 "trainers": people, "points": [p["name"] for p in svc.list_points(conn)],
+                # 18.12 (ТЗ онбординга §6): the filter «опыт в продажах» is offered only while the category is in the list
+                "sales": rating.sales_offered(cfg["experience_directions"]),
                 "requests": training.pending_requests(conn),
                 "targets": {k: cfg[k] for k in ("internship_units", "second_stage_units")}}
 

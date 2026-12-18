@@ -622,11 +622,12 @@ def test_demo_training_day(conn):
 
 
 def test_demo_wave(conn):
-    """18.12 (приглашения на дату): the stand's «Приглашения» — a fresh wave: Дина answered «могу» first, Ева twenty
-    minutes after the message, Семён — «не могу», the message to Глеб was not delivered («Повторить недоставленным» goes
+    """18.12 (приглашения на дату): the stand's «Приглашения» — a fresh wave: Дина answered «могу» twenty minutes after
+    the message, Ева — five, Семён — «не могу», the message to Глеб was not delivered («Повторить недоставленным» goes
     to him alone); an older wave: Глеб has not answered for three days («Просрочено», reminded). The trainers of the
     fresh wave are the ready list of its date; the wizard of that date says who is invited there already; the pill of
-    the tab counts those who said «могу»."""
+    the tab counts those who said «могу». 18.12 (ТЗ онбординга §6): those who can go by the rating — Дина above Евы
+    whatever the answer time; the wizard's list is by the rating too, each with the explanation."""
     stand.seed(conn)
     client = TestClient(create_app(conn, Notifier(None, conn)))
     init = stand.init_data()
@@ -636,8 +637,10 @@ def test_demo_wave(conn):
     assert len(listed) == 2 and listed[0]["id"] > listed[1]["id"]  # the latest first
     fresh = client.get(f"/api/admin/training-waves/{listed[0]['id']}", headers=h).json()
     first = lambda items: [i["full_name"].split()[0] for i in items]  # noqa: E731
-    assert first(fresh["can"]) == ["Романова", "Жданова"] and first(fresh["cannot"]) == ["Волков"]  # the earliest answer first
-    assert (fresh["can"][0]["answer_minutes"], fresh["can"][1]["answer_minutes"], fresh["cannot"][0]["answer_minutes"]) == (5.0, 20.0, 40.0)
+    assert first(fresh["can"]) == ["Романова", "Жданова"] and first(fresh["cannot"]) == ["Волков"]  # by the rating
+    assert [i["rating"]["score"] for i in fresh["can"]] == [71, 34] and [p["title"] for p in fresh["can"][0]["rating"]["parts"]] == [
+        "Опыт с людьми", "Продажи", "Общение 7/10", "2 дня", "Ждёт 5 дней"]
+    assert (fresh["can"][0]["answer_minutes"], fresh["can"][1]["answer_minutes"], fresh["cannot"][0]["answer_minutes"]) == (20.0, 5.0, 40.0)
     assert (fresh["counts"]["total"], fresh["counts"]["delivered"], fresh["counts"]["undelivered"], fresh["counts"]["can"]) == (4, 3, 1, 2)
     assert [(t["name"], t["recommended"]) for t in fresh["trainers"]] == [("Владелец Саня", 2), ("Кузнецова Вера", 1)]
     assert (fresh["time"], fresh["location"], fresh["weekday"] in ("вторник", "четверг")) == ("12:00", "Азия", True)
@@ -648,10 +651,12 @@ def test_demo_wave(conn):
     # the ready list of the date is the fresh wave's trainers
     ready = client.get(f"/api/training-day?day={fresh['date']}", headers=h).json()
     assert {t["name"]: t["recommended"] for t in ready["trainers"] if t["ready"]} == {"Владелец Саня": 2, "Кузнецова Вера": 1}
-    # the wizard of that date: who fits, with the note that they are invited already
+    # the wizard of that date: who fits, with the note that they are invited already — by the rating
     material = client.get(f"/api/admin/training-waves/new?date={fresh['date']}", headers=h).json()
     by_name = {c["full_name"].split()[0]: c for c in material["candidates"]}
     assert set(by_name) == {"Романова", "Жданова", "Волков", "Поздняков"} and by_name["Романова"]["invited"]["answer"] == "can"
+    assert [c["full_name"].split()[0] for c in material["candidates"]] == ["Романова", "Поздняков", "Жданова", "Волков"]
+    assert [c["rating"]["score"] for c in material["candidates"]] == [71, 34, 34, 25] and material["sales"] is True
     assert (material["time"], material["location"]) == ("12:00", "Азия")  # of the last wave
     assert client.get("/api/admin/onboarding?tab=new", headers=h).json()["counts"]["waves"] == 2
     assert client.get("/api/admin/training-waves", headers=header("trainer")).status_code == 403

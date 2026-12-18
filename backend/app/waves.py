@@ -16,6 +16,11 @@ for the staff; nothing is deleted or decided by itself). A message the bot could
 invitation stays «не доставлено», and «Повторить недоставленным» sends it again — the time counts from the real send.
 A wave that lost its messages to a restart is told by the process start (STARTED_AT): what is still unsent from an
 earlier process was interrupted, not «still going».
+
+18.12 (ТЗ онбординга §6): the candidates come by their rating (`rating.py` — counted here, stored nowhere): the ⭐ ones
+first, as on every onboarding list, then the higher rating; an equal one — the newest questionnaire (the wizard) or who
+answered earlier (those who said «могу» — the screen can switch to the pure answer time). The rating helps to choose
+and does not choose: any candidate can be invited or taken.
 """
 
 import json
@@ -25,6 +30,7 @@ from html import escape
 
 from . import app_settings, recruiting, templates, training
 from . import permissions as perms
+from . import rating
 from . import services as svc
 from .db import transaction
 from .services import ServiceError, _check_key, _fresh_actor, _seen, log_event
@@ -111,9 +117,16 @@ def _invited_on(conn: sqlite3.Connection, day: str) -> dict[int, dict]:
                                      WHERE w.training_date = ? AND w.status = 'sent' ORDER BY i.id""", (day,))}
 
 
+def _first(c: dict) -> tuple:
+    """The order of the candidates (ТЗ онбординга §6): the ⭐ ones first — «назначат в первую очередь» stands above
+    the rating, as on every onboarding list — then the higher rating, an equal one — the newest questionnaire."""
+    return (not c.get("priority"), -((c.get("rating") or {}).get("score") or 0), -c["id"])
+
+
 def wizard(conn: sqlite3.Connection, day: str | None = None) -> dict:
     """The material of a new wave on the date: who fits it (and who is already invited on it or has training on
-    another date), the trainers of the date list with their load, the time and the place of the last wave."""
+    another date) — by the rating, each with it and its explanation; the trainers of the date list with their load,
+    the time and the place of the last wave; whether the filter «опыт в продажах» is offered."""
     day = training._day(day)
     if date.fromisoformat(day) < now_local().date():
         raise ServiceError("Дата уже прошла", 422, "past_date")
@@ -124,12 +137,14 @@ def wizard(conn: sqlite3.Connection, day: str | None = None) -> dict:
         view["training_on"] = a["training_date"]  # the training already assigned — on another date
         view["invited"] = invited.get(a["id"])
         candidates.append(view)
+    candidates.sort(key=_first)
     last = conn.execute("""SELECT training_time, training_location FROM training_waves
                            WHERE training_time IS NOT NULL OR training_location IS NOT NULL ORDER BY id DESC LIMIT 1""").fetchone()
     return {"date": day, "date_text": day_text(day), "weekday": weekday_text(day),
             "time": last["training_time"] if last else None, "location": last["training_location"] if last else None,
             "candidates": candidates, "trainers": training.day_view(conn, day)["trainers"],
-            "points": [p["name"] for p in svc.list_points(conn)]}
+            "points": [p["name"] for p in svc.list_points(conn)],
+            "sales": rating.sales_offered(recruiting.directions(conn))}
 
 
 # ---------------------------------------------------------------- the wave goes out
@@ -387,6 +402,8 @@ def invitation_view(conn: sqlite3.Connection, r: dict, wave: dict, now: datetime
         "full_name": svc.fio_text(app.get("full_name") or "") or "—",
         "username": user.get("username"), "telegram_id": user.get("telegram_id"),
         "priority": bool(app.get("priority")), "experience": recruiting.experience_text(app) if app else None,
+        # ТЗ онбординга §6 — with the explanation; the waiting counts by the questionnaire's own clock (as on the card)
+        "rating": rating.rate(app) if app else None,
     }
 
 
@@ -423,8 +440,9 @@ def _head(conn: sqlite3.Connection, w: dict, now: datetime) -> dict:
 
 
 def wave_view(conn: sqlite3.Connection, wave_id: int, now: datetime | None = None) -> dict:
-    """One wave in full: the counters, the trainers, and the invitations by the answer — those who can, the earliest
-    answer first (ТЗ онбординга §5)."""
+    """One wave in full: the counters, the trainers, and the invitations by the answer — those who can by the rating
+    (the ⭐ ones first, an equal rating — the earlier answer; ТЗ онбординга §6), each with the rating and its
+    explanation; the screen can switch the list to the pure answer time (ТЗ онбординга §5)."""
     now = now or now_local()
     row = conn.execute("SELECT * FROM training_waves WHERE id = ?", (wave_id,)).fetchone()
     if row is None:
@@ -434,7 +452,8 @@ def wave_view(conn: sqlite3.Connection, wave_id: int, now: datetime | None = Non
         "SELECT * FROM training_invitations WHERE wave_id = ? ORDER BY id", (wave_id,))]
     return {**_head(conn, w, now), "trainers": _trainers(conn, wave_id, w["training_date"]),
             "counts": _tally([(i["status"], i["delivered"], i["state"] == "overdue", i["active"], i["sending"]) for i in items]),
-            "can": sorted((i for i in items if i["status"] == "can"), key=lambda i: (i["answered_at"], i["id"])),
+            "can": sorted((i for i in items if i["status"] == "can"),
+                          key=lambda i: (not i["priority"], -((i["rating"] or {}).get("score") or 0), i["answered_at"], i["id"])),
             "cannot": [i for i in items if i["status"] == "cannot"],
             "waiting": [i for i in items if i["status"] == "invited"],
             "rest": [i for i in items if i["status"] in ("selected", "not_selected")]}
