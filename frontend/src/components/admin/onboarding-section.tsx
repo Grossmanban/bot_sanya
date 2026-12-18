@@ -383,6 +383,10 @@ function Candidate({ a, me, trainers, points, onDone }: {
             Навыки {a.communication}/10 · от {a.min_days} {plural(a.min_days, "дня", "дней", "дней")} в неделю
             {a.earlier ? ` · анкет раньше: ${a.earlier}` : ""}
           </p>
+          {/* 18.12: «Предыдущий опыт работы»; an old questionnaire without it says so — the candidate fills it by «Обновить анкету» */}
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Опыт: {a.experience ?? "не заполнено"}{a.updated_at && a.updated_at > a.created_at ? " · анкета обновлена" : ""}
+          </p>
           <Submitted a={a} className="mt-0.5" />
           <div className="mt-2 flex flex-wrap items-center gap-1">
             <PriorityBadge a={a} />

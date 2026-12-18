@@ -2661,3 +2661,22 @@ def _instructor_requests(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_instructor_requests)
+
+
+def _application_experience(conn: sqlite3.Connection) -> None:
+    """85 (18.12, ТЗ онбординга §7–8): блок анкеты «Предыдущий опыт работы» — exp_kind (none — не работал,
+    no_people — работал без общения с людьми, people — работал с людьми, both — оба направления), exp_sphere —
+    сфера или место работы текстом, exp_people — выбранные направления с общением (JSON-список названий из
+    настройки experience_directions), exp_duration — продолжительность, необязательно; updated_at — дата
+    последнего сохранения анкеты (правка анкеты — в той же записи). У старых анкет всё пусто — «не заполнено».
+    Номер 85 — на боевой линии; при слиянии с веткой финансов (её миграции 85–88) номера сверяются с фактом."""
+    _run_script(conn, """
+    ALTER TABLE applications ADD COLUMN exp_kind TEXT CHECK (exp_kind IS NULL OR exp_kind IN ('none', 'no_people', 'people', 'both'));
+    ALTER TABLE applications ADD COLUMN exp_sphere TEXT;
+    ALTER TABLE applications ADD COLUMN exp_people TEXT;
+    ALTER TABLE applications ADD COLUMN exp_duration TEXT;
+    ALTER TABLE applications ADD COLUMN updated_at TEXT;
+    """)
+
+
+MIGRATIONS.append(_application_experience)

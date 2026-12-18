@@ -125,6 +125,9 @@ export function MiniApp() {
   }, []);
   const [me, setMe] = useState<Me | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
+  // 18.12 (ТЗ онбординга §8): «Обновить анкету» — the questionnaire with the saved values, saved into the same
+  // application; off again when it is saved (the status screen then says the questionnaire was updated)
+  const [editForm, setEditForm] = useState(false);
   // the open tab survives a reload of the app (Telegram «Обновить страницу»)
   // a button in the bot may open a place: «🏁 Проверить в приложении» → Админ → События (a non-staff falls back below)
   const [shown, setTabState] = useState<Tab>(() => {
@@ -235,9 +238,13 @@ export function MiniApp() {
     body = <AccessScreen kind={me.entry === "owner" ? "invited" : me.stale_link ? "stale" : "unregistered"} botUsername={me.bot_username} />;
   } else if (!me.registered || !me.user || (me.user.status === "pending" && !me.application)) {
     // the questionnaire (the customer's module 3): a new person, or one returned to the reserve
-    body = <Registration onSent={loadMe} botUsername={me.bot_username} />;
+    body = <Registration key="new" onSent={loadMe} botUsername={me.bot_username} directions={me.experience_directions} />;
   } else if (me.user.status === "pending" && me.application) {
-    body = <ApplicationStatus application={me.application} />;
+    body = editForm
+      ? <Registration key="edit" edit initial={me.application.form} applicationId={me.application.id}
+                      directions={me.experience_directions} botUsername={me.bot_username}
+                      onSent={() => { setEditForm(false); loadMe(); }} />
+      : <ApplicationStatus application={me.application} onEdit={() => { tapHaptic(); setEditForm(true); }} />;
   } else if (me.user.status !== "approved") {
     body = <AccessScreen kind={me.user.status} botUsername={me.bot_username} />;
   } else if (me.user.account_state === "blocked") {

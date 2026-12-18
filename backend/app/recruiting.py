@@ -35,6 +35,18 @@ TABS = {"new": ("new",), "scheduled": ("scheduled",), "internship": ("internship
         "rejected": ("rejected",)}
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 MAX_TEXT = 100
+# 18.12 (ТЗ онбординга §7): «Предыдущий опыт работы» — one of four answers; the sphere is asked without people,
+# the directions (the settings' list `experience_directions`) — with people; the duration is optional
+EXP_KINDS = ("none", "no_people", "people", "both")
+EXP_TITLES = {"none": "Не работал", "no_people": "Работал без общения с людьми", "people": "Работал с людьми",
+              "both": "Работал и с людьми, и без"}
+EXP_MAX = 60
+# the questionnaire's fields as the Mini App sends them (the candidate's «Обновить анкету» is prefilled from them)
+FORM_FIELDS = ("full_name", "age", "metro", "min_days", "communication", "exp_kind", "exp_sphere", "exp_duration")
+
+
+def directions(conn: sqlite3.Connection) -> list[str]:
+    return app_settings.get_all(conn)["experience_directions"]
 
 
 # ---------------------------------------------------------------- referral links
@@ -76,19 +88,64 @@ def _int(value, lo: int, hi: int, message: str) -> int:
     return value
 
 
-def submit(conn: sqlite3.Connection, tg: dict, form: dict, start_param: str | None = None) -> tuple[dict, dict]:
-    """The questionnaire. tg — the Telegram user from the signed initData. Returns (user, application)."""
+def _experience(form: dict, conn: sqlite3.Connection, required: bool) -> dict:
+    """18.12: «Предыдущий опыт работы», checked by the answer: the sphere — for «без общения» and «оба», the
+    directions from the settings' list — for «с людьми» and «оба». A new questionnaire may come without the block
+    (a client opened before the update) — then it is stored empty and shown as «не заполнено»; the update
+    (the candidate rewrites the questionnaire) must have it — that is what the update is for."""
+    kind = form.get("exp_kind") or None
+    if kind is None and not required:
+        return {"exp_kind": None, "exp_sphere": None, "exp_people": None, "exp_duration": None}
+    if kind is None:
+        raise ServiceError("Выберите вариант опыта работы", 422, "exp_required")
+    if kind not in EXP_KINDS:
+        raise ServiceError("Неизвестный вариант опыта работы", 422, "bad_exp")
+    sphere = " ".join(str(form.get("exp_sphere") or "").split())[:EXP_MAX]
+    if kind in ("no_people", "both") and not sphere:
+        raise ServiceError("Напишите сферу или место работы", 422, "exp_sphere_required")
+    picked = form.get("exp_people") or []
+    if not isinstance(picked, list) or any(not isinstance(p, str) for p in picked):
+        raise ServiceError("Выберите направления из списка", 422, "exp_people_required")
+    picked = sorted(set(picked))
+    if kind in ("people", "both"):
+        if not picked:
+            raise ServiceError("Выберите хотя бы одно направление", 422, "exp_people_required")
+        if any(p not in directions(conn) for p in picked):  # the list was edited while the form was open
+            raise ServiceError("Список направлений изменился — обновите экран и выберите заново", 422, "exp_people_unknown")
+    else:
+        picked = []  # what was typed for another answer is not kept
+    duration = " ".join(str(form.get("exp_duration") or "").split())[:EXP_MAX]
+    return {"exp_kind": kind, "exp_sphere": sphere if kind in ("no_people", "both") else None,
+            "exp_people": json.dumps(picked, ensure_ascii=False) if picked else None,
+            "exp_duration": (duration or None) if kind != "none" else None}
+
+
+def _questionnaire(form: dict, conn: sqlite3.Connection, required_experience: bool = False) -> dict:
+    """The questionnaire's fields, checked and normalised — the same for a new one and for the update."""
     full_name = _text(form.get("full_name"), "ФИО")
-    parts = full_name.split()
-    if len(parts) < 2:
+    if len(full_name.split()) < 2:
         raise ServiceError("Укажите фамилию и имя", 422, "bad_name")
-    age = _int(form.get("age"), 14, 80, "Возраст — от 14 до 80 лет")
-    metro = _text(form.get("metro"), "Ближайшая станция метро", 60)
-    min_days = _int(form.get("min_days"), 1, 7, "Дней в неделю — от 1 до 7")
+    fields = {
+        "full_name": full_name,
+        "age": _int(form.get("age"), 14, 80, "Возраст — от 14 до 80 лет"),
+        "metro": _text(form.get("metro"), "Ближайшая станция метро", 60),
+        "min_days": _int(form.get("min_days"), 1, 7, "Дней в неделю — от 1 до 7"),
+    }
     days = form.get("training_days") or []
     if not isinstance(days, list) or not days or any(isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6 for d in days):
         raise ServiceError("Выберите удобные дни для обучения", 422, "days_required")
-    communication = _int(form.get("communication"), 1, 10, "Оценка навыков — от 1 до 10")
+    return {
+        **fields,
+        "training_days": json.dumps(sorted(set(days))),
+        "communication": _int(form.get("communication"), 1, 10, "Оценка навыков — от 1 до 10"),
+        **_experience(form, conn, required_experience),
+    }
+
+
+def submit(conn: sqlite3.Connection, tg: dict, form: dict, start_param: str | None = None) -> tuple[dict, dict]:
+    """The questionnaire. tg — the Telegram user from the signed initData. Returns (user, application)."""
+    fields = _questionnaire(form, conn)
+    full_name, parts = fields["full_name"], fields["full_name"].split()
     priority = form.get("priority") is True  # the questionnaire's last toggle: «назначат в первую очередь»
     if form.get("consent") is not True or form.get("truthful") is not True:
         raise ServiceError("Нужны согласие на обработку данных и подтверждение достоверности", 422, "consent_required")
@@ -123,14 +180,15 @@ def submit(conn: sqlite3.Connection, tg: dict, form: dict, start_param: str | No
                          (first[:100], last[:100], ref["id"] if ref else None, user_id))
         invites.mark_registered(conn, tg["id"], user_id)
         referrer_id = conn.execute("SELECT referrer_id FROM users WHERE id = ?", (user_id,)).fetchone()[0]
+        stamp = svc.now_iso()  # svc's clock: the waiting indicator compares against it (tests patch both together)
         cur = conn.execute(
             """INSERT INTO applications (user_id, full_name, age, metro, min_days, training_days, communication,
-                                         referrer_id, consent_at, created_at, priority, priority_at, priority_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (user_id, full_name, age, metro, min_days, json.dumps(sorted(set(days))), communication, referrer_id,
-             # svc's clock: the waiting indicator compares against it (tests patch both together)
-             svc.now_iso(), svc.now_iso(), int(priority),
-             svc.now_iso() if priority else None, "candidate" if priority else None))
+                                         exp_kind, exp_sphere, exp_people, exp_duration,
+                                         referrer_id, consent_at, created_at, updated_at, priority, priority_at, priority_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (user_id, full_name, fields["age"], fields["metro"], fields["min_days"], fields["training_days"],
+             fields["communication"], fields["exp_kind"], fields["exp_sphere"], fields["exp_people"], fields["exp_duration"],
+             referrer_id, stamp, stamp, stamp, int(priority), stamp if priority else None, "candidate" if priority else None))
         log_event(conn, user_id=user_id, actor_id=tg["id"], event_type="APPLICATION_SUBMITTED", key=svc.new_key(),
                   new={"application": cur.lastrowid, "referrer": referrer_id})
     return svc.get_user(conn, user_id), get(conn, cur.lastrowid)
@@ -281,6 +339,65 @@ def _days(app: dict) -> list[int]:
     return json.loads(app["training_days"] or "[]")
 
 
+def _exp_people(app: dict) -> list[str]:
+    try:
+        picked = json.loads(app.get("exp_people") or "[]")
+    except ValueError:
+        picked = []
+    return [p for p in picked if isinstance(p, str)] if isinstance(picked, list) else []
+
+
+def experience_text(app: dict) -> str | None:
+    """«Не работал» / «Работал с людьми: Продажи, Промоутер» / «Работал и с людьми, и без: Продажи; кофейня» — with
+    the duration when it was given; None when the block was never filled (questionnaires older than 18.12)."""
+    kind = app.get("exp_kind")
+    if kind not in EXP_KINDS:
+        return None
+    parts = []
+    people = _exp_people(app)
+    if kind in ("people", "both") and people:
+        parts.append(", ".join(people))
+    if kind in ("no_people", "both") and app.get("exp_sphere"):
+        parts.append(("без людей: " if kind == "both" else "") + app["exp_sphere"])
+    text = EXP_TITLES[kind] + (f" — {', '.join(parts)}" if parts else "")
+    return text + (f" · {app['exp_duration']}" if app.get("exp_duration") else "")
+
+
+def form_of(app: dict) -> dict:
+    """18.12: the questionnaire as the Mini App's form — «Обновить анкету» opens with these values."""
+    return {**{k: app.get(k) for k in FORM_FIELDS}, "training_days": _days(app), "exp_people": _exp_people(app)}
+
+
+def update(conn: sqlite3.Connection, tg: dict, form: dict, application_id: int | None = None) -> dict:
+    """18.12 (ТЗ онбординга §8): the candidate rewrites their questionnaire — the same application row, never a
+    new one. The block «Предыдущий опыт работы» must be filled here. The status, the training assignment and the
+    priority mark stay as they are; what changed goes to the journal (APPLICATION_UPDATED)."""
+    fields = _questionnaire(form, conn, required_experience=True)
+    if form.get("consent") is not True or form.get("truthful") is not True:  # the consent is given again
+        raise ServiceError("Нужны согласие на обработку данных и подтверждение достоверности", 422, "consent_required")
+    with transaction(conn):
+        user = svc.get_user_by_tg(conn, tg["id"])
+        app = current(conn, user["id"]) if user else None
+        if app is None or (application_id is not None and app["id"] != application_id):
+            raise ServiceError("Анкета не найдена — обновите экран", 404, "not_found")
+        if user["status"] == "approved" or app["status"] not in OPEN:
+            raise ServiceError("Изменить анкету можно, пока вы кандидат", 409, "bad_status")
+        old = {k: app.get(k) for k in fields}
+        changed = {k: v for k, v in fields.items() if old[k] != v}
+        conn.execute(
+            """UPDATE applications SET full_name = ?, age = ?, metro = ?, min_days = ?, training_days = ?, communication = ?,
+                                    exp_kind = ?, exp_sphere = ?, exp_people = ?, exp_duration = ?, updated_at = ?
+               WHERE id = ?""",
+            (*fields.values(), svc.now_iso(), app["id"]))
+        if "full_name" in changed:  # the account's name follows the questionnaire, as on the first send
+            name = fields["full_name"].split()
+            conn.execute("UPDATE users SET first_name = ?, last_name = ? WHERE id = ?",
+                         (" ".join(name[1:])[:100], name[0][:100], user["id"]))
+        log_event(conn, user_id=user["id"], actor_id=tg["id"], event_type="APPLICATION_UPDATED", key=svc.new_key(),
+                  old=old, new=changed, description="анкета обновлена кандидатом" if changed else "анкета сохранена без изменений")
+    return get(conn, app["id"])
+
+
 def _plural(n: int, one: str, few: str, many: str) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return one
@@ -315,10 +432,14 @@ def view(conn: sqlite3.Connection, app: dict) -> dict:
         # 19.11: the card shows «Фамилия Имя О.» — the raw questionnaire text stays stored as the candidate sent it
         **{k: (svc.fio_text(app[k]) if k == "full_name" else app[k])
            for k in ("id", "status", "full_name", "age", "metro", "min_days", "communication", "created_at",
+                     "exp_kind", "exp_sphere", "exp_duration", "updated_at",
                      "reject_reason", "decided_at", "training_date", "training_time", "training_location",
                      "training_confirmed_at", "contact_manager", "contacted_at", "contact_answer",
                      "contact_answer_at", "stage1_counted", "stage1_at", "stage2_counted", "stage2_at")},
         "training_days": _days(app),
+        "exp_people": _exp_people(app),
+        # 18.12: «Предыдущий опыт работы» in plain words for the cards and the bot's messages
+        "experience": experience_text(app),
         "priority": bool(app["priority"]),
         "hidden": bool(app["hidden_at"]),
         "waiting": waiting,

@@ -307,9 +307,14 @@ export interface Me {
   duels?: number;
   /** 11.12: the polls delivered to this person — the third half of the «События» tab */
   polls?: number;
-  /** a candidate (status pending): their questionnaire — none yet / returned to the reserve, or where it stands */
+  /** a candidate (status pending): their questionnaire — none yet / returned to the reserve, or where it stands.
+   * 18.12 (ТЗ онбординга §8): `form` — the questionnaire's values («Обновить анкету» opens with them), `editable` —
+   * while the application is new or scheduled, `updated_at` — when the candidate last saved it */
   application?: { status: ApplicationStatus; priority: boolean; training: { training_date: string | null;
-    training_time: string | null; training_location: string | null } } | null;
+    training_time: string | null; training_location: string | null };
+    form?: ApplicationForm | null; editable?: boolean; updated_at?: string | null; updated?: boolean; id?: number } | null;
+  /** 18.12: the list the questionnaire's «Предыдущий опыт работы» offers (the owner edits it in «Настройки») */
+  experience_directions?: string[];
   /** a trainee: the internship's progress */
   internship?: StageProgress | null;
   /** ТЗ 27.10 §28: products in «Работа» */
@@ -337,6 +342,9 @@ export type HeaderTitleState = { header: { text: string; visible: boolean; defau
 
 export type ApplicationStatus = "new" | "scheduled" | "internship" | "done" | "rejected" | "returned";
 
+/** 18.12 (ТЗ онбординга §7): «Предыдущий опыт работы» — не работал / без общения с людьми / с людьми / оба */
+export type ExperienceKind = "none" | "no_people" | "people" | "both";
+
 export interface StageProgress {
   stage: 1 | 2;
   units: number;
@@ -360,6 +368,12 @@ export interface ApplicationForm {
   consent: boolean;
   /** 19.11: «приоритетная анкета» — the candidate's own mark with the responsibility warning */
   priority: boolean;
+  /** 18.12: «Предыдущий опыт работы» — the sphere follows «без общения», the directions follow «с людьми»;
+   * absent/null — the block was never filled (a questionnaire from before the update) */
+  exp_kind?: ExperienceKind | null;
+  exp_sphere?: string | null;
+  exp_people?: string[];
+  exp_duration?: string | null;
 }
 
 /** The onboarding card (the customer's module 3). */
@@ -373,6 +387,14 @@ export interface Application {
   communication: number;
   training_days: number[];
   created_at: string;
+  /** 18.12: «Предыдущий опыт работы» — as stored and in plain words (`experience`); null — never filled */
+  exp_kind?: ExperienceKind | null;
+  exp_sphere?: string | null;
+  exp_people?: string[];
+  exp_duration?: string | null;
+  experience?: string | null;
+  /** 18.12: when the candidate last saved the questionnaire (equal to created_at until then) */
+  updated_at?: string | null;
   reject_reason: string | null;
   decided_at: string | null;
   training_date: string | null;
@@ -1753,6 +1775,8 @@ export interface ScheduleSettings {
   main_team_days: number;
   groups_auto_invite: boolean;
   groups_check_time: string;
+  /** 18.12: направления опыта работы «с людьми» в анкете кандидата — редактируемый список */
+  experience_directions: string[];
   second_stage_units: number;
   training_cancel_limit: number;
   attendance_check_enabled: boolean;
@@ -2391,6 +2415,11 @@ export const api = {
   archive: () => request<{ events: LiveEvent[]; goals: Goal[] }>("/api/archive"),
   joinGoal: (id: number) => post<{ goal: Goal }>(`/api/goals/${id}/join`, {}),
   register: (form: ApplicationForm) => post<{ application: { status: ApplicationStatus } }>("/api/register", form),
+  /** 18.12 (ТЗ онбординга §8): the candidate rewrites their questionnaire — the same application, the block of
+   * experience is required; `applicationId` protects from saving over another one */
+  updateApplication: (form: ApplicationForm, applicationId?: number | null) =>
+    post<{ application: { status: ApplicationStatus; updated_at: string | null; form: ApplicationForm } }>(
+      "/api/me/application", { ...form, priority: undefined, application_id: applicationId ?? undefined }),
   /** the link changes every `ttl_minutes` (ТЗ 27.10 §8): the old one and its QR stop working */
   referrals: () => request<{ link: string | null; expires_at: string; seconds_left: number; ttl_minutes: number;
     items: Referral[]; targets: { internship_units: number; second_stage_units: number } }>("/api/me/referrals"),

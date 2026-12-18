@@ -497,6 +497,48 @@ def test_demo_calls(conn):
     assert sorted({nets[u["network_id"]] for u in view["users"]}) == ["Москва", "Питер"]
 
 
+def test_demo_candidates(conn):
+    """18.12 (анкета кандидата): two more people on the stand. «candidate» — Ольга Приорова: the block of experience is
+    filled, the application is a priority one and waits for a training day with Вера assigned; she may rewrite the
+    questionnaire. «newbie» opened the app by Вера's live link — the questionnaire with the list of directions waits
+    for him. Семён Волков's questionnaire is from before the update: his card says «не заполнено»."""
+    stand.seed(conn)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    for role, person in stand.CANDIDATES.items():
+        assert validate_init_data(init[role], settings.bot_token, 3600)["id"] == person["id"]
+    me = client.get("/api/me", headers=header("candidate")).json()
+    assert me["registered"] and me["user"]["status"] == "pending"
+    pri = me["application"]
+    assert (pri["status"], pri["editable"], pri["updated"], pri["priority"]) == ("scheduled", True, False, True)
+    assert (pri["form"]["exp_kind"], pri["form"]["exp_people"]) == ("people", ["Продажи", "Промоутер"])
+    assert me["experience_directions"] == ["Промоутер", "Продажи", "Обзвон по телефону"]
+    new = client.get("/api/me", headers=header("newbie")).json()
+    assert (new["registered"], new["entry"]) == (False, "ref")
+    assert new["experience_directions"] == me["experience_directions"]
+    vera = svc.get_user_by_tg(conn, 1006)
+    (card,) = client.get("/api/admin/onboarding?tab=scheduled", headers=header("owner")).json()["items"]
+    experience = "Работал с людьми — Продажи, Промоутер · 6 месяцев"
+    assert (card["id"], card["experience"], card["trainer"]["id"]) == (pri["id"], experience, vera["id"])
+    (old,) = client.get("/api/admin/onboarding?tab=new", headers=header("owner")).json()["items"]
+    assert old["full_name"].startswith("Волков") and old["experience"] is None and old["exp_kind"] is None
+    (mine,) = [a for a in client.get("/api/training", headers=header("trainer")).json()["items"] if a["id"] == pri["id"]]
+    assert mine["experience"] == experience
+    # «Обновить анкету»: the same application with a new time of saving; the training assignment stays
+    saved = client.post("/api/me/application", headers=header("candidate"),
+                        json={**pri["form"], "communication": 9, "truthful": True, "consent": True,
+                              "application_id": pri["id"]}).json()["application"]
+    assert (saved["status"], saved["form"]["communication"]) == ("scheduled", 9)
+    again = client.get("/api/me", headers=header("candidate")).json()["application"]
+    assert (again["id"], again["updated"]) == (pri["id"], True)
+    assert again["form"]["communication"] == 9 and again["form"]["exp_people"] == ["Продажи", "Промоутер"]
+    (card,) = client.get("/api/admin/onboarding?tab=scheduled", headers=header("owner")).json()["items"]
+    assert (card["communication"], card["trainer"]["id"], card["experience"]) == (9, vera["id"], experience)
+    assert conn.execute("SELECT COUNT(*) FROM applications WHERE user_id = (SELECT id FROM users WHERE telegram_id = 1021)"
+                        ).fetchone()[0] == 1
+
+
 async def page(scope, receive, send):
     """The smallest «app» behind the stand: an HTML page, JSON under /api/, a file elsewhere."""
     if scope["path"] == "/":
