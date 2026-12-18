@@ -3,8 +3,10 @@
 # Зачем: выкладка не зависит от включённого ПК, Docker Desktop, Tailscale и VPN. GitHub собирает образ на каждый push
 # в рабочую ветку и 14 дней хранит его архив («image-<коммит>»); сервер забирает архив и только запускает образ
 # (SKIP_BUILD=1: install.sh сверяет метку bot.commit с HEAD). Сервер по-прежнему ничего не собирает (правило 10.12).
-# Запуск с сервера — как раньше запускался pc-build.sh:
+# Запуск с сервера — как раньше запускался pc-build.sh (выкладка — только по решению владельца):
 #   ssh root@150.241.88.183 "cd /root/bot_sanya && git fetch -q origin && git reset -q --hard origin/claude/schedule-bot-miniapp && bash deploy/gh-build.sh"
+# Убедиться, что образ готов, не выкладывая, — «bash deploy/gh-build.sh check»: ждёт сборку, забирает архив и сверяет
+# метку bot.commit по самому архиву; в Docker боя ничего не загружает, контейнеры не трогает, замок не держит.
 # Запасной путь, когда GitHub недоступен или сборка не удалась, — deploy/pc-build.sh (сборка на ПК владельца).
 # Серверной сборкой без слова владельца не подменять.
 set -euo pipefail
@@ -20,15 +22,25 @@ die() { printf '\n\033[1;31mОшибка: %s\033[0m\n' "$*" >&2; exit 1; }
 # 18.12: одна сборка или приёмка образа за раз — тот же замок держат deploy/pc-build.sh и deploy/pc-check.sh.
 # До этого два агента могли запустить конвейер одновременно: обе сборки ладили один тег, и одна из выкладок падала
 # на сверке метки. Замок освобождается до install.sh: тот держит свой замок выкладки и не должен ждать сам себя.
-mkdir -p /var/lock
-exec 8>/var/lock/bot_sanya_build.lock
-flock -n 8 || die "другая сборка или приёмка образа уже идёт — дождитесь её конца"
+# режим: без аргумента — выкладка; «check» — только убедиться, что образ готов и тот (см. шапку)
+MODE="${1:-deploy}"
+case "$MODE" in
+  deploy) [ $# -eq 0 ] || die "аргумент один: check (проверить образ без выкладки) или ничего" ;;
+  check) ;;
+  *) die "неизвестный аргумент «$MODE»: check или ничего" ;;
+esac
+
+if [ "$MODE" = deploy ]; then
+  mkdir -p /var/lock
+  exec 8>/var/lock/bot_sanya_build.lock
+  flock -n 8 || die "другая сборка или приёмка образа уже идёт — дождитесь её конца"
+fi
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "запускайте из рабочей копии репозитория"
 SHA="$(git -C "$ROOT" rev-parse HEAD)"
 [ "$(git -C "$ROOT" rev-parse origin/claude/schedule-bot-miniapp 2>/dev/null)" = "$SHA" ] \
   || die "HEAD (${SHA:0:7}) не равен origin/claude/schedule-bot-miniapp — сначала подтяните ветку (команда из шапки)"
-say "Выкладываю коммит ${SHA:0:7} образом с GitHub"
+if [ "$MODE" = check ]; then say "Проверяю образ коммита ${SHA:0:7} с GitHub (без выкладки)"; else say "Выкладываю коммит ${SHA:0:7} образом с GitHub"; fi
 
 # Токен GitHub берёт помощник учётных данных git (тот же, что делает fetch и push) — в переменную, без вывода.
 GH_TOKEN="$({ printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null || true; } | sed -n 's/^password=//p')"
@@ -89,6 +101,38 @@ print(ok[0]["id"])
 curl -sSL -m 900 "${auth[@]}" -o "$WORK/image.zip" \
   "https://api.github.com/repos/$REPO/actions/artifacts/$artifact_id/zip" \
   || die "не получилось скачать образ (архив $artifact_id). Запасной путь: bash deploy/pc-build.sh"
+
+if [ "$MODE" = check ]; then
+  # Метка читается из самого архива: конфигурация образа — небольшой JSON с config.Labels (в архиве docker save
+  # она лежит и как <id>.json>, и как blobs/sha256/<digest>), поэтому перебираются небольшие файлы потоком.
+  label="$(python3 - "$WORK/image.zip" <<'PY'
+import gzip, json, sys, tarfile, zipfile
+found = None
+with zipfile.ZipFile(sys.argv[1]) as z, z.open("image.tar.gz") as src:
+    with gzip.GzipFile(fileobj=src) as gz, tarfile.open(fileobj=gz, mode="r|") as tar:
+        for m in tar:
+            if not m.isfile() or not 512 <= m.size <= 2000000:
+                continue
+            try:
+                obj = json.load(tar.extractfile(m))
+            except Exception:
+                continue
+            labels = obj.get("config", {}).get("Labels") if isinstance(obj, dict) else None
+            if isinstance(labels, dict) and "bot.commit" in labels:
+                found = labels["bot.commit"]
+                break
+if found is None:
+    sys.exit(5)
+print(found)
+PY
+  )" || die "в архиве нет метки bot.commit — образ не тот. Запасной путь: bash deploy/pc-build.sh"
+  [ "$label" = "$SHA" ] || die "метка образа «$label» ≠ коммиту $SHA — образ не тот. Запасной путь: bash deploy/pc-build.sh"
+  say "Образ коммита ${SHA:0:7} готов: сборка GitHub выполнена (запуск $run_id), архив $(( $(stat -c %s "$WORK/image.zip") / 1048576 )) МБ, метка bot.commit == HEAD"
+  echo "Без выкладки (check): в Docker сервера ничего не загружено, контейнеры не тронуты."
+  echo "Выкладка — по решению владельца: bash deploy/gh-build.sh"
+  exit 0
+fi
+
 python3 - "$WORK/image.zip" <<'PY' | docker load || die "не получилось загрузить образ из архива. Запасной путь: bash deploy/pc-build.sh"
 import shutil, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z, z.open("image.tar.gz") as src:
