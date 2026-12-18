@@ -24,6 +24,7 @@ param(
 )
 
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+trap { try { Add-Content -Path $LogPath -Value ("{0} ошибка: {1} (строка {2})" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber) -Encoding UTF8 } catch {}; Write-Host "ошибка: $($_.Exception.Message)"; exit 1 }   # повышенный процесс пишет в журнал
 $Dir = Join-Path $env:LOCALAPPDATA 'bot_sanya\work-mode'
 $StatePath = Join-Path $Dir 'state.json'
 $LogPath = Join-Path $Dir 'work-mode.log'
@@ -53,8 +54,8 @@ $AutomationFlags = '--remote-debugging', '--headless', '--enable-automation'   #
 $PauseServices = 'WSearch', 'SysMain', 'DiagTrack', 'LGHUBUpdaterService', 'YandexBrowserService'   # на паузу, пока режим включён
 $VpnServices = 'CloudflareWARP', 'RapidVPNHelper'                     # на паузу, только если владелец отказался от VPN
 
-function Say($msg) {
-  Write-Output ("{0} {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg)
+function Say($msg) {   # Write-Host, не Write-Output: функцию с Say вызывают в выражениях, и строки не должны попадать в возвращаемое значение
+  Write-Host ("{0} {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg)
   try { Add-Content -Path $LogPath -Value ("{0} {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg) -Encoding UTF8 } catch {}
 }
 
@@ -73,7 +74,7 @@ function ConvertTo-Map($obj) {   # объект из JSON → хеш-табли�
 function New-State {
   $a = @{}; foreach ($c in $Categories) { $a[$c] = $true }
   [pscustomobject]@{ on = $false; since = $null; allowed = $a; services = @(); lastClosed = ''; lastClosedAt = $null;
-    kills = @{}; gaveUp = @(); killsSince = $null }
+    kills = @{}; gaveUp = @(); killsSince = $null; lastEnforce = $null }
 }
 
 function Load-State {
@@ -83,7 +84,7 @@ function Load-State {
       $a = @{}; foreach ($c in $Categories) { $a[$c] = ($s.allowed.$c -ne $false) }
       return [pscustomobject]@{ on = ($s.on -eq $true); since = $s.since; allowed = $a; services = @($s.services | Where-Object { $_ });
         lastClosed = [string]$s.lastClosed; lastClosedAt = $s.lastClosedAt; kills = (ConvertTo-Map $s.kills);
-        gaveUp = @($s.gaveUp | Where-Object { $_ }); killsSince = $s.killsSince }
+        gaveUp = @($s.gaveUp | Where-Object { $_ }); killsSince = $s.killsSince; lastEnforce = $s.lastEnforce }
     } catch {}
   }
   New-State
@@ -207,7 +208,11 @@ function Sync-Services($s) {   # службы в соответствие реж
     $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
     if (-not $svc) { continue }
     if ($paused -notcontains $name) {
-      $s.services = @($s.services) + [pscustomobject]@{ name = $name; start = [string]$svc.StartType; running = ($svc.Status -eq 'Running') }
+      # Прежний тип запуска известно только из записи. Если службы уже выключена, а записи нет (потерялась) — вернём
+      # Automatic: все службы списка на этом ПК по умолчанию «Авто» и работают.
+      $was = [string]$svc.StartType; $ran = ($svc.Status -eq 'Running')
+      if ($was -eq 'Disabled') { $was = 'Automatic'; $ran = $true; Say "служба ${name}: записи о прежнем типе запуска нет — при off верну Automatic" }
+      $s.services = @($s.services) + [pscustomobject]@{ name = $name; start = $was; running = $ran }
       $paused += $name
     }
     if ([string]$svc.StartType -ne 'Disabled') {
@@ -229,27 +234,32 @@ function Sync-Services($s) {   # службы в соответствие реж
 
 function Register-Watch {   # слежение раз в минуту — от имени владельца, с правами администратора, по снимку скрипта
   try {
-    Copy-Item -LiteralPath $PSCommandPath -Destination $Snapshot -Force
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Snapshot`" enforce -Elevated"
-    $every = New-TimeSpan -Minutes 1
-    try { $trg = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval $every -RepetitionDuration ([TimeSpan]::MaxValue) }
-    catch { $trg = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval $every }   # без длительности — бессрочно
-    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-    $prn = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskName $TaskName -Action $act -Trigger $trg -Settings $set -Principal $prn -Description 'Рабочий режим ПК: раз в минуту закрывает нерабочие приложения (deploy/pc-workmode.ps1)' | Out-Null
-    Say "слежение зарегистрировано: задача $TaskName раз в минуту"
+    Copy-Item -LiteralPath $PSCommandPath -Destination $Snapshot -Force -ErrorAction Stop
+    Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
+    # schtasks.exe: расписание «каждую минуту», без даты окончания; от имени владельца, только пока он вошёл в систему,
+    # с высшими правами. Register-ScheduledTask здесь не годился: 18.12 он дважды отчитался об успехе, а задачи не создал.
+    $cmdline = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $Snapshot enforce -Elevated"
+    $out = & schtasks.exe /create /tn $TaskName /tr $cmdline /sc minute /mo 1 /rl highest /f 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "schtasks: $($out -join ' ')" }
+    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    Say "слежение зарегистрировано: задача $TaskName раз в минуту (состояние $($t.State))"
   } catch { Say "слежение не зарегистрировано ($($_.Exception.Message)) — приложения закрываются только командой enforce" }
 }
 
 function Invoke-Elevated($what) {   # один запрос UAC; повышенный процесс пишет в общий журнал — его и показываем
   $before = 0
   if (Test-Path $LogPath) { $before = @(Get-Content -LiteralPath $LogPath -Encoding UTF8).Count }
+  $t0 = Get-Date
   try {
     $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" $what -Elevated"
-    if (Test-Path $LogPath) { @(Get-Content -LiteralPath $LogPath -Encoding UTF8) | Select-Object -Skip $before | ForEach-Object { Write-Output $_ } }
-    return $p.ExitCode
-  } catch { return -1 }   # владелец отказал на запросе (или аккаунт не администратор)
+    $code = $p.ExitCode
+    if (Test-Path $LogPath) { @(Get-Content -LiteralPath $LogPath -Encoding UTF8) | Select-Object -Skip $before | ForEach-Object { Write-Host $_ } }
+    if ($code -ne 0) { Say "запрос прав администратора ($what): повышенный процесс завершился с кодом $code за $([int]((Get-Date) - $t0).TotalSeconds) с" }
+    return $code
+  } catch {   # владелец отказал на запросе или не ответил за 2 минуты (или аккаунт не администратор)
+    Say "запрос прав администратора ($what): не дано через $([int]((Get-Date) - $t0).TotalSeconds) с — $($_.Exception.Message)"
+    return -1
+  }
 }
 
 function Show-Status($s) {
@@ -261,7 +271,16 @@ function Show-Status($s) {
   Write-Output ("  Службы на паузе: " + $(if ($paused.Count) { $paused -join ', ' } else { 'нет' }))
   $task = $null
   try { $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
-  Write-Output ("  Слежение (задача $TaskName): " + $(if ($task) { 'раз в минуту' } else { 'не зарегистрировано' }))
+  # Задачу, зарегистрированную с правами администратора, из обычной сессии может быть не видно — судят по «пульсу»:
+  # каждое срабатывание слежения ставит в состояние время (lastEnforce).
+  if ($s.lastEnforce) {
+    $age = ((Get-Date) - [datetime]$s.lastEnforce).TotalMinutes
+    if ($age -le 3) { $watch = "работает: последняя проверка $(([datetime]$s.lastEnforce).ToString('HH:mm:ss'))" }
+    else { $watch = "НЕ РАБОТАЕТ: последняя проверка $(([datetime]$s.lastEnforce).ToString('HH:mm:ss')) — включить заново: on (запрос UAC)" }
+  } elseif ($task) { $watch = 'зарегистрировано, ещё не срабатывало' }
+  elseif ($s.on) { $watch = 'не срабатывало — включить заново: on (запрос UAC)' }
+  else { $watch = 'снят' }
+  Write-Output "  Слежение (задача $TaskName, раз в минуту): $watch"
   Write-Output ("  Права администратора у этого запуска: " + $(if ($IsAdmin) { 'да' } else { 'нет (для on/off спросит UAC)' }))
   $scheme = ((powercfg /getactivescheme) 2>$null) -join ' '
   Write-Output ("  Схема питания: " + $(if ($scheme -match '8c5e7fda') { 'высокая производительность' } else { $scheme }))
@@ -284,13 +303,16 @@ $s = Load-State
 switch ($Action) {
   'on' {
     if (-not $IsAdmin -and -not $Elevated) {
-      if ((Invoke-Elevated 'on') -eq 0) { Show-Status (Load-State); exit 0 }
-      Say "права администратора не даны — службы не трогаю; приложения закрываются, приоритеты ставятся"
+      $rc = Invoke-Elevated 'on'
+      $s = Load-State     # повышенный процесс мог уже всё сделать и записать состояние — читаем его, а не устаревшую копию
+      if ($rc -eq 0) { Show-Status $s; exit 0 }
+      Say 'права администратора не даны — службы не трогаю; приложения закрываются, приоритеты ставятся'
     }
     if ($s.on) { Say 'рабочий режим уже был включён' }
     else {
       $s.on = $true; $s.since = (Get-Date).ToString('s')
       foreach ($c in $Categories) { $s.allowed[$c] = $true }
+      $s.kills = @{}; $s.gaveUp = @(); $s.killsSince = $null     # новый период работы — счёт «заводится снова» с нуля
       Say 'рабочий режим включён; браузер, Telegram и VPN разрешены, пока владелец не ответил на вопрос'
     }
     if ($IsAdmin) { Sync-Services $s; Register-Watch }
@@ -302,8 +324,10 @@ switch ($Action) {
   }
   'off' {
     if (-not $IsAdmin -and -not $Elevated) {
-      if ((Invoke-Elevated 'off') -eq 0) { Show-Status (Load-State); exit 0 }
-      Say 'права администратора не даны — службы и задача планировщика остались как были'
+      $rc = Invoke-Elevated 'off'
+      $s = Load-State
+      if ($rc -eq 0) { Show-Status $s; exit 0 }
+      Say 'права администратора не даны — службы и задача планировщика остались как были (запись о службах сохранена)'
     }
     if ($s.on) { $s.on = $false; Say 'рабочий режим выключен' }
     if ($IsAdmin) {
@@ -337,6 +361,7 @@ switch ($Action) {
     if ($IsAdmin) { Sync-Services $s }
     Close-Apps $s
     Set-IdlePriority([Diagnostics.ProcessPriorityClass]::Idle)
+    $s | Add-Member -NotePropertyName lastEnforce -NotePropertyValue (Get-Date).ToString('s') -Force   # «пульс» слежения
     Save-State $s
     exit 0
   }
