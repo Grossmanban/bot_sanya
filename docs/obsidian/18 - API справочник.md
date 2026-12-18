@@ -1,6 +1,6 @@
 # Справочник REST API
 
-**Обновлено:** 2026-12-16 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
+**Обновлено:** 2026-12-18 · **Исходники:** `backend/app/api.py` (все маршруты), фронтенд-клиент `frontend/src/lib/api.ts`
 
 ## Общие правила
 
@@ -20,7 +20,7 @@
 | `POST /api/register` | анкета кандидата |
 | `GET /api/me/referrals` · `/qr` | реферальная ссылка (TTL, секунды), QR SVG, список приглашённых; 19.11: у каждого `hidden` и `bonuses [{stage, amount, paid, status}]` — бонус «ждёт выплаты» (`active`) / «выплачен» (`offset`), статус меняет только выплата |
 | `POST /api/me/referrals/{app}/hide` | 19.11: `{on}` — пригласивший скрывает своего реферала из списка (чужой — 403 `forbidden`) |
-| `PATCH /api/me/work-status` | «Работаю/Не работаю» (18.11: сам сотрудник больше не переключает — 403; персонал свой статус меняет) |
+| `PATCH /api/me/work-status` | «Работаю/Не работаю» (18.11: сам сотрудник не переключает — 403; персонал свой статус меняет) |
 | `PATCH /api/me/notifications` | включить/выключить напоминания |
 | `POST /api/profile-link` | карточка человека без username (в чат с ботом) |
 | `GET /api/points` | справочник точек; 24.11: каждая несёт `bonus {tiers: [{from, amount}], days: [0..6]}` (пустые `tiers` — надбавки нет); 11.12: `capacity_days {"6": 1}` — лимиты людей по дням недели |
@@ -230,12 +230,12 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `POST /api/admin/payouts/parse-photo?network_id=` (18.11: raw-картинка ведомости → строки с сопоставлением; 409 `ocr_not_configured`) ·
 продуктовые выплаты `POST /api/admin/alice/payout/preview|commit`.
 
-## Админ: финансы владельца (11.12, ТЗ финансовой системы — [[28 - Финансы владельца]])
+## Админ: финансы владельца (11.12 — [[28 - Финансы владельца]])
 
 Префикс `/api/admin/finance`, право `finance` — **только владелец** (грантом не выдаётся; грант `finance`
 игнорируется даже при прямой записи в `user_grants`). **Чтение всегда возвращает настоящие данные**, в каждом
 списке поле `enabled`; изменяющие при выключенной системе — 409 `finance_disabled` + `idempotency_key` (кроме настроек).
-**Контракт списков** (правки 11.12): `limit` (по умолчанию 50, максимум 200 — большее обрезается), `offset`
+**Контракт списков**: `limit` (по умолчанию 50, максимум 200 — большее обрезается), `offset`
 (по умолчанию 0), ответ `{"items": [...], "total": N, "enabled": true|false}`, `total` — по всем строкам фильтра;
 суммы (`sums`) — по всем строкам фильтра, не по странице; у задач `status=open` — открытые (pending+partial).
 **Ключ идемпотентности, занятый другим действием** (фонда или чужого модуля), — 409 `idempotency_key_reused`.
@@ -308,7 +308,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 
 Ответ действий — `{duel}` или `{duel, changed}`. `GET /api/admin/pending`: ключ `duels_pending`. Каталог грантов
 `GET /api/admin/grants-catalog`: `duels` («Дуэли — может устраивать»), `duels_all` («Дуэли — вся команда»), `all_people`
-переименован в «События и цели — вся команда». События журнала: `DUEL_CREATED`, `DUEL_ACCEPTED`, `DUEL_DECLINED`,
+— «События и цели — вся команда». События журнала: `DUEL_CREATED`, `DUEL_ACCEPTED`, `DUEL_DECLINED`,
 `DUEL_CANCELLED`, `DUEL_ENTRY`, `DUEL_ENTRY_CONFIRMED`, `DUEL_ENTRY_REJECTED`, `DUEL_FINISHED`, `DUEL_STAKE`, `DUEL_TRANSFER`.
 
 ## Админ: онбординг и обучение
@@ -325,7 +325,7 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 **10.12:** `start-training` открывает доступ к приложению И сразу начинает стажировку (`training.start` →
 `recruiting._internship_begin`, одна транзакция; кандидату уходит приветствие стажировки); одобрение запроса `start`
 делает то же. `internship` — ручной запуск для легаси-стадии «Обучение начато» (доступ выдан до 10.12, стажировка нет);
-kind запроса `internship` остался для уже висящих запросов — тренерская кнопка убрана.
+kind запроса `internship` — для уже висящих запросов; тренерской кнопки нет.
 
 Аналитика (10.12): `GET/POST /api/admin/analytics/requests?from=&to=` — «Запрошено/Выдано/Недобор» за период
 (запрос автоматом из смен; POST `{date_from, date_to, issued, idempotency_key}` сохраняет выдачу, 422 `bad_issued`;
@@ -373,7 +373,7 @@ kind запроса `internship` остался для уже висящих з�
 Настройки: `GET/PATCH /api/admin/settings` · `GET/POST/PATCH /api/admin/reasons(/{id})` · `GET/PUT /api/admin/texts/{key}` ·
 `GET/PUT/DELETE /api/admin/header-title` (10.12: в ответе `image_url` — картинка шапки или null) ·
 `POST /api/admin/header-image` (raw-тело картинки, PNG/JPEG/WebP до 5 МБ; 413 `too_large`, 415 `bad_image`) ·
-`DELETE /api/admin/header-image` · `GET /api/media/header?v=…` (хотфикс 10.12: стабильный URL, `v` — 8 знаков sha256(file_id), сверяется с текущим; замена картинки меняет URL, старая ссылка — 403; кэш `public, max-age=31536000, immutable` — холодное открытие берёт шапку из кэша браузера; подпись exp не нужна, картинка общая для всех) ·
+`DELETE /api/admin/header-image` · `GET /api/media/header?v=…` (стабильный URL, `v` — 8 знаков sha256(file_id), сверяется с текущим; замена картинки меняет URL, старая ссылка — 403; кэш `public, max-age=31536000, immutable` — холодное открытие берёт шапку из кэша браузера; подпись exp не нужна, картинка общая для всех) ·
 `GET/PUT/DELETE /api/admin/global-link` · `GET /api/reasons` · `POST /api/admin/media(/video)`.
 Публичное: `GET /api/call?tel=+7…&name=…` (10.12: страница звонка для клиентов, которые глотают tel:-нажатие, —
 большая кнопка «Позвонить» (Safari разрешает tel: только по явному нажатию) + автопереход для других браузеров;
@@ -391,7 +391,7 @@ kind запроса `internship` остался для уже висящих з�
 {status, norm, min_activity, min_total, protected, quality_max, opens_instructor}, `instructor_from`,
 `instructor_request`, `can_apply_instructor`, `is_employee`) · `GET /api/ladder/me/history?period=week|month|all`
 (статистика {awarded, deducted, net} + свои операции) · `GET /api/ladder/me/status-history` (без скрытых записей) ·
-**16.12 (ТЗ заказчика)**: `POST /api/ladder/instructor-request` `{idempotency_key}` — заявка на инструкторство
+**16.12**: `POST /api/ladder/instructor-request` `{idempotency_key}` — заявка на инструкторство
 (только сотрудник, статус не ниже `ladder_instructor_from`, одна живая: 409 `status_low` / `bad_role` / `pending`) ·
 `POST /api/ladder/instructor-request/cancel` — отозвать свою pending (409 `no_pending`) ·
 `GET /api/admin/instructor-requests` и `POST /api/admin/instructor-requests/{id}/decide` `{approve, reason?, idempotency_key}` —
@@ -429,7 +429,7 @@ kind запроса `internship` остался для уже висящих з�
 (409 `condition_not_met`; награда LP — ручная операция) · `POST /api/admin/achievement-claims/{id}/revoke` `{key}`
 (10.12: отзыв выданного, 409 `not_confirmed`; награда LP списывается из бонусных) ·
 `GET /api/ladder/user/{id}/achievements` (10.12: подтверждённые достижения человека для шторки из рейтинга;
-хотфикс 10.12: открыт и при защите лидерборда — защита закрывает Telegram-переход, а не просмотр достижений;
+открыт и при защите лидерборда — защита закрывает Telegram-переход, а не просмотр достижений;
 при `hide_names` имя анонимное «Сотрудник №N») · `GET /api/media/achievement/{id}?exp&sig`
 (своя картинка достижения, кэш 5 мин). Счётчик `pending`: `achievement_claims`.
 `GET /api/me`: `ladder_enabled`; `public_user`: `ladder_status`, `lp_total`. Счётчики `pending`: `ladder_promotions`,
