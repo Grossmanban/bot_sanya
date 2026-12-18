@@ -61,7 +61,7 @@ export MSYS_NO_PATHCONV=1
 
 now() { date +%s; }
 spent() { printf '%d мин %02d с' "$((($1 - $2) / 60))" "$((($1 - $2) % 60))"; }
-hash12() { sha256sum "$@" | sha256sum | cut -c1-12; }
+hash12() { for f in "$@"; do tr -d '\r' < "$f"; done | sha256sum | cut -c1-12; }   # без CR: CRLF/LF меняет Git на Windows, зависимости те же
 PY_IMAGE="bot_sanya-check-py:dev-$(hash12 backend/requirements.txt backend/requirements-dev.txt)"
 NODE_IMAGE="bot_sanya-check-node:dev-$(hash12 frontend/package.json frontend/package-lock.json)"
 LOCK_NAME="bot_sanya-check-lock"
