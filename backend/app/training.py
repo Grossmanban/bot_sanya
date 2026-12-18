@@ -711,10 +711,13 @@ def _cancel(conn, app: dict, actor_tg: int, initiator_id: int | None, role: str,
         raise ServiceError("Отменить можно только назначенное обучение — обновите экран", 409, "bad_status")
     if kind == "no_show" and not app["training_date"]:
         raise ServiceError("Дата обучения ещё не назначена", 409, "no_date")
-    # 18.12 (ТЗ онбординга §5, §13): an attempt that came out of a wave remembers its invitation — the latest one
-    # the candidate was chosen by
-    invitation = conn.execute("""SELECT id FROM training_invitations WHERE application_id = ? AND status = 'selected'
-                                 ORDER BY id DESC LIMIT 1""", (app["id"],)).fetchone()
+    # 18.12 (ТЗ онбординга §5, §13): an attempt that came out of a wave remembers its invitation — the latest one the
+    # candidate was chosen by that is not closed yet. A cancellation closes the attempt: a manual assignment after it
+    # is another attempt and is not attributed to the wave, a new wave is attributed to its own new invitation
+    invitation = conn.execute("""SELECT i.id FROM training_invitations i WHERE i.application_id = ? AND i.status = 'selected'
+                                 AND NOT EXISTS (SELECT 1 FROM training_cancellations c WHERE c.application_id = i.application_id
+                                                 AND c.invitation_id = i.id)
+                                 ORDER BY i.id DESC LIMIT 1""", (app["id"],)).fetchone()
     conn.execute("""INSERT INTO training_cancellations (application_id, kind, at, initiator_id, initiator_role, reason,
                     trainer_id, training_date, training_time, training_location, candidate_confirmed_at,
                     trainer_confirmed_at, attempt_started_at, training_started_at, invitation_id)

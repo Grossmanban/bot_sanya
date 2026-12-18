@@ -7,6 +7,7 @@
 обучение и неявка помнят приглашение (миграция 90); экраны и удаление аккаунтов."""
 
 import json
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -197,6 +198,15 @@ def test_a_cancelled_training_remembers_the_invitation(conn, make_user):
     assert tuple(row) == (inv[a["id"]], "cancel")
     (chosen,) = [i for i in waves.wave_view(conn, wave["id"])["rest"] if i["status"] == "selected"]
     assert chosen["ended"]["kind"] == "cancel" and chosen["ended"]["reason"] == "Кандидат передумал" and chosen["ended"]["text"]
+    # a manual assignment after the wave is another attempt: its cancellation is not attributed to the invitation,
+    # and the wave keeps its own end
+    training.schedule(conn, owner, a["id"], date.fromisoformat(THU), "15:00", "Азия", vera["id"], key())
+    training.cancel(conn, owner, a["id"], "Согласовали вручную, потом отменили", key())
+    manual = conn.execute("SELECT invitation_id FROM training_cancellations WHERE application_id = ? ORDER BY id DESC LIMIT 1",
+                          (a["id"],)).fetchone()
+    assert manual[0] is None
+    (chosen,) = [i for i in waves.wave_view(conn, wave["id"])["rest"] if i["status"] == "selected"]
+    assert chosen["ended"]["reason"] == "Кандидат передумал"
     # the candidate is back among the waiting ones and can be invited and taken again — on another date, in a new wave
     assert recruiting.get(conn, a["id"])["status"] == "new" and a["id"] in [x["id"] for x in waves.pool(conn, THU)]
     second, _, _ = waves.create(conn, owner, THU, "10:00", "Азия", [a["id"]], [(vera["id"], 1)], key())
@@ -217,6 +227,11 @@ def test_a_cancelled_training_remembers_the_invitation(conn, make_user):
     third, _, _ = waves.create(conn, owner, THU, "10:00", "Азия", [b["id"]], [(vera["id"], 1)], key())
     waves.answer(conn, tg_of(conn, b), invitations(conn, third["id"])[b["id"]], True)
     waves.select(conn, owner, third["id"], "10:00", "Азия", [(b["id"], vera["id"])], False, key())
+    # the date moved within the same attempt — it is still the wave's attempt: a no-show is attributed to it
+    training.schedule(conn, owner, b["id"], date.fromisoformat(THU), "16:00", "ТЦ «Галерея»", vera["id"], key())
+    training.cancel(conn, owner, b["id"], "Не пришёл после переноса", key(), "no_show")
+    (moved,) = conn.execute("SELECT invitation_id FROM training_cancellations WHERE application_id = ?", (b["id"],)).fetchone()
+    assert moved == invitations(conn, third["id"])[b["id"]]
     assert svc.delete_account(conn, owner, vera["id"], key()) == (True, True)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     (kept,) = [i for i in waves.wave_view(conn, third["id"])["rest"] if i["application_id"] == b["id"]]
