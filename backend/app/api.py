@@ -17,7 +17,7 @@ from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, goals, groups, invites, lifecycle, networks, payouts, rates
 from . import achievements, analytics, assign, duels, ladder, limits, lp, polls, recruiting
-from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations
+from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations, waves
 from . import services as svc
 from .auth import InitDataError, validate_init_data
 from .config import settings
@@ -1025,6 +1025,22 @@ class TrainingDayBody(BaseModel):
     """18.12: «Обучающие на дату» — the whole ready list of the date; who is not named is no longer ready."""
     date: str
     trainers: list[TrainingDayTrainer] = Field(default_factory=list, max_length=200)
+    idempotency_key: str
+
+
+class WaveTrainer(BaseModel):
+    """18.12 (ТЗ онбординга §5): a trainer of the wave with the recommended number of candidates (1 by default)."""
+    id: int
+    recommended: int = Field(default=1, ge=1, le=20)
+
+
+class WaveBody(BaseModel):
+    """18.12: a new wave of invitations — the date (the time and the place are optional), the candidates, the trainers."""
+    date: str
+    time: str | None = None
+    location: str | None = None
+    candidates: list[int] = Field(min_length=1, max_length=300)
+    trainers: list[WaveTrainer] = Field(default_factory=list, max_length=200)
     idempotency_key: str
 
 
@@ -3932,8 +3948,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                   if u["status"] == "approved" and u["account_state"] == "active" and not u["hidden_at"]]
         cfg = app_settings.get_all(conn)
         return {"items": [application_out(a) for a in recruiting.listing(conn, tab)],
-                # 18.12: the «Актуализация» pill counts those past the time limit
-                "counts": {**recruiting.counts(conn), "refresh": recruiting.refresh_counts(conn)["overdue"]},
+                # 18.12: the «Актуализация» pill counts those past the time limit; «Приглашения» — those who said «могу»
+                "counts": {**recruiting.counts(conn), "refresh": recruiting.refresh_counts(conn)["overdue"],
+                           "waves": waves.pending_choices(conn)},
                 "trainers": people, "points": [p["name"] for p in svc.list_points(conn)],
                 "requests": training.pending_requests(conn),
                 "targets": {k: cfg[k] for k in ("internship_units", "second_stage_units")}}
@@ -4156,6 +4173,46 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_training_day(body: TrainingDayBody, admin: dict = Depends(staff("registrations"))):
         """18.12: mark the trainers ready for the date (with the recommended number of candidates)."""
         return training.set_day(conn, admin, body.date, [(t.id, t.recommended) for t in body.trainers], body.idempotency_key)
+
+    # 18.12 (ТЗ онбординга §5): invitations on a date — «волна»: the new one's material, sending, answers, the repeat
+
+    @api.get("/admin/training-waves")
+    async def admin_waves(_: dict = Depends(staff("registrations"))):
+        """The waves — the latest first, each with its counters and trainers."""
+        return {"items": waves.listing(conn)}
+
+    @api.get("/admin/training-waves/new")
+    async def admin_wave_new(date: str = "", _: dict = Depends(staff("registrations"))):
+        """The material of a new wave: who fits the date (and who is invited on it already), the trainers of the
+        date, the time and the place of the last wave."""
+        return waves.wizard(conn, date or None)
+
+    @api.get("/admin/training-waves/preview")
+    async def admin_wave_preview(date: str, time: str = "", location: str = "", _: dict = Depends(staff("registrations"))):
+        """The message as the candidate will read it."""
+        return {"text": waves.preview_text(conn, svc.parse_date(date).isoformat(), time or None, location or None)}
+
+    @api.get("/admin/training-waves/{wave_id}")
+    async def admin_wave(wave_id: int, _: dict = Depends(staff("registrations"))):
+        return waves.wave_view(conn, wave_id)
+
+    @api.post("/admin/training-waves")
+    async def admin_wave_send(body: WaveBody, admin: dict = Depends(staff("registrations"))):
+        """«Отправить»: the wave is written at once; the messages go out one by one in the background, and what
+        Telegram said about each is recorded (the screen follows it)."""
+        wave, chosen, created = waves.create(conn, admin, body.date, body.time, body.location, body.candidates,
+                                             [(t.id, t.recommended) for t in body.trainers], body.idempotency_key)
+        if created:
+            notifier.spawn(waves.deliver(conn, notifier, wave["id"], chosen))
+        return {"wave": wave, "queued": len(chosen) if created else 0}
+
+    @api.post("/admin/training-waves/{wave_id}/resend")
+    async def admin_wave_resend(wave_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+        """«Повторить недоставленным»: those the bot could not write to get their invitation again."""
+        chosen = waves.resend(conn, admin, wave_id, body.idempotency_key)
+        if chosen:
+            notifier.spawn(waves.deliver(conn, notifier, wave_id, chosen))
+        return {"queued": len(chosen), "wave": waves.wave_view(conn, wave_id)}
 
     @api.get("/training")
     async def my_training(user: dict = Depends(trainer_user)):

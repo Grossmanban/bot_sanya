@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiogram.types import InlineKeyboardMarkup
 
-from . import alice, app_settings, broadcasts, digest, duels, events, export, goals, groups, notify, ocr, polls, products, recruiting, reports, violations
+from . import alice, app_settings, broadcasts, digest, duels, events, export, goals, groups, notify, ocr, polls, products, recruiting, reports, violations, waves
 from . import backup as backup_kit
 from . import services as svc
 from .config import settings
@@ -192,6 +192,12 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     for application in to_remind:
         ran.append("refresh_reminder")
         await safe("refresh_reminder", notifier.refresh_reminder, application)
+    # 18.12 (ТЗ онбординга §5, §9): the invitations on a date — the same time control: a reminder after 24 h (each
+    # once), «Просрочено» after 48 h; only those whose message reached the candidate, nothing is decided by itself
+    to_remind, _ = plain("wave_due", waves.due, conn, now) or ([], 0)
+    for invitation in to_remind:
+        ran.append("wave_reminder")
+        await safe("wave_reminder", notifier.training_invite_reminder, invitation)
     # ТЗ 27.10 §26–27: the daily check of both groups, and personal invitations when someone reaches a group
     if notifier.bot is not None and any(groups.chat(conn, k) for k in groups.KINDS):
         await daily("groups_check", True, cfg["groups_check_time"], lambda: groups.check(conn, notifier.bot))

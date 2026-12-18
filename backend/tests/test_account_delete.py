@@ -12,7 +12,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, events, finance, invites, notify, polls, recruiting, training, violations
+from app import db, events, finance, invites, notify, polls, recruiting, training, violations, waves
 from app import services as svc
 from app.api import create_app
 from app.timeutil import today_local
@@ -275,7 +275,7 @@ def test_migration_86_owner_only_deletion():
     conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL")  # the resolver's account is gone
     with pytest.raises(sqlite3.IntegrityError):  # a resolved row still needs its comment and time
         conn.execute("UPDATE attendance_violations SET resolution_comment = NULL")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 88
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 89
     conn.close()
 
 
@@ -333,6 +333,13 @@ def sample_rows(conn, people) -> None:
     conn.execute("INSERT INTO instructor_requests (user_id, created_at) VALUES (?, 't')", (mid,))
     conn.execute("INSERT INTO training_day_trainers (training_date, trainer_id, recommended, set_at) VALUES ('2030-01-10', ?, 2, ?)",
                  (mid, t))
+    # 18.12 (ТЗ онбординга §5): a wave — its author, its trainer and one invitation
+    conn.execute("""INSERT INTO training_waves (training_date, training_time, training_location, created_by, created_at)
+                    VALUES ('2030-01-11', '12:00', 'Азия', ?, 't')""", (mid,))
+    wave = conn.execute("SELECT MAX(id) FROM training_waves").fetchone()[0]
+    conn.execute("INSERT INTO training_wave_trainers (wave_id, trainer_id, recommended) VALUES (?, ?, 2)", (wave, mid))
+    conn.execute("""INSERT INTO training_invitations (wave_id, application_id, user_id, delivered, invited_at, trainer_id)
+                    VALUES (?, (SELECT MIN(id) FROM applications), ?, 1, 't', ?)""", (wave, mid, mid))
     conn.execute("INSERT INTO fund_accruals (event_key, kind, user_id, amount, created_at) "
                  "VALUES ('sample:1', 'lazy_tax', ?, 250, 't')", (mid,))
     conn.execute("INSERT INTO alice_qr (image, created_at, created_by) VALUES ('x', 't', 999)")
@@ -375,6 +382,8 @@ def test_deletion_covers_every_reference_in_the_schema(conn):
     marks = json.loads(conn.execute("SELECT old_value FROM event_logs WHERE event_type = 'ACCOUNT_DELETED' ORDER BY id DESC"
                                     ).fetchone()[0])["removed"]
     assert marks["training_day_trainers"] == 1
+    # 18.12 (§5): the waves he taught in and the invitation that pointed at him are counted too
+    assert marks["training_wave_trainers"] == 1 and marks["training_invitations"] == 1
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     left = [f"{t}.{c}" for t, c in links
             if conn.execute(f"SELECT 1 FROM {t} WHERE {c} = ?", (victim["id"],)).fetchone()]
@@ -453,3 +462,41 @@ def test_history_of_others_stays_without_the_person(conn, make_user):
     removed = json.loads(event["old_value"])["removed"]
     assert removed["lp_transactions"] == 1 and removed["poll_votes"] == 1 and removed["instructor_requests"] == 1
     assert "fund_accruals" not in removed  # it was not removed — only detached
+
+
+def test_the_waves_stay_when_people_are_deleted(conn, make_user):
+    """18.12 (ТЗ онбординга §5, §14): the candidate's invitations go with the questionnaire and the journal; a deleted
+    trainer leaves the waves and the lists of the dates — the waves keep other people's answers."""
+    from .test_questionnaire_experience import new_candidate
+    from .test_training_waves import day_with
+
+    owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
+    vera = make_user(first="Вера")
+    conn.execute("UPDATE users SET role = 'trainer' WHERE id = ?", (vera["id"],))
+    a = new_candidate(conn, make_user, 7300)
+    b = new_candidate(conn, make_user, 7301)
+    tue = day_with(1)
+    wave, _, _ = waves.create(conn, owner, tue, "12:00", "Азия", [a["id"], b["id"]], [(vera["id"], 2)], key())
+    (invited_a,) = conn.execute("SELECT id FROM training_invitations WHERE application_id = ?", (a["id"],)).fetchone()
+    waves.answer(conn, 7300, invited_a, True)
+
+    assert svc.delete_account(conn, owner, vera["id"], key()) == (True, True)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert conn.execute("SELECT COUNT(*) FROM training_wave_trainers").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM training_day_trainers").fetchone()[0] == 0
+    view = waves.wave_view(conn, wave["id"])
+    assert view["trainers"] == [] and view["counts"]["can"] == 1 and view["counts"]["total"] == 2
+    marks = json.loads(conn.execute("SELECT old_value FROM event_logs WHERE event_type = 'ACCOUNT_DELETED'").fetchone()[0])["removed"]
+    assert marks["training_wave_trainers"] == 1 and marks["training_day_trainers"] == 1 and "training_invitations" not in marks
+
+    assert svc.delete_account(conn, owner, a["user_id"], key()) == (True, True)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    view = waves.wave_view(conn, wave["id"])
+    assert view["counts"]["total"] == 1 and view["can"] == []  # his invitation and his answer are gone
+    assert [i["application_id"] for i in view["waiting"]] == [b["id"]]  # the other candidate's invitation stays
+    assert conn.execute("SELECT COUNT(*) FROM event_logs WHERE event_type = 'INVITATION_ANSWERED'").fetchone()[0] == 0
+    assert recruiting.view(conn, recruiting.get(conn, b["id"]))["invitations"] == [{
+        "wave_id": wave["id"], "date": tue, "time": "12:00", "location": "Азия", "status": "invited", "answer_title": None,
+        "overdue": False, "changes": 0, "late_answer": None, "wave_status": "sent"}]
+    # nobody is reminded about the deleted candidate: the step of the scheduler sees nobody there
+    assert waves.due(conn)[1] == 0

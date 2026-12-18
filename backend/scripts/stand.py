@@ -51,7 +51,7 @@ import asyncio  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import Request  # noqa: E402
 
-from app import achievements, app_settings, calllist, contacts, duels, events, fund, invites, limits, lp, media, networks, ocr, recruiting, reports, training, violations  # noqa: E402
+from app import achievements, app_settings, calllist, contacts, duels, events, fund, invites, limits, lp, media, networks, ocr, recruiting, reports, training, violations, waves  # noqa: E402
 from app import services as svc  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.auth import sign_init_data  # noqa: E402
@@ -186,6 +186,40 @@ def seed(conn, admin: bool = False) -> dict:
     training.schedule(conn, owner, asked[1025]["id"], teaching, "11:00", "Азия", vera["id"], svc.new_key())
     training.schedule(conn, owner, pri["id"], teaching, "12:00", "Азия", vera["id"], svc.new_key(), True)
     training.set_day(conn, owner, teaching.isoformat(), [(vera["id"], 1), (owner["id"], 2)], svc.new_key())
+    # 18.12 (приглашения на дату, ТЗ онбординга §5): two waves — on a Tuesday or a Thursday, the days of these
+    # candidates. The older one went out three days ago: Глеб has not answered («Просрочено», reminded). The fresh one —
+    # two hours ago: Дина answered «могу» five minutes after the message, Ева — twenty, Семён — «не могу», the message to
+    # Глеб was not delivered; its trainers are the ready list of its date. The times are counted from the real clock,
+    # like the date of the training above
+    real = datetime.now(settings.tz)
+
+    def tu_thu(after: date) -> date:
+        return after + timedelta(days=next(n for n in range(1, 8) if (after + timedelta(days=n)).weekday() in (1, 3)))
+
+    older, _, _ = waves.create(conn, owner, tu_thu(teaching).isoformat(), "15:00", "ТЦ «Галерея»", [asked[1025]["id"]], [],
+                               svc.new_key())
+    sent = (real - timedelta(days=3)).isoformat(timespec="seconds")
+    conn.execute("UPDATE training_waves SET created_at = ? WHERE id = ?", (sent, older["id"]))
+    conn.execute("UPDATE training_invitations SET delivered = 1, invited_at = ? WHERE wave_id = ?", (sent, older["id"]))
+    waves.due(conn)  # the reminder and the overdue mark — by the clock
+    semyon = conn.execute("SELECT id FROM applications WHERE user_id = (SELECT id FROM users WHERE telegram_id = 1023)").fetchone()[0]
+    fresh, _, _ = waves.create(conn, owner, tu_thu(tu_thu(teaching)).isoformat(), "12:00", "Азия",
+                               [semyon, asked[1024]["id"], asked[1026]["id"], asked[1025]["id"]],
+                               [(vera["id"], 1), (owner["id"], 2)], svc.new_key())
+    sent = (real - timedelta(hours=2)).isoformat(timespec="seconds")
+    conn.execute("UPDATE training_waves SET created_at = ? WHERE id = ?", (sent, fresh["id"]))
+    conn.execute("UPDATE training_invitations SET delivered = 1, invited_at = ? WHERE wave_id = ? AND application_id != ?",
+                 (sent, fresh["id"], asked[1025]["id"]))
+    conn.execute("UPDATE training_invitations SET delivered = 0 WHERE wave_id = ? AND application_id = ?",
+                 (fresh["id"], asked[1025]["id"]))
+    inv = {r["application_id"]: r["id"] for r in conn.execute(
+        "SELECT id, application_id FROM training_invitations WHERE wave_id = ?", (fresh["id"],))}
+    for tg, app_id, can in ((1026, asked[1026]["id"], True), (1024, asked[1024]["id"], True), (1023, semyon, False)):
+        waves.answer(conn, tg, inv[app_id], can)
+    for app_id, minutes in ((asked[1026]["id"], 5), (asked[1024]["id"], 20), (semyon, 40)):
+        moment = (real - timedelta(hours=2) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        conn.execute("UPDATE training_invitations SET answered_at = ?, first_answered_at = ? WHERE id = ?",
+                     (moment, moment, inv[app_id]))
 
     svc.create_point(conn, owner, "Азия", None,
                      {"tiers": [{"from": 21, "amount": 500}, {"from": 28, "amount": 1000}], "days": [0, 1, 2]})

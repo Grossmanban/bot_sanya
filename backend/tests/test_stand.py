@@ -621,6 +621,47 @@ def test_demo_training_day(conn):
     assert (view["current"], [a["time"] for a in view["assigned"]]) == (3, ["11:00", "12:00", "13:00"])
 
 
+def test_demo_wave(conn):
+    """18.12 (приглашения на дату): the stand's «Приглашения» — a fresh wave: Дина answered «могу» first, Ева twenty
+    minutes after the message, Семён — «не могу», the message to Глеб was not delivered («Повторить недоставленным» goes
+    to him alone); an older wave: Глеб has not answered for three days («Просрочено», reminded). The trainers of the
+    fresh wave are the ready list of its date; the wizard of that date says who is invited there already; the pill of
+    the tab counts those who said «могу»."""
+    stand.seed(conn)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    h = header("owner")
+    listed = client.get("/api/admin/training-waves", headers=h).json()["items"]
+    assert len(listed) == 2 and listed[0]["id"] > listed[1]["id"]  # the latest first
+    fresh = client.get(f"/api/admin/training-waves/{listed[0]['id']}", headers=h).json()
+    first = lambda items: [i["full_name"].split()[0] for i in items]  # noqa: E731
+    assert first(fresh["can"]) == ["Романова", "Жданова"] and first(fresh["cannot"]) == ["Волков"]  # the earliest answer first
+    assert (fresh["can"][0]["answer_minutes"], fresh["can"][1]["answer_minutes"], fresh["cannot"][0]["answer_minutes"]) == (5.0, 20.0, 40.0)
+    assert (fresh["counts"]["total"], fresh["counts"]["delivered"], fresh["counts"]["undelivered"], fresh["counts"]["can"]) == (4, 3, 1, 2)
+    assert [(t["name"], t["recommended"]) for t in fresh["trainers"]] == [("Владелец Саня", 2), ("Кузнецова Вера", 1)]
+    assert (fresh["time"], fresh["location"], fresh["weekday"] in ("вторник", "четверг")) == ("12:00", "Азия", True)
+    older = client.get(f"/api/admin/training-waves/{listed[1]['id']}", headers=h).json()
+    gleb = older["waiting"][0]
+    assert first(older["waiting"]) == ["Поздняков"] and older["counts"]["overdue"] == 1
+    assert gleb["state"] == "overdue" and gleb["reminded"] and gleb["overdue_text"] and gleb["answer"] is None
+    # the ready list of the date is the fresh wave's trainers
+    ready = client.get(f"/api/training-day?day={fresh['date']}", headers=h).json()
+    assert {t["name"]: t["recommended"] for t in ready["trainers"] if t["ready"]} == {"Владелец Саня": 2, "Кузнецова Вера": 1}
+    # the wizard of that date: who fits, with the note that they are invited already
+    material = client.get(f"/api/admin/training-waves/new?date={fresh['date']}", headers=h).json()
+    by_name = {c["full_name"].split()[0]: c for c in material["candidates"]}
+    assert set(by_name) == {"Романова", "Жданова", "Волков", "Поздняков"} and by_name["Романова"]["invited"]["answer"] == "can"
+    assert (material["time"], material["location"]) == ("12:00", "Азия")  # of the last wave
+    assert client.get("/api/admin/onboarding?tab=new", headers=h).json()["counts"]["waves"] == 2
+    assert client.get("/api/admin/training-waves", headers=header("trainer")).status_code == 403
+    assert client.get("/api/admin/training-waves", headers=header("employee")).status_code == 403
+    # the candidate's card says where they were invited and how they answered
+    board = client.get("/api/admin/onboarding?tab=new", headers=h).json()
+    (dina,) = [a for a in board["items"] if a["full_name"].startswith("Романова")]
+    assert [(x["date"], x["time"], x["status"]) for x in dina["invitations"]] == [(fresh["date"], "12:00", "can")]
+
+
 async def page(scope, receive, send):
     """The smallest «app» behind the stand: an HTML page, JSON under /api/, a file elsewhere."""
     if scope["path"] == "/":

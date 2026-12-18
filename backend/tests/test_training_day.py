@@ -245,7 +245,7 @@ def test_migration_keeps_the_training_and_adds_the_day_list():
                                               consent_at, created_at, trainer_id, training_date, training_time, training_location)
                     VALUES (2, 'scheduled', 'Б Б', 20, 'М', 2, '[0]', 5, '2026-01-01', '2026-01-01', 1, '2030-01-10', '11:00', 'Азия')""")
     db.migrate(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 88
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 89
     assert training.load_on(conn, 1, "2030-01-10") == {"current": 1, "recommended": 1, "ready": False}
     assert conn.execute("SELECT COUNT(*) FROM training_day_trainers").fetchone()[0] == 0
     assert {r[1] for r in conn.execute("PRAGMA index_list(training_day_trainers)")} == {

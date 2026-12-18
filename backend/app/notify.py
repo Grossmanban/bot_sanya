@@ -1170,6 +1170,31 @@ class Notifier:
                                templates.render(self.conn, "refresh_reminder", имя=escape(user["first_name"])),
                                self._refresh_keyboard(app))
 
+    # 18.12 (ТЗ онбординга §5): the invitation to a training date — «Я могу» / «Я не могу» under the text. The answer
+    # may be changed until the final choice, so the buttons stay after it
+    def _invite_keyboard(self, invitation_id: int) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Я могу", callback_data=f"wvc:{invitation_id}"),
+            InlineKeyboardButton(text="Я не могу", callback_data=f"wvn:{invitation_id}")]])
+
+    async def _invite(self, key: str, invitation: dict) -> bool:
+        from . import templates, waves
+
+        user = svc.get_user(self.conn, invitation["user_id"])
+        if user is None:
+            return False
+        return await self.send(user["telegram_id"],
+                               templates.render(self.conn, key, **waves.values(
+                                   invitation["training_date"], invitation["training_time"],
+                                   invitation["training_location"], escape(user["first_name"]))),
+                               self._invite_keyboard(invitation["id"]))
+
+    async def training_invite(self, invitation: dict) -> bool:
+        return await self._invite("training_invite", invitation)
+
+    async def training_invite_reminder(self, invitation: dict) -> bool:
+        return await self._invite("training_invite_reminder", invitation)
+
     async def candidate_declined(self, app: dict) -> None:
         """The onboarding staff learn at once: the person refused themselves; «Вернуть в резерв» brings them back."""
         user = svc.get_user(self.conn, app["user_id"])

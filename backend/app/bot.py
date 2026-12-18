@@ -22,7 +22,7 @@ from aiogram.types import (
 
 from . import app_settings, notify
 from . import permissions as perms
-from . import alice, broadcasts, day_actual, finance, groups, invites, pending, products, recruiting, reports, templates, training
+from . import alice, broadcasts, day_actual, finance, groups, invites, pending, products, recruiting, reports, templates, training, waves
 from . import services as svc
 from .config import settings
 from .notify import Notifier
@@ -974,6 +974,22 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
                                   "он попросит руководителя вернуть вас в кандидаты.")
         if changed:
             await notifier.candidate_declined(application)
+
+    # 18.12 (ТЗ онбординга §5): the answer to an invitation on a date — «Я могу» / «Я не могу». The first press fixes
+    # the answer and its exact time; the same answer again — «Уже записано»; a change is allowed until the final choice
+    @router.callback_query(F.data.startswith("wvc:") | F.data.startswith("wvn:"))
+    async def wave_answer(call: CallbackQuery):
+        kind, invitation_id = call.data.split(":")
+        try:
+            invitation, what = waves.answer(conn, call.from_user.id, int(invitation_id), kind == "wvc")
+        except svc.ServiceError as exc:
+            await call.answer(exc.message, show_alert=True)
+            return
+        if what == "same":
+            await call.answer("Уже записано")
+            return
+        await call.answer()
+        await notifier.send(call.from_user.id, waves.reply_text(invitation, what))
 
     # ------------------------------------------------------------ «Ответить» on a broadcast
 

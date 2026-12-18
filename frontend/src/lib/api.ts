@@ -474,6 +474,9 @@ export interface Application {
   attempt?: number;
   /** §5: every attempt of training with its history */
   attempts?: TrainingAttempt[];
+  /** 18.12 (ТЗ онбординга §5): the dates the candidate was invited on and how they answered */
+  invitations?: { wave_id: number; date: string; time: string | null; location: string | null; status: Invitation["status"];
+    answer_title: string | null; overdue: boolean; changes: number; late_answer: WaveAnswer | null; wave_status: WaveStatus }[];
 }
 
 export type Agreement = "agreed" | "candidate_confirmed" | "waiting_candidate" | "no_date" | "cancelled";
@@ -534,6 +537,133 @@ export interface TrainingDay {
   /** how many candidates are assigned on the date and how many the marked trainers are recommended in total */
   current: number;
   recommended: number;
+}
+
+/** 18.12 (ТЗ онбординга §5): the candidate's answer to an invitation; null — no answer yet */
+export type WaveAnswer = "can" | "cannot";
+
+/** One invitation of a wave: the candidate, the answer with its exact time (and how soon it came after the message),
+ * the changes, the reminder, the overdue mark, and whether the message reached the person. */
+export interface Invitation {
+  id: number;
+  wave_id: number;
+  application_id: number;
+  date: string;
+  time: string | null;
+  location: string | null;
+  /** invited (no answer yet) / overdue (no answer past the time limit) / can / cannot / selected / not_selected */
+  state: "invited" | "overdue" | "can" | "cannot" | "selected" | "not_selected";
+  status: "invited" | "can" | "cannot" | "selected" | "not_selected";
+  status_title: string;
+  /** null — the message is not sent yet */
+  delivered: boolean | null;
+  /** the message is on its way right now */
+  sending: boolean;
+  /** the bot could not write to the person — «Повторить недоставленным» */
+  undelivered: boolean;
+  /** the candidate is still in the onboarding */
+  active: boolean;
+  application_status: ApplicationStatus | null;
+  stage_title: string | null;
+  invited_at: string;
+  invited_text: string | null;
+  hours: number;
+  wait: string;
+  answer: WaveAnswer | null;
+  answer_title: string | null;
+  answered_at: string | null;
+  answered_text: string | null;
+  answer_minutes: number | null;
+  first_answered_at: string | null;
+  answer_prev: WaveAnswer | null;
+  answer_prev_title: string | null;
+  answer_changes: number;
+  /** an answer that came after the final choice — the history only */
+  late_answer: WaveAnswer | null;
+  late_answer_title: string | null;
+  late_answered_at: string | null;
+  late_answered_text: string | null;
+  reminded: boolean;
+  reminded_at: string | null;
+  reminded_text: string | null;
+  overdue_at: string | null;
+  overdue_text: string | null;
+  overdue_hours: number | null;
+  overdue_wait: string | null;
+  selected_at: string | null;
+  selected_text: string | null;
+  trainer: { id: number; name: string } | null;
+  full_name: string;
+  username: string | null;
+  telegram_id: number;
+  priority: boolean;
+  experience: string | null;
+}
+
+export type WaveStatus = "sent" | "selected" | "closed";
+
+export interface WaveCounts {
+  total: number;
+  delivered: number;
+  sending: number;
+  undelivered: number;
+  can: number;
+  cannot: number;
+  /** invited and not answered (the overdue ones among them) */
+  waiting: number;
+  overdue: number;
+  selected: number;
+  not_selected: number;
+  /** left the onboarding since the wave went out */
+  left: number;
+}
+
+/** 18.12 (ТЗ онбординга §5): a wave of invitations on a date — one message with «Я могу» / «Я не могу» to each
+ *  candidate chosen; the counters follow the answers and the delivery. */
+export interface Wave {
+  id: number;
+  date: string;
+  date_text: string;
+  weekday: string;
+  time: string | null;
+  location: string | null;
+  status: WaveStatus;
+  created_at: string;
+  sent_text: string | null;
+  hours: number;
+  wait: string;
+  author: string | null;
+  counts: WaveCounts;
+  /** the ready list of the date as it was when the wave went out, with the load on the date */
+  trainers: { id: number; name: string | null; recommended: number; current: number }[];
+}
+
+export interface WaveDetail extends Wave {
+  /** those who agreed — the earliest answer first */
+  can: Invitation[];
+  cannot: Invitation[];
+  waiting: Invitation[];
+  rest: Invitation[];
+}
+
+/** The candidate as the new wave's wizard shows them: the card and what is known about them on the date. */
+export interface WaveCandidate extends Application {
+  /** the training already assigned — on another date */
+  training_on?: string | null;
+  /** invited on this date by a wave still in work */
+  invited?: { id: number; wave_id: number; status: Invitation["status"]; answer: WaveAnswer | null } | null;
+}
+
+/** The material of a new wave: who fits the date, the trainers of the date, the time and the place of the last wave. */
+export interface WaveMaterial {
+  date: string;
+  date_text: string;
+  weekday: string;
+  time: string | null;
+  location: string | null;
+  candidates: WaveCandidate[];
+  trainers: TrainingDay["trainers"];
+  points: string[];
 }
 
 export interface Referral {
@@ -2658,7 +2788,7 @@ export const api = {
         `/api/admin/broadcasts/${id}/delete-sent`, { idempotency_key: key }),
     uploadVideo: (file: Blob) => upload<{ file_id: string }>("/api/admin/media/video", file),
     onboarding: (tab: "new" | "scheduled" | "internship" | "done" | "rejected") =>
-      request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected" | "refresh", number>;
+      request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "waves", number>;
         trainers: { id: number; name: string; username: string | null }[]; points: string[]; requests: TrainingRequest[];
         targets: { internship_units: number; second_stage_units: number } }>(`/api/admin/onboarding?tab=${tab}`),
     /** 18.12 (ТЗ онбординга §8): «Актуализация» — whom the request can still go to and how the sent ones stand */
@@ -2722,6 +2852,18 @@ export const api = {
      *  the named ones replace the old list of the date (who is not named is no longer ready) */
     setTrainingDay: (date: string, trainers: { id: number; recommended: number }[], key: string) =>
       put<TrainingDay>("/api/admin/training-day", { date, trainers, idempotency_key: key }),
+    /** 18.12 (ТЗ онбординга §5): the waves of invitations on a date — the list, one wave, the new wave's material,
+     *  the message as the candidate will read it, «Отправить» and «Повторить недоставленным» */
+    waves: () => request<{ items: Wave[] }>("/api/admin/training-waves"),
+    wave: (id: number) => request<WaveDetail>(`/api/admin/training-waves/${id}`),
+    waveNew: (date: string) => request<WaveMaterial>(`/api/admin/training-waves/new?date=${date}`),
+    wavePreview: (date: string, time: string, location: string) =>
+      request<{ text: string }>(`/api/admin/training-waves/preview?date=${date}&time=${encodeURIComponent(time)}&location=${encodeURIComponent(location)}`),
+    sendWave: (body: { date: string; time?: string | null; location?: string | null; candidates: number[];
+      trainers: { id: number; recommended: number }[] }, key: string) =>
+      post<{ wave: Wave; queued: number }>("/api/admin/training-waves", { ...body, idempotency_key: key }),
+    resendWave: (id: number, key: string) =>
+      post<{ queued: number; wave: WaveDetail }>(`/api/admin/training-waves/${id}/resend`, { idempotency_key: key }),
     rejectApplication: (id: number, reason: string | null, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/reject`, { reason, idempotency_key: key }),
     cancelTraining: (id: number, reason: string, kind: "cancel" | "no_show", key: string) =>

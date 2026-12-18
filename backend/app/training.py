@@ -256,7 +256,15 @@ def extra(conn: sqlite3.Connection, app: dict) -> dict:
             "agreement": agree, "agreement_title": AGREEMENT[agree][1] if agree else None,
             "agreement_rank": AGREEMENT[agree][0] if agree else None, "attempt": n + 1,
             "attempts": attempts(conn, app, cancels),
-            "pre_invited_at": app.get("pre_invited_at"), "team_invited_at": app.get("team_invited_at")}
+            "pre_invited_at": app.get("pre_invited_at"), "team_invited_at": app.get("team_invited_at"),
+            # 18.12 (ТЗ онбординга §5): the dates the candidate was invited on and how they answered
+            "invitations": _invitations(conn, app["id"])}
+
+
+def _invitations(conn: sqlite3.Connection, app_id: int) -> list[dict]:
+    from . import waves  # waves builds on this module
+
+    return waves.of_application(conn, app_id)
 
 
 # ---------------------------------------------------------------- access to «Обучение»
@@ -427,6 +435,31 @@ def day_view(conn: sqlite3.Connection, day: str | None = None) -> dict:
             "recommended": sum(marked.values())}
 
 
+def _wanted(trainers: list[tuple[int, int | None]]) -> dict[int, int]:
+    """The ready list as the server keeps it: trainer id → the recommended number of candidates."""
+    wanted: dict[int, int] = {}
+    for trainer_id, recommended in trainers:
+        recommended = DEFAULT_RECOMMENDED if recommended is None else recommended
+        if isinstance(recommended, bool) or not isinstance(recommended, int) or not 1 <= recommended <= MAX_RECOMMENDED:
+            raise ServiceError(f"Рекомендуемое число кандидатов — целое от 1 до {MAX_RECOMMENDED}", 422, "bad_recommended")
+        wanted[trainer_id] = recommended
+    return wanted
+
+
+def _save_day_list(conn, actor: dict, day: str, wanted: dict[int, int], key: str) -> None:
+    """Inside the caller's transaction: the named ones replace the ready list of the date (who is not named is no
+    longer ready). The wave of invitations (ТЗ онбординга §5) saves the same list when it goes out."""
+    old = [[i, r] for i, r in conn.execute(
+        "SELECT trainer_id, recommended FROM training_day_trainers WHERE training_date = ? ORDER BY trainer_id", (day,))]
+    conn.execute("DELETE FROM training_day_trainers WHERE training_date = ?", (day,))
+    conn.executemany("""INSERT INTO training_day_trainers (training_date, trainer_id, recommended, set_by, set_at)
+                        VALUES (?, ?, ?, ?, ?)""",
+                     [(day, i, r, actor["telegram_id"], now_iso()) for i, r in sorted(wanted.items())])
+    log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="TRAINING_DAY_SET", key=key,
+              old={"date": day, "trainers": old}, new={"date": day, "trainers": sorted(wanted.items())},
+              description="обучающие на дату")
+
+
 def set_day(conn: sqlite3.Connection, actor: dict, day: str | None, trainers: list[tuple[int, int | None]],
             key: str) -> dict:
     """«Обучающие на дату»: the named ones replace the old list for the date (who is not named is no longer ready);
@@ -435,12 +468,7 @@ def set_day(conn: sqlite3.Connection, actor: dict, day: str | None, trainers: li
     day = _day(day)
     if date.fromisoformat(day) < now_local().date():
         raise ServiceError("Дата уже прошла", 422, "past_date")
-    wanted: dict[int, int] = {}
-    for trainer_id, recommended in trainers:
-        recommended = DEFAULT_RECOMMENDED if recommended is None else recommended
-        if isinstance(recommended, bool) or not isinstance(recommended, int) or not 1 <= recommended <= MAX_RECOMMENDED:
-            raise ServiceError(f"Рекомендуемое число кандидатов — целое от 1 до {MAX_RECOMMENDED}", 422, "bad_recommended")
-        wanted[trainer_id] = recommended
+    wanted = _wanted(trainers)
     with transaction(conn):
         if _seen(conn, key):
             return day_view(conn, day)
@@ -450,15 +478,7 @@ def set_day(conn: sqlite3.Connection, actor: dict, day: str | None, trainers: li
         if [i for i in wanted if i not in {u["id"] for u in day_pool(conn, day)}]:
             raise ServiceError("На дату отмечают владельцев, тренеров и тех, у кого есть доступ к «Обучению»",
                                422, "bad_trainer")
-        old = [[i, r] for i, r in conn.execute(
-            "SELECT trainer_id, recommended FROM training_day_trainers WHERE training_date = ? ORDER BY trainer_id", (day,))]
-        conn.execute("DELETE FROM training_day_trainers WHERE training_date = ?", (day,))
-        conn.executemany("""INSERT INTO training_day_trainers (training_date, trainer_id, recommended, set_by, set_at)
-                            VALUES (?, ?, ?, ?, ?)""",
-                         [(day, i, r, actor["telegram_id"], now_iso()) for i, r in sorted(wanted.items())])
-        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="TRAINING_DAY_SET", key=key,
-                  old={"date": day, "trainers": old}, new={"date": day, "trainers": sorted(wanted.items())},
-                  description="обучающие на дату")
+        _save_day_list(conn, actor, day, wanted, key)
     return day_view(conn, day)
 
 

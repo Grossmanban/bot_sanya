@@ -1,0 +1,433 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, ArrowLeft, Check, ChevronRight, LoaderCircle, Minus, Plus, RotateCcw, Search, Send, Star } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { ApiError, api, type Application, type Invitation, type Wave, type WaveCounts } from "@/lib/api";
+import { addDays, dayMonth, plural } from "@/lib/format";
+import { moscowToday, useAction, useLoad } from "@/lib/hooks";
+import { usePaneActive } from "@/lib/panes";
+import { openProfile } from "@/lib/telegram";
+import { cn } from "@/lib/utils";
+import { field, mskShort } from "../training/shared";
+
+const chip = "rounded-full px-2.5 py-1 text-xs font-semibold";
+const card = "rounded-3xl bg-card p-5 shadow-lift md:p-6";
+const tone = { go: "bg-go-soft text-go", wait: "bg-wait-soft text-wait", cancel: "bg-cancel-soft text-cancel",
+  muted: "bg-muted text-muted-foreground" } as const;
+
+/** The board follows the delivery and the answers: every few seconds while the messages are still going out, otherwise
+ *  as the other boards (10.12: only while the section is the open screen — kept in the page, it asks nothing). */
+function usePolling(reload: () => void, fast: boolean) {
+  const active = usePaneActive();
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (active && document.visibilityState === "visible") void reload();
+    }, fast ? 3000 : 30_000);
+    return () => window.clearInterval(id);
+  }, [reload, active, fast]);
+}
+
+/** How soon the answer came after the message: «сразу после приглашения», «через 7 минут после приглашения». */
+function soon(minutes: number): string {
+  if (minutes < 1) return "сразу после приглашения";
+  const hours = Math.round(minutes / 60), days = Math.round(minutes / 1440);
+  const text = minutes < 60 ? `${minutes} ${plural(minutes, "минуту", "минуты", "минут")}`
+    : days < 2 ? `${hours} ${plural(hours, "час", "часа", "часов")}` : `${days} ${plural(days, "день", "дня", "дней")}`;
+  return `через ${text} после приглашения`;
+}
+
+/** 18.12 (ТЗ онбординга §5): «Приглашения» — the waves on dates. A wave is one message with «Я могу» / «Я не могу» to
+ * every chosen candidate; the list follows the delivery and the answers, a wave opens into the lists by the answer. */
+export function WavesPanel({ onDone }: { onDone: () => void }) {
+  const { data, reload } = useLoad(() => api.admin.waves(), []);
+  const [view, setView] = useState<{ kind: "list" } | { kind: "wave"; id: number } | { kind: "new" }>({ kind: "list" });
+  usePolling(reload, (data?.items ?? []).some((w) => w.counts.sending > 0));
+  const changed = () => { reload(); onDone(); };
+  if (view.kind === "new") {
+    return <WaveWizard onCancel={() => setView({ kind: "list" })}
+                       onSent={(id) => { changed(); setView({ kind: "wave", id }); }} />;
+  }
+  if (view.kind === "wave") {
+    return <WaveCard id={view.id} onBack={() => setView({ kind: "list" })} onChanged={changed} />;
+  }
+  const items = data?.items ?? [];
+  return (
+    <section className={card}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-semibold">Приглашения на дату</h3>
+        <Button className="h-10 rounded-xl" onClick={() => setView({ kind: "new" })}><Send /> Новая волна</Button>
+      </div>
+      <p className="mt-2 text-sm text-muted-foreground">
+        Волна — одно приглашение на дату всем выбранным кандидатам: в боте они отвечают кнопками «Я могу» и «Я не могу».
+        Число мест не ограничивает рассылку — оно нужно для окончательного выбора.
+      </p>
+      {!data ? <Skeleton className="mt-4 h-20 rounded-2xl" /> : items.length === 0 ? (
+        <p className="mt-4 text-sm text-muted-foreground">Волн ещё не было. Выберите дату — и кандидатам придёт приглашение.</p>
+      ) : (
+        <ul className="mt-4 space-y-2">
+          {items.map((w) => <li key={w.id}><WaveRow w={w} onOpen={() => setView({ kind: "wave", id: w.id })} /></li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function WaveChips({ c }: { c: WaveCounts }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      <span className={cn(chip, c.can ? tone.go : tone.muted)}>Я могу · {c.can}</span>
+      <span className={cn(chip, c.cannot ? "bg-muted text-foreground" : tone.muted)}>Я не могу · {c.cannot}</span>
+      <span className={cn(chip, c.overdue ? tone.cancel : c.waiting ? tone.wait : tone.muted)}>
+        Без ответа · {c.waiting}{c.overdue > 0 ? ` (просрочено ${c.overdue})` : ""}
+      </span>
+      {c.sending > 0 && (
+        <span className={cn(chip, tone.wait)}><LoaderCircle className="mr-1 inline size-3 animate-spin" />Отправляется · {c.sending}</span>
+      )}
+      {c.undelivered > 0 && <span className={cn(chip, tone.cancel)}>Не доставлено · {c.undelivered}</span>}
+      {c.selected + c.not_selected > 0 && (
+        <span className={cn(chip, tone.muted)}>Выбрано · {c.selected} · не выбрано · {c.not_selected}</span>
+      )}
+    </div>
+  );
+}
+
+const trainersLine = (list: Wave["trainers"]) =>
+  list.map((t) => `${t.name} — ${t.current} из ${t.recommended}`).join(", ");
+
+function WaveRow({ w, onOpen }: { w: Wave; onOpen: () => void }) {
+  return (
+    <button type="button" onClick={onOpen} className="press block w-full space-y-2 rounded-2xl bg-muted/50 px-4 py-3 text-left">
+      <div className="flex items-center justify-between gap-3">
+        <p className="min-w-0 font-semibold">
+          {w.date_text}, {w.weekday}{w.time ? ` · в ${w.time}` : ""}{w.location ? ` · ${w.location}` : ""}
+        </p>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+      </div>
+      <p className="text-xs text-muted-foreground">Отправлена {w.sent_text}{w.wait ? ` · ${w.wait} назад` : ""}</p>
+      <WaveChips c={w.counts} />
+      {w.trainers.length > 0 && <p className="text-xs text-muted-foreground">Обучающие: {trainersLine(w.trainers)}</p>}
+    </button>
+  );
+}
+
+/** One wave in full: the counters, the repeat for the undelivered, and the candidates by their answer — those who can,
+ * the earliest answer first (ТЗ онбординга §5). */
+function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; onChanged: () => void }) {
+  const { data, reload } = useLoad(() => api.admin.wave(id), [id]);
+  const { busy, run } = useAction();
+  usePolling(reload, (data?.counts.sending ?? 0) > 0);
+  const resend = async () => {
+    try {
+      if (await run("resend", (k) => api.admin.resendWave(id, k), "Приглашения отправляются ещё раз")) {
+        reload();
+        onChanged();
+      }
+    } catch {
+      /* toast shown */
+    }
+  };
+  if (!data) return <Skeleton className="h-64 rounded-3xl" />;
+  const c = data.counts;
+  const left = [...data.can, ...data.cannot, ...data.waiting].filter((i) => !i.active);
+  const group = (title: string, items: Invitation[], note?: string) => items.length > 0 && (
+    <section className={card}>
+      <h3 className="font-semibold">{title} · {items.length}</h3>
+      {note && <p className="mt-1 text-xs text-muted-foreground">{note}</p>}
+      <ul className="mt-3 space-y-2">{items.map((i) => <InvitationRow key={i.id} i={i} />)}</ul>
+    </section>
+  );
+  return (
+    <div className="space-y-3">
+      <Button variant="ghost" size="sm" className="h-9 rounded-xl" onClick={onBack}><ArrowLeft /> К списку волн</Button>
+      <section className={card}>
+        <h3 className="font-semibold">{data.date_text}, {data.weekday}</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {data.time ? `в ${data.time}` : "время не указано"}{data.location ? ` · ${data.location}` : ""}
+          {" · "}отправлена {data.sent_text}{data.wait ? ` · ${data.wait} назад` : ""}
+        </p>
+        <div className="mt-3"><WaveChips c={c} /></div>
+        {c.undelivered > 0 && (
+          <div className="mt-3 space-y-2 rounded-2xl bg-cancel-soft px-4 py-3 text-sm text-cancel">
+            <p className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                Бот не смог написать {c.undelivered} {plural(c.undelivered, "кандидату", "кандидатам", "кандидатам")} — возможно,
+                они заблокировали бота. Приглашение не потеряно.
+              </span>
+            </p>
+            <Button size="sm" className="h-9 rounded-xl" disabled={!!busy || c.sending > 0} onClick={resend}>
+              {busy === "resend" ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Повторить недоставленным · {c.undelivered}
+            </Button>
+          </div>
+        )}
+        {data.trainers.length > 0 && (
+          <p className="mt-3 text-xs text-muted-foreground">Обучающие на дату: {trainersLine(data.trainers)}</p>
+        )}
+      </section>
+      {group("Я могу", data.can.filter((i) => i.active), "Сверху — кто ответил раньше. Окончательный состав на дату выбирает администратор.")}
+      {group("Я не могу", data.cannot.filter((i) => i.active), "Кандидаты остаются в онбординге — им предложат другую дату.")}
+      {group("Ждут ответа", data.waiting.filter((i) => i.active))}
+      {group("Больше не в онбординге", left, "Этим кандидатам напоминания не уходят.")}
+      {group("Итог выбора", data.rest)}
+    </div>
+  );
+}
+
+function InvitationRow({ i }: { i: Invitation }) {
+  const overdue = i.state === "overdue";
+  const [label, color] = !i.active ? ["Не в онбординге", tone.muted]
+    : i.status === "selected" ? ["Выбран", tone.go] : i.status === "not_selected" ? ["Не выбран", tone.muted]
+    : i.status === "can" ? ["Я могу", tone.go] : i.status === "cannot" ? ["Я не могу", "bg-muted text-foreground"]
+    : i.sending ? ["Отправляется…", tone.wait] : i.delivered === false ? ["Не доставлено", tone.cancel]
+    : overdue ? [`Просрочено ${i.overdue_wait}`, tone.cancel] : ["Ждёт ответа", tone.wait];
+  const lines: string[] = [];
+  if (i.answered_at) {
+    lines.push(`Ответил(а) ${mskShort(i.answered_at)} · ${soon(i.answer_minutes ?? 0)}`);
+    if (i.answer_changes > 0) {
+      lines.push(`Менял(а) ответ ${i.answer_changes} ${plural(i.answer_changes, "раз", "раза", "раз")}` + (i.answer_prev_title ? ` · до этого: ${i.answer_prev_title}` : ""));
+    }
+  } else if (i.status === "invited") {
+    lines.push(i.sending ? "Сообщение отправляется…" : i.delivered === false ? "Сообщение не доставлено: бот не смог написать"
+      : `Приглашение отправлено ${mskShort(i.invited_at)} · ждём ${i.wait}`);
+    if (i.reminded) lines.push(`Напоминание отправлено ${mskShort(i.reminded_at)}`);
+    if (overdue) lines.push(`Просрочено с ${mskShort(i.overdue_at)} · ${i.overdue_wait}`);
+  }
+  if (i.late_answer) lines.push(`Ответ после выбора: ${i.late_answer_title} (${mskShort(i.late_answered_at)})`);
+  if (i.trainer) lines.push(`Обучающий: ${i.trainer.name}`);
+  lines.push(`Опыт: ${i.experience ?? "не заполнено"}`);
+  if (!i.active && i.stage_title) lines.push(i.stage_title);
+  return (
+    <li className="rounded-2xl bg-muted/50 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span className="flex min-w-0 items-center gap-1.5">
+          {i.priority && <Star className="size-3.5 shrink-0 fill-current text-primary" />}
+          <button type="button" className="max-w-full truncate text-left font-semibold underline-offset-2 hover:underline"
+                  onClick={() => openProfile(i.username, i.telegram_id, i.full_name)}>{i.full_name}</button>
+        </span>
+        <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", color)}>{label}</span>
+      </div>
+      {lines.map((text) => <p key={text} className="mt-0.5 text-xs text-muted-foreground">{text}</p>)}
+    </li>
+  );
+}
+
+/** 18.12 (ТЗ онбординга §5): the candidate's card — on which dates the person was invited and how they answered. */
+export function InvitationsLine({ a }: { a: Application }) {
+  const list = a.invitations ?? [];
+  if (list.length === 0) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      Приглашения:{" "}
+      {list.map((x, n) => (
+        <span key={x.wave_id}>
+          {n > 0 && " · "}
+          <b className="font-semibold text-foreground">{dayMonth(x.date)}</b>
+          {" — "}
+          <b className={cn("font-semibold", x.status === "can" || x.status === "selected" ? "text-go" : x.overdue ? "text-cancel" : "")}>
+            {x.status === "can" ? "может" : x.status === "cannot" ? "не может" : x.status === "selected" ? "выбран(а)"
+              : x.status === "not_selected" ? "не выбран(а)" : x.overdue ? "просрочено" : "ждёт ответа"}
+          </b>
+          {x.changes > 0 ? ` (менял(а) ${x.changes} ${plural(x.changes, "раз", "раза", "раз")})` : ""}
+        </span>
+      ))}
+    </p>
+  );
+}
+
+/** The new wave: the date (the time and the place — from the last wave, both optional), the candidates who fit it,
+ * the trainers of the date, the look of the message — and «Отправить». Nothing is written until the button. */
+function WaveWizard({ onCancel, onSent }: { onCancel: () => void; onSent: (id: number) => void }) {
+  const [date, setDate] = useState(addDays(moscowToday(), 3));
+  // the material feeds a draft: a fresh copy would throw away what is already chosen
+  const { data, error, loading, reload } = useLoad(() => api.admin.waveNew(date), [date], false);
+  const [time, setTime] = useState("");
+  const [place, setPlace] = useState("");
+  const [chosen, setChosen] = useState<number[]>([]);
+  const [trainers, setTrainers] = useState<{ id: number; recommended: number }[]>([]);
+  const [q, setQ] = useState("");
+  const { busy, run } = useAction();
+  useEffect(() => {  // the material of the date: the last wave's time and place, everyone who fits, the ready trainers
+    if (!data) return;
+    setTime(data.time ?? "");
+    setPlace(data.location ?? "");
+    setChosen(data.candidates.filter((c) => !c.training_on).map((c) => c.id));
+    setTrainers(data.trainers.filter((t) => t.ready).map((t) => ({ id: t.id, recommended: t.recommended })));
+  }, [data]);
+  const [slow, setSlow] = useState({ time, place });  // the preview asks the server after a pause in typing
+  useEffect(() => {
+    const id = window.setTimeout(() => setSlow({ time, place }), 400);
+    return () => window.clearTimeout(id);
+  }, [time, place]);
+  const preview = useLoad(() => api.admin.wavePreview(date, slow.time, slow.place), [date, slow.time, slow.place], false);
+  const list = useMemo(() => {
+    const qq = q.trim().toLowerCase();
+    return (data?.candidates ?? []).filter((c) => !qq || c.full_name.toLowerCase().includes(qq) || `@${c.username ?? ""}`.includes(qq));
+  }, [data, q]);
+  const candidates = data?.candidates ?? [];
+  const toggle = (id: number) => setChosen(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
+  const ready = trainers;
+  const others = (id: number) => ready.filter((t) => t.id !== id);
+  const switchTrainer = (t: { id: number }) =>
+    setTrainers(ready.some((x) => x.id === t.id) ? others(t.id) : [...others(t.id), { id: t.id, recommended: 1 }]);
+  const stepTrainer = (id: number, recommended: number, by: number) =>
+    setTrainers([...others(id), { id, recommended: Math.min(20, Math.max(1, recommended + by)) }]);
+  const send = async () => {
+    try {
+      const sent = await run("send", (k) => api.admin.sendWave(
+        { date, time: time || null, location: place.trim() || null, candidates: chosen, trainers: ready }, k),
+        `Волна отправлена: ${chosen.length} ${plural(chosen.length, "кандидат", "кандидата", "кандидатов")}`);
+      if (sent) onSent(sent.wave.id);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "not_available") void reload();  // the list of the date has changed — show it
+    }
+  };
+  const stepButton = "press grid size-9 shrink-0 place-items-center rounded-xl bg-card hover:bg-secondary disabled:opacity-50";
+  const check = "press grid size-6 shrink-0 place-items-center rounded-lg border-2";
+  const section = "rounded-3xl bg-card p-5 shadow-lift md:p-6";
+  return (
+    <div className="space-y-3">
+      <section className={section}>
+        <h3 className="font-semibold">Новая волна</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Кандидатам придёт сообщение с кнопками «Я могу» и «Я не могу». Подходят те, у кого этот день недели в «Удобных днях».
+        </p>
+        <label className="mt-3 block space-y-1"><span className="text-xs text-muted-foreground">Дата обучения</span>
+          <input type="date" aria-label="Дата обучения" min={moscowToday()} className={field} value={date}
+                 onChange={(e) => e.target.value && setDate(e.target.value)} />
+        </label>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          <label className="block space-y-1"><span className="text-xs text-muted-foreground">Время</span>
+            <input type="time" aria-label="Время" className={cn(field, "h-10 w-32")} value={time} onChange={(e) => setTime(e.target.value)} />
+          </label>
+          <label className="block min-w-0 flex-1 space-y-1"><span className="text-xs text-muted-foreground">Место</span>
+            <input aria-label="Место" list="wave-points" placeholder="не обязательно" maxLength={100} className={cn(field, "h-10")}
+                   value={place} onChange={(e) => setPlace(e.target.value)} />
+            <datalist id="wave-points">{(data?.points ?? []).map((p) => <option key={p} value={p} />)}</datalist>
+          </label>
+        </div>
+        {error && <p className="mt-2 text-sm text-cancel">{error.message}</p>}
+        {!data && !error && <Skeleton className="mt-3 h-10 rounded-xl" />}
+        {data && !error && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            {loading ? "Считаем, кто подходит…" : `${data.date_text}, ${data.weekday} · подходит ${candidates.length} ${plural(candidates.length, "кандидат", "кандидата", "кандидатов")}`}
+          </p>
+        )}
+      </section>
+
+      {/* another date is being read — the lists of the old one must not be sent */}
+      {loading && !error && <Skeleton className="h-48 rounded-3xl" />}
+      {data && !loading && !error && (
+        <>
+          <section className={section}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">Кандидаты · отмечено {chosen.length}</h3>
+              <Button variant="ghost" size="sm" className="h-9 rounded-xl" disabled={!!busy}
+                      onClick={() => setChosen(chosen.length === list.length ? [] : list.map((c) => c.id))}>
+                {chosen.length === list.length ? "Снять все" : "Отметить все"}
+              </Button>
+            </div>
+            <label className="relative mt-3 block">
+              <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <input aria-label="Поиск по имени" placeholder="Поиск по имени или @username" value={q}
+                     onChange={(e) => setQ(e.target.value.slice(0, 40))} className={cn(field, "pl-9")} />
+            </label>
+            {candidates.length === 0 ? (
+              <p className="mt-3 text-sm text-muted-foreground">На этот день недели нет активных кандидатов.</p>
+            ) : (
+              <ul className="mt-3 space-y-2">
+                {list.map((c) => {
+                  const on = chosen.includes(c.id);
+                  return (
+                    <li key={c.id} className={cn("rounded-2xl px-4 py-3", on && "bg-go-soft")}>
+                      <button type="button" aria-pressed={on} onClick={() => toggle(c.id)} className="flex w-full items-start gap-3 text-left">
+                        <span className={cn(check, "mt-0.5", on ? "border-go bg-go text-white" : "border-muted-foreground/40")}>
+                          {on && <Check className="size-4" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5 font-semibold">
+                            <span className="max-w-full truncate">{c.full_name}</span>
+                            {c.priority && <Star className="size-3.5 shrink-0 fill-current text-primary" />}
+                          </span>
+                          <span className="block text-xs text-muted-foreground">
+                            {c.age} {plural(c.age, "год", "года", "лет")} · м. {c.metro} · навыки {c.communication}/10
+                          </span>
+                          <span className="block text-xs text-muted-foreground">Опыт: {c.experience ?? "не заполнено"}</span>
+                          {c.training_on && <span className="block text-xs text-wait">Обучение уже назначено на {dayMonth(c.training_on)}</span>}
+                          {c.invited && (
+                            <span className="block text-xs text-wait">
+                              Уже приглашён(а) на эту дату: {c.invited.answer === "can" ? "может" : c.invited.answer === "cannot" ? "не может" : "ждёт ответа"}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          <section className={section}>
+            <h3 className="font-semibold">Обучающие на дату</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Отметьте, кто готов обучать в этот день, и скольким кандидатам каждый готов помочь — по умолчанию одному.
+              Список сохранится и во вкладке «Обучающие».
+            </p>
+            <ul className="mt-4 space-y-2">
+              {data.trainers.map((t) => {
+                const mine = ready.find((x) => x.id === t.id);
+                return (
+                  <li key={t.id} className="rounded-2xl bg-muted/50 px-4 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <button type="button" className="block max-w-full truncate py-0.5 text-left font-semibold underline-offset-2 hover:underline"
+                                onClick={() => openProfile(t.username, t.telegram_id, t.name)}>{t.name}</button>
+                        <p className="text-xs text-muted-foreground">записано на дату: {t.current}</p>
+                      </div>
+                      <label className="flex shrink-0 items-center gap-2 text-sm font-semibold">
+                        <Switch checked={!!mine} onCheckedChange={() => switchTrainer(t)} />
+                        Готов
+                      </label>
+                    </div>
+                    {mine && (
+                      <div className="mt-2 flex items-center justify-between gap-3">
+                        <span className="text-sm text-muted-foreground">Рекомендуется</span>
+                        <div className="flex items-center gap-1" role="group" aria-label="Рекомендуемое число кандидатов">
+                          <button type="button" aria-label="Меньше" className={stepButton} disabled={mine.recommended <= 1}
+                                  onClick={() => stepTrainer(t.id, mine.recommended, -1)}><Minus className="size-4" /></button>
+                          <span className="w-8 text-center font-semibold tabular">{mine.recommended}</span>
+                          <button type="button" aria-label="Больше" className={stepButton} disabled={mine.recommended >= 20}
+                                  onClick={() => stepTrainer(t.id, mine.recommended, 1)}><Plus className="size-4" /></button>
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+
+          <section className={section}>
+            <h3 className="font-semibold">Сообщение кандидатам</h3>
+            <p className="whitespace-pre-line mt-3 rounded-2xl bg-muted/50 px-4 py-3 text-sm">
+              {preview.data?.text ?? "…"}
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Кнопки «Я могу» и «Я не могу» бот добавляет сам. Текст меняется в настройках сообщений.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button className="h-11 rounded-xl" disabled={!!busy || chosen.length === 0} onClick={send}>
+                {busy === "send" ? <LoaderCircle className="animate-spin" /> : <Send />} Отправить {chosen.length}{" "}
+                {plural(chosen.length, "кандидату", "кандидатам", "кандидатам")}
+              </Button>
+              <Button variant="ghost" className="h-11 rounded-xl" disabled={!!busy} onClick={onCancel}>Отмена</Button>
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

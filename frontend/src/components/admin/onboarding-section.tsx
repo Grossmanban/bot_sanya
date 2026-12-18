@@ -13,8 +13,9 @@ import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
 import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, LoadLine, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted,
   TrainingLine, WaitingBadge, agreedCard, overLoad, requestLines, useLoadOn } from "../training/shared";
+import { InvitationsLine, WavesPanel } from "./waves-panel";
 
-type Tab = "new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "day";
+type Tab = "new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "day" | "waves";
 const TABS: { id: Tab; label: string }[] = [
   { id: "new", label: "Ожидают рассмотрения" },
   { id: "scheduled", label: "На обучении" },
@@ -25,6 +26,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "refresh", label: "Актуализация" },
   // 18.12 (ТЗ онбординга §4): who is ready to teach on the date and how loaded they are
   { id: "day", label: "Обучающие" },
+  // 18.12 (ТЗ онбординга §5): the invitations on a date; the pill counts those who said «могу» and are not chosen yet
+  { id: "waves", label: "Приглашения" },
 ];
 const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 const field = "h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
@@ -46,8 +49,8 @@ const byDays = (dir: Dir) => (a: Application, b: Application) => {
 /** «Онбординг» (the customer's module 3): candidates from the questionnaire → training → internship → bonuses. */
 export function OnboardingSection({ me }: { me: User }) {
   const [tab, setTab] = useState<Tab>("new");
-  // «Актуализация» and «Обучающие» have their own requests; the tab's data still carries the pills and the trainers
-  const { data, reload } = useLoad(() => api.admin.onboarding(tab === "refresh" || tab === "day" ? "new" : tab), [tab]);
+  // «Актуализация», «Обучающие» and «Приглашения» have their own requests; the tab's data still carries the pills and the trainers
+  const { data, reload } = useLoad(() => api.admin.onboarding(tab === "refresh" || tab === "day" || tab === "waves" ? "new" : tab), [tab]);
   const [age, setAge] = useState<[string, string]>(["", ""]);
   const [skill, setSkill] = useState<[number, number]>([1, 10]);
   const [days, setDays] = useState<number[]>([]);
@@ -124,6 +127,9 @@ export function OnboardingSection({ me }: { me: User }) {
   }
   if (tab === "day") {
     return <div className="space-y-4">{tabs}<TrainingDayPanel /></div>;
+  }
+  if (tab === "waves") {
+    return <div className="space-y-4">{tabs}<WavesPanel onDone={reload} /></div>;
   }
 
   return (
@@ -658,6 +664,7 @@ function Candidate({ a, me, trainers, points, onDone }: {
             : <b className="text-wait">Кандидат просит написать ему первым</b>}</p>
         )}
         {(scheduled || (a.cancel_count ?? 0) > 0) && <CancelCounter a={a} />}
+        <InvitationsLine a={a} />
         <AttemptsHistory a={a} />
       </div>
 

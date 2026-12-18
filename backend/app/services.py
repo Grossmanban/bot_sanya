@@ -841,7 +841,8 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             if user["id"] == actor["id"]:
                 raise ServiceError("Нельзя удалить свой аккаунт", 409, "self")
             tg = user["telegram_id"]
-            counted = (*_OWN_ROWS, "shifts", "applications", "event_logs", "invite_links", "goals", "alice_tasks")
+            counted = (*_OWN_ROWS, "shifts", "applications", "event_logs", "invite_links", "goals", "alice_tasks",
+                       "training_invitations")
             snapshot = {
                 "user_id": user_id, "status": user["status"], "account_state": user["account_state"],
                 "removed": {t: n for t in counted if (n := conn.execute(
@@ -849,9 +850,14 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             }
             if n := conn.execute("SELECT COUNT(*) FROM training_day_trainers WHERE trainer_id = ?", (user_id,)).fetchone()[0]:
                 snapshot["removed"]["training_day_trainers"] = n  # the dates he was ready to teach on (ТЗ онбординга §4)
+            if n := conn.execute("SELECT COUNT(*) FROM training_wave_trainers WHERE trainer_id = ?", (user_id,)).fetchone()[0]:
+                snapshot["removed"]["training_wave_trainers"] = n  # the waves he taught in (ТЗ онбординга §5)
             mine_apps = "(SELECT id FROM applications WHERE user_id = ?)"
             mine_tx = "(SELECT id FROM financial_transactions WHERE user_id = ?)"
             mine_links = "(SELECT id FROM invite_links WHERE user_id = ?)"
+            # 18.12 (ТЗ онбординга §5): his invitations go with the questionnaire; the waves stay — without him
+            conn.execute(f"DELETE FROM training_invitations WHERE user_id = ? OR application_id IN {mine_apps}",
+                         (user_id, user_id))
             # training tree first (request_messages → requests → cancellations/messages → applications)
             conn.execute(f"""DELETE FROM request_messages WHERE request_id IN (
                 SELECT id FROM training_requests WHERE application_id IN {mine_apps})""", (user_id,))
@@ -882,6 +888,10 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             for table in _OWN_ROWS:
                 conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM training_day_trainers WHERE trainer_id = ?", (user_id,))  # ready-for-a-date marks
+            # 18.12 (ТЗ онбординга §5): the waves keep their lists and answers — without him as a trainer or the author
+            conn.execute("DELETE FROM training_wave_trainers WHERE trainer_id = ?", (user_id,))
+            conn.execute("UPDATE training_invitations SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
+            conn.execute("UPDATE training_waves SET created_by = NULL WHERE created_by = ?", (user_id,))
             conn.execute("UPDATE call_log SET caller_id = NULL WHERE caller_id = ?", (user_id,))  # his calls stay, without the name
             # 18.12: the owner's fund ledger keeps its sums — an accrual only forgets whose payout it came from
             conn.execute("UPDATE fund_accruals SET user_id = NULL WHERE user_id = ?", (user_id,))

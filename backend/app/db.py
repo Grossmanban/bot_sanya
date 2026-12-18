@@ -2731,3 +2731,53 @@ CREATE TABLE training_day_trainers (
 );
 CREATE INDEX ix_training_day_trainers_trainer ON training_day_trainers(trainer_id, training_date);
 """)
+
+
+# 18.12 (ТЗ онбординга §5): приглашения на дату — «волна» (одна рассылка: дата, время и место — последние два
+# необязательны), обучающие волны (снимок списка даты на момент отправки) и по строке на кандидата. Ответ и точное
+# время нажатия хранятся отдельно для каждой даты; «могу → не могу» меняется до окончательного выбора (прежний ответ
+# и число изменений — рядом), ответ после выбора — только в историю (late_answer). delivered — доставлено ли сообщение
+# (NULL — ещё не пробовали, 0 — бот не смог написать): приглашение не теряется, его повторяют кнопкой. Уникальность
+# (волна, заявка) защищает от дублей. Номер 89 — на линии онбординга; при слиянии с веткой финансов её номера
+# сверяются с фактом.
+MIGRATIONS.append("""
+CREATE TABLE training_waves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    training_date TEXT NOT NULL,
+    training_time TEXT,
+    training_location TEXT,
+    status TEXT NOT NULL DEFAULT 'sent' CHECK (status IN ('sent', 'selected', 'closed')),
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX ix_training_waves_date ON training_waves (training_date, id);
+CREATE TABLE training_wave_trainers (
+    wave_id INTEGER NOT NULL REFERENCES training_waves(id),
+    trainer_id INTEGER NOT NULL REFERENCES users(id),
+    recommended INTEGER NOT NULL DEFAULT 1 CHECK (recommended BETWEEN 1 AND 20),
+    PRIMARY KEY (wave_id, trainer_id)
+);
+CREATE TABLE training_invitations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    wave_id INTEGER NOT NULL REFERENCES training_waves(id),
+    application_id INTEGER NOT NULL REFERENCES applications(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'invited' CHECK (status IN ('invited', 'can', 'cannot', 'selected', 'not_selected')),
+    delivered INTEGER CHECK (delivered IN (0, 1)),
+    invited_at TEXT NOT NULL,
+    answered_at TEXT,
+    answer TEXT CHECK (answer IS NULL OR answer IN ('can', 'cannot')),
+    first_answered_at TEXT,
+    answer_prev TEXT CHECK (answer_prev IS NULL OR answer_prev IN ('can', 'cannot')),
+    answer_changes INTEGER NOT NULL DEFAULT 0,
+    late_answer TEXT CHECK (late_answer IS NULL OR late_answer IN ('can', 'cannot')),
+    late_answered_at TEXT,
+    reminded_at TEXT,
+    overdue_at TEXT,
+    selected_at TEXT,
+    trainer_id INTEGER REFERENCES users(id),
+    UNIQUE (wave_id, application_id)
+);
+CREATE INDEX ix_training_invitations_app ON training_invitations (application_id, id);
+CREATE INDEX ix_training_invitations_wave ON training_invitations (wave_id, status);
+""")

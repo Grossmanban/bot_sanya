@@ -342,6 +342,28 @@ confirmed}], current, recommended}` — кого можно отметить г�
 целое 1–20, по умолчанию 1): названные заменяют список даты → тот же ответ; право `registrations`; 422 `past_date`
 (дата прошла), `bad_recommended`, `bad_trainer` (не владелец, не тренер, без «Обучения» и без кандидата на дату); повтор
 с тем же ключом — ничего нового; событие `TRAINING_DAY_SET` ([[10 - Обучение кандидата]]) ·
+`GET /api/admin/training-waves` — приглашения на дату, волны — последние сверху: `{items: [{id, date, date_text, weekday,
+time, location, status, created_at, sent_text, hours, wait, author, counts, trainers}]}` (`counts`: total, delivered, sending,
+undelivered, can, cannot, waiting, overdue, selected, not_selected, left); право `registrations` ·
+`GET /api/admin/training-waves/new?date=ГГГГ-ММ-ДД` — материал новой волны: `{date, date_text, weekday, time, location}`
+(время и место последней волны), `candidates` — карточки анкет с полями `training_on` (обучение уже назначено на другую
+дату) и `invited` (приглашён на эту дату волной в работе), `trainers` — список даты, `points`; 422 `past_date` ·
+`GET /api/admin/training-waves/preview?date=&time=&location=` — `{text}`: сообщение как его прочитает кандидат ·
+`GET /api/admin/training-waves/{id}` — волна целиком: то же и `trainers` с нагрузкой на дату, списки приглашений `can`
+(по времени ответа), `cannot`, `waiting`, `rest`: `{id, wave_id, application_id, date, time, location, state
+(invited/overdue/can/cannot/selected/not_selected), status, delivered (null — не отправлено), sending, undelivered, active,
+application_status, stage_title, invited_at, invited_text, hours, wait, answer, answer_title, answered_at, answered_text,
+answer_minutes, first_answered_at, answer_prev, answer_prev_title, answer_changes, late_answer, late_answer_title,
+late_answered_at, late_answered_text, reminded, reminded_at, reminded_text, overdue_at, overdue_text, overdue_hours,
+overdue_wait, selected_at, selected_text, trainer, full_name, username, telegram_id, priority, experience}`; 404 `not_found` ·
+`POST /api/admin/training-waves` — `{date, time?, location?, candidates: [id анкет] (1–300), trainers: [{id, recommended}],
+idempotency_key}`: волна, обучающие и приглашения пишутся сразу, сообщения уходят в фоне → `{wave, queued}`; 422 `past_date`,
+`bad_time`, `bad_recommended`, `bad_trainer`, `nobody` (пустой список кандидатов), 409 `not_available` (кто-то из выбранных
+больше не подходит на дату — обновить экран); повтор с тем же ключом — `{wave, queued: 0}` ·
+`POST /api/admin/training-waves/{id}/resend` — `{idempotency_key}`: повтор недоставленным → `{queued, wave}`; 409 `sending`
+(отправка ещё идёт), `nobody`, `bad_status`; 404 `not_found` ([[10 - Обучение кандидата]]) ·
+в `GET /api/admin/onboarding` — счётчик `counts.waves` (ответившие «Я могу» в открытых волнах) и в каждой карточке —
+`invitations`: `[{wave_id, date, time, location, status, answer_title, overdue, changes, late_answer, wave_status}]` ·
 `GET /api/admin/onboarding/{app}/trainer-preview` ·
 `POST /api/admin/onboarding/{app}/trainer|trainer-message|timer-reset|priority|hide|remind-referrer|training|reject|cancel-training|start-training|cancel-ack|return|contact|internship|stage|internship-units`
 (`internship-units`, 18.11: `{units}` — правка зачёта стажировки владельцем; цель закрывает стажировку;
