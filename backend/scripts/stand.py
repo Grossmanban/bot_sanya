@@ -524,7 +524,7 @@ def seed(conn, admin: bool = False) -> dict:
     # the five do not work yet and are out of the rating: the marathon keeps its nine, the rating — its picture
     conn.execute("UPDATE users SET rating_exempt = 1, work_status = 'not_working' WHERE telegram_id IN (1032, 1033, 1034, 1035, 1036)")
     fund_demo(conn, owner, day)                                              # «Фонд»: the owner's finance section
-    fund_auto_demo(conn, owner, {"pyotr": pyotr, "dmitry": dmitry, "nikita": piters[0]}, day)  # its automatic sources
+    fund_auto_demo(conn, owner, {"artem": artem, "pyotr": pyotr, "dmitry": dmitry, "vera": vera, "nikita": piters[0]}, day)  # its automatic sources, collections & subscriptions
     conn.commit()
     # fresh rows: the seed changed the three after creating them (status, role, the employee's norm)
     people = {name: svc.get_user(conn, u["id"]) for name, u in (("owner", owner), ("trainer", vera), ("employee", artem))}
@@ -731,6 +731,8 @@ def fund_demo(conn, owner: dict, day) -> None:
             return now - timedelta(days=70)
         if entity == "source":
             return now - timedelta(days=70, minutes=-entity_id)
+        if entity in ("collection", "collection_participant", "subscription", "subscription_member", "subscription_period"):
+            return now
         return now - timedelta(days=1)
 
     turns: dict[tuple[datetime, str, int], int] = {}
@@ -759,7 +761,7 @@ def fund_auto_demo(conn, owner: dict, who: dict, day) -> None:
 
     fund.update_settings(conn, owner, {"finance_mod_calc": True, "finance_mod_payouts": True,
                                        "finance_mod_fines": True, "finance_mod_referrals": True,
-                                       "finance_mod_notify": True}, key())
+                                       "finance_mod_notify": True, "finance_mod_analytics": True}, key())
     pyotr, dmitry, nikita = who["pyotr"], who["dmitry"], who["nikita"]
     for u in (pyotr, dmitry):  # approved payment details — the payout goes only to them
         conn.execute("""INSERT OR IGNORE INTO payment_profiles (user_id, phone, bank, recipient, updated_at, updated_by)
@@ -818,6 +820,50 @@ def fund_auto_demo(conn, owner: dict, who: dict, day) -> None:
     second = payouts.commit(conn, owner, title, monday, week_end, payouts.Rates.from_dict(None), None,
                             choices(((pyotr, 12_000), (dmitry, 11_500))), [], [], key())
     sync({"batch": second["id"]})
+    fund_modules_demo(conn, owner, {"artem": who["artem"], "pyotr": pyotr, "dmitry": dmitry, "vera": who["vera"]}, day)
+
+
+def fund_modules_demo(conn, owner: dict, who: dict, day) -> None:
+    """11.12 (этапы 3–4 «Фонда»): демо-сборы и демо-подписка настоящей логикой. Включает оба модуля, создаёт два сбора
+    (целевой с одобрением и двумя подтверждёнными участниками + заявка на одобрении; рекомендуемый с приглашением
+    Артёма — без обязательства, чтобы финансы сотрудника остались прежними) и подписку «Алиса Pro» с приглашением
+    Артёма. Начислений в фонд не добавляет (нет удержанных выплатой взносов), поэтому суммы test_demo_fund не меняет."""
+    fund.update_settings(conn, owner, {"finance_mod_collections": True, "finance_mod_subscriptions": True}, svc.new_key())
+    deadline = (datetime(day(10).year, day(10).month, day(10).day, 21, 0, tzinfo=settings.tz)).isoformat(timespec="seconds")
+    deadline2 = (datetime(day(7).year, day(7).month, day(7).day, 20, 0, tzinfo=settings.tz)).isoformat(timespec="seconds")
+    # 1. Целевой сбор (пример ТЗ §13): цель 30 000 ₽, двое одобрены (20 000 + 10 000), одна заявка ждёт одобрения
+    trip = fund_collections.create(conn, owner, {
+        "title": "Поездка команды на конференцию",
+        "description": "Аренда автобуса и билеты на команду. Внести можно любую сумму в пределах цели.",
+        "mode": "paid_event", "kind": "target", "goal": 30_000, "min_amount": 500, "max_amount": 25_000,
+        "approval": True, "show_participants": True, "deadline_at": deadline, "cancel_refund": True,
+        "category": "team",
+    }, svc.new_key())
+    for person, amt in ((who["pyotr"], 20_000), (who["dmitry"], 10_000)):
+        card = fund_collections.join(conn, person, trip["id"], amt, trip["version"], svc.new_key())
+        fund_collections.decide_participant(conn, owner, trip["id"], card["me"]["id"], "approve", svc.new_key())
+    # третья заявка — ждёт одобрения владельца (остаётся requested, без обязательства)
+    conn.execute("""INSERT INTO collection_participants (collection_id, user_id, status, terms_id, amount, created_at, updated_at)
+                    VALUES (?, ?, 'requested', (SELECT id FROM collection_terms WHERE collection_id = ? AND version = 1), 2000, ?, ?)""",
+                 (trip["id"], who["vera"]["id"], trip["id"], svc.now_iso(), svc.now_iso()))
+    # 2. Добровольный сбор с приглашением Артёма (без обязательства — финансы Артёма не меняются)
+    gift = fund_collections.create(conn, owner, {
+        "title": "Подарок тренеру",
+        "description": "Собираем на общий подарок ко дню рождения. Сумма рекомендуемая, можно внести любую.",
+        "mode": "voluntary", "kind": "fixed", "amount": 1_500, "recommended": True,
+        "show_participants": True, "deadline_at": deadline2, "cancel_refund": True,
+    }, svc.new_key())
+    fund_collections.invite(conn, owner, gift["id"], who["artem"]["id"], 1_500, svc.new_key())
+    # 3. Подписка «Алиса Pro» с приглашением Артёма (без периода — финансы Артёма не меняются)
+    sub = fund_subscriptions.create(conn, owner, {
+        "title": "Алиса Pro",
+        "description": "Доступ к голосовому помощнику и быстрый набор заявок на смене.",
+        "price": 1_500, "period_days": 30, "pay_payout": True, "pay_manual": True,
+        "payment_note": "Перевод на карту СБП по номеру +7 (900) 000-00-00",
+        "grace_minutes": 60, "grace_days": 3, "refund_days": 7, "refund_mode": "prorated",
+        "delivery": "manual", "fund_percent": 20, "self_subscribe": True, "auto_renew": True,
+    }, svc.new_key())
+    fund_subscriptions.invite(conn, owner, sub["id"], who["artem"]["id"], svc.new_key())
 
 
 def init_data() -> dict[str, str]:

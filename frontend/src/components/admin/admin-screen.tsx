@@ -63,12 +63,13 @@ import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
 // 11.12: «Фонд» is a chunk of its own — the staff panel does not carry the owner's finance screens for everybody
 const FundSection = dynamic(() => import("./fund/fund-section").then((m) => m.FundSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
-// 11.12 (этап 4): «Подписки» — the owner's subscription screens; «Выдача подписок» — the delivery queue for the
+// 11.12 (этап 3–4): «Сборы» и «Подписки» — owner-only screens; «Выдача подписок» — the delivery queue for the
 // `subscription_delivery` holders (a plain employee with the toggle gets only this section in the whole panel)
+const CollectionsSection = dynamic(() => import("./collections/collections-section").then((m) => m.CollectionsSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 const SubscriptionsSection = dynamic(() => import("./subscriptions/subscriptions-section").then((m) => m.SubscriptionsSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 const SubscriptionDeliverySection = dynamic(() => import("./subscriptions/subscription-delivery").then((m) => m.SubscriptionDeliverySection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
-type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "subscriptions" | "subscription-delivery" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "instructors" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "collections" | "subscriptions" | "subscription-delivery" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "instructors" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -95,6 +96,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "payouts", label: "Выплаты", need: "money" },
   // 11.12 (ТЗ финансовой системы): «Фонд» — the owner's closed finance section; only the owner holds «finance»
   { id: "fund", label: "Фонд", need: "finance" },
+  // 11.12 (этап 3 фонда): «Сборы» — командные сборы и платные мероприятия, только владелец
+  { id: "collections", label: "Сборы", need: "finance" },
   // 11.12 (этап 4 фонда): «Подписки» — the subscriptions themselves, again the owner only
   { id: "subscriptions", label: "Подписки", need: "finance" },
   // 11.12 (этап 4 фонда): the delivery queue — the owners, the admins and the people with the personal toggle
@@ -123,7 +126,7 @@ const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
   { id: "people", label: "Люди", sections: ["team", "calllist", "onboarding", "groups", "access", "instructors"] },
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
-  { id: "money", label: "Деньги", sections: ["penalties", "payouts", "fund", "subscriptions", "subscription-delivery"] },
+  { id: "money", label: "Деньги", sections: ["penalties", "payouts", "fund", "collections", "subscriptions", "subscription-delivery"] },
   { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
   { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events", "duels"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
@@ -260,6 +263,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "networks": return <NetworksSection />;
       case "payouts": return <PayoutsSection />;
       case "fund": return <FundSection />;
+      case "collections": return <CollectionsSection onOpenFund={() => setSection("fund")} />;
       case "subscriptions": return <SubscriptionsSection productsEnabled={productsEnabled} />;
       case "subscription-delivery": return <SubscriptionDeliverySection />;
       case "goals": return <GoalsSection me={me} />;

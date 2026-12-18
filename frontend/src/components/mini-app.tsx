@@ -149,6 +149,11 @@ export function MiniApp() {
       writeSession("tab", "admin");
       return "admin";
     }
+    if (link?.open === "collections") {
+      // 11.12 (этап 3 фонда): «Открыть сбор» — сотруднику в Профиль (владельца useEffect ниже переведёт в Админ → Сборы)
+      writeSession("tab", "profile");
+      return "profile";
+    }
     if (link?.open === "subscriptions") {
       // 11.12 (этап 4 фонда): «Открыть подписку» — Профиль → Мои подписки, the very subscription opens by itself
       writeSession("tab", "profile");
@@ -183,10 +188,16 @@ export function MiniApp() {
       rememberHeader(loaded.header);
       setMe(loaded);
       setFatal(null);
+      if (startLink?.open === "collections" && (loaded.user?.is_owner || loaded.capabilities?.includes("finance"))) {
+        writeSession("admin-section", "collections");
+        writeSession("admin-group:money", "collections");
+        writeSession("tab", "admin");
+        setTabState("admin");
+      }
     } catch (e) {
       setFatal(e instanceof Error ? e.message : "Не удалось загрузить данные");
     }
-  }, []);
+  }, [startLink]);
 
   useEffect(() => {
     // the SDK script is loaded synchronously in <head>, so WebApp is ready here

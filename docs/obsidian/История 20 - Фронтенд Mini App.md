@@ -6,6 +6,8 @@
 
 ## История изменений
 
+- 2026-12-18 — слияние финансов ТЗ 11.12 (этапы 2–5) и новый экран «Сборы»: в группе «Деньги» добавлены ленивые разделы «Сборы» (`admin/collections/collections-section.tsx`, `lib/collections-api.ts`), «Подписки» (`admin/subscriptions/subscriptions-section.tsx`, `lib/subscriptions-api.ts`) и «Выдача подписок» (`admin/subscriptions/subscription-delivery.tsx`); в «Фонде» — вкладка «Аналитика» (`fund-analytics.tsx`), модули/режимы/источники (`fund-modules.tsx`) и задача `check`; в «Профиле» сотрудника — ленивые «Командные сборы» (`collections/my-collections.tsx`) и «Мои подписки» (`subscriptions/my-subscriptions.tsx`); диплинки `?open=collections&entry=N`, `?open=subscriptions&entry=N`, `?open=subscription-delivery&entry=N`; «Карьера» переведена в ленивый кусок, First Load JS — 235 КБ; стенд `finall` — 22 кадра 390 px в обеих темах, `bad: 0`.
+
 - 2026-12-18 — этап 9 ТЗ онбординга (§16): в «Личных разрешениях» учёт `implies` («Включено через «…»»); в `admin-screen.tsx` и `onboarding-section.tsx` / `waves-panel.tsx` — видимость раздела «Онбординг» и кнопок по новым правам.
 
 - 2026-12-18 — этап 8 ТЗ онбординга (§12, §15): в описании `onboarding-section.tsx` — окно «Сеть и руководитель» (`AccessForm`, блок в `StageForm`, `usePlacement` / `PlacementFields`), строка сети и руководителя на карточке, ссылка «История кандидата» (`CandidateHistory`).
