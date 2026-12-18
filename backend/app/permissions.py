@@ -95,7 +95,9 @@ CAN = {
     "products": {OWNER, ADMIN},     # ТЗ 27.10 §28: give and take access to «Работа» products
     "alice": {OWNER, ADMIN},        # ТЗ 27.10 §32, §38: QR codes, search queries, moderation, statistics
     "grants": {OWNER, ADMIN},       # 18.11: the personal toggles in «Команда» (broadcasts to everyone, onboarding)
-    "delete_accounts": {OWNER},     # 01.12: full account deletion with all data — irreversible
+    "delete_accounts": {OWNER},     # 01.12: full account deletion with all data — irreversible; 18.12 (ТЗ онбординга
+    # §14, §16): только владелец — правом не выдаётся (исключено из GRANTABLE и GRANT_CATALOG), выданное раньше
+    # снимает миграция 86 и игнорируется всегда, даже если строка вставлена прямо в user_grants в обход API
     # 01.12 LADDER (docs/tz-ladder.md): career statuses, LP, achievements
     "ladder": {OWNER, ADMIN},       # overview, recommendations, status decisions, exceptions, full history
     "lp": {OWNER, ADMIN, TRAINER},  # LP operations and history within manages (a trainer — their network)
@@ -114,7 +116,7 @@ CAN = {
 # lp_manage (LADDER) is grantable but lives outside CAN: it opens LP operations on anyone, never history/profiles.
 # The LADDER management rights (ladder/lp/achievements/achievement_confirm) stay role-bound — not grantable.
 GRANTABLE = (frozenset(CAN) | {"lp_manage"}) - {"roles", "grants", "ladder", "lp", "achievements", "achievement_confirm",
-                                                "finance"}
+                                                "finance", "delete_accounts"}
 
 # these grants only the owner may give or take (LADDER «Управление LP», docs/tz-ladder.md §8.4)
 OWNER_ONLY_GRANTS = {"lp_manage"}
@@ -147,7 +149,6 @@ GRANT_CATALOG = {
     "contacts": ("Контакты для связи", "Подтверждать и править номера телефонов сотрудников после звонка", "Люди"),
     "remind_profiles": ("Напоминания о профиле", "«Напомнить о заполнении» по всей команде", "Люди"),
     "block": ("Блокировка", "Блокировать и разблокировать сотрудников, скрывать из команды", "Люди"),
-    "delete_accounts": ("Удаление аккаунтов", "Полное удаление аккаунта сотрудника со всеми данными — безвозвратно", "Люди"),
     "networks": ("Сети", "Создание и правка сетей, привязка тренеров и инструкторов", "Люди"),
     "all_people": ("События и цели — вся команда", "Общекомандные события и цели, не только своей сети", "Люди"),
     "duels": ("Дуэли — может устраивать", "Устраивать дуэли для своих людей: вызов, приём заявок, ставка", "Люди"),
@@ -165,7 +166,7 @@ GRANT_CATALOG = {
 }
 
 # granting these asks for a confirmation in the UI — real money, disabling people, mass annulment
-DANGEROUS_GRANTS = {"money", "block", "global_actual", "delete_accounts"}
+DANGEROUS_GRANTS = {"money", "block", "global_actual"}
 
 
 def has_grant(user: dict | None, capability: str) -> bool:
@@ -179,8 +180,8 @@ def can(actor: dict | None, capability: str, target: dict | None = None) -> bool
     if not actor or not is_staff(actor):
         return False
     # 11.12: finance — только владелец по построению; грант finance игнорируется всегда,
-    # даже если строка вставлена прямо в user_grants в обход API
-    if capability != "finance" and has_grant(actor, capability):
+    # даже если строка вставлена прямо в user_grants в обход API. 18.12 (ТЗ онбординга §14): delete_accounts — то же
+    if capability not in ("finance", "delete_accounts") and has_grant(actor, capability):
         return True  # a personal grant acts on the whole team, like an admin's (30.11)
     if role_of(actor) not in CAN[capability]:
         return False

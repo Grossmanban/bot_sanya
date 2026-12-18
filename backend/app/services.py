@@ -801,90 +801,120 @@ def set_user_hidden(conn, actor: dict, user_id: int, on: bool, key: str) -> tupl
     return get_user(conn, user_id), True
 
 
+# 18.12 (ТЗ онбординга §14): the person's own rows — they go with the account (WHERE user_id = ?). The order matters
+# where the person's rows point at each other: a claim — before its LP transaction, a limit request — before its shift.
+# test_account_delete walks every foreign key to users against this map: a new table must be written in here.
+_OWN_ROWS = (
+    "shift_change_requests", "reports", "attendance_violations", "financial_transactions", "payout_items",
+    "payment_profile_log", "payment_profiles", "broadcast_deliveries", "broadcast_replies", "event_entries",
+    "event_participants", "duel_entries", "product_access", "group_members", "group_invites", "training_access",
+    "manual_access", "manual_progress", "profile_requests", "user_grants", "user_contacts", "call_log",
+    "ladder_achievement_claims", "ladder_weeks", "ladder_status_history", "ladder_recommendations",
+    "ladder_exceptions", "ladder_rank_snapshots", "lp_transactions", "limit_requests", "quality_marks",
+    "poll_votes", "instructor_requests",
+)
+
+
 def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, bool]:
     """01.12: full account deletion — the person and every record of theirs (shifts, reports, money, questionnaires,
     links, grants) disappear for good; other people's references to them are nulled. The journal keeps one
     ACCOUNT_DELETED entry under the actor. Afterwards a fresh referral link registers the person from scratch.
-    Returns (deleted, changed)."""
+    Returns (deleted, changed).
+    18.12 (ТЗ онбординга §14): only the owner — a granted delete_accounts is ignored; career, LP, limits, quality,
+    polls and instructor requests go with the account; requests the person made on other people's applications stay
+    in those candidates' history without the initiator; the journal keeps the internal id and the counters of the
+    removed rows — no name, no Telegram id."""
     _check_key(key)
-    with transaction(conn):
-        actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "delete_accounts"):
-            raise ServiceError("Удалять аккаунты может только владелец", 403, "forbidden")
-        if _seen(conn, key):
-            return True, False
-        user = get_user(conn, user_id)
-        if user is None:
-            raise ServiceError("Пользователь не найден", 404, "not_found")
-        if perms.is_owner(user):
-            raise ServiceError("Владельца удалить нельзя", 409, "owner")
-        if user["id"] == actor["id"]:
-            raise ServiceError("Нельзя удалить свой аккаунт", 409, "self")
-        tg = user["telegram_id"]
-        snapshot = {
-            "telegram_id": tg, "name": full_name(user), "status": user["status"], "account_state": user["account_state"],
-            "shifts": conn.execute("SELECT COUNT(*) FROM shifts WHERE user_id = ?", (user_id,)).fetchone()[0],
-            "transactions": conn.execute("SELECT COUNT(*) FROM financial_transactions WHERE user_id = ?", (user_id,)).fetchone()[0],
-        }
-        mine_apps = "(SELECT id FROM applications WHERE user_id = ?)"
-        mine_tx = "(SELECT id FROM financial_transactions WHERE user_id = ?)"
-        mine_links = "(SELECT id FROM invite_links WHERE user_id = ?)"
-        # training tree first (request_messages → requests → cancellations/messages → applications)
-        conn.execute(f"""DELETE FROM request_messages WHERE request_id IN (
-            SELECT id FROM training_requests WHERE initiator_id = ? OR application_id IN {mine_apps})""",
-                     (user_id, user_id))
-        conn.execute(f"DELETE FROM training_requests WHERE initiator_id = ? OR application_id IN {mine_apps}",
-                     (user_id, user_id))
-        conn.execute(f"DELETE FROM training_cancellations WHERE application_id IN {mine_apps}", (user_id,))
-        conn.execute(f"DELETE FROM candidate_messages WHERE application_id IN {mine_apps}", (user_id,))
-        conn.execute("DELETE FROM applications WHERE user_id = ?", (user_id,))
-        # other people's rows pointing at his money (referral bonuses on their applications, linked transactions)
-        conn.execute(f"UPDATE applications SET stage1_bonus_tx = NULL WHERE stage1_bonus_tx IN {mine_tx}", (user_id,))
-        conn.execute(f"UPDATE applications SET stage2_bonus_tx = NULL WHERE stage2_bonus_tx IN {mine_tx}", (user_id,))
-        conn.execute(f"UPDATE financial_transactions SET linked_tx_id = NULL WHERE linked_tx_id IN {mine_tx}", (user_id,))
-        conn.execute(f"""UPDATE attendance_violations SET linked_fine_transaction_id = NULL
-                         WHERE linked_fine_transaction_id IN {mine_tx}""", (user_id,))
-        # 10.12: записи колеса указывают на победителя и на проводку бонуса — уходят раньше и человека, и его денег
-        conn.execute("DELETE FROM event_prizes WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM event_raffles WHERE winner_id = ?", (user_id,))
-        # 10.12: дуэль уходит вместе с участником — сопернику остаётся то, что ставка уже перевела
-        conn.execute("DELETE FROM duel_entries WHERE duel_id IN (SELECT id FROM duels WHERE user_a = ? OR user_b = ?)",
-                     (user_id, user_id))
-        conn.execute("DELETE FROM duels WHERE user_a = ? OR user_b = ?", (user_id, user_id))
-        for table in ("shift_change_requests", "reports", "attendance_violations", "financial_transactions",
-                      "payout_items", "payment_profile_log", "payment_profiles", "broadcast_deliveries",
-                      "broadcast_replies", "event_entries", "event_participants", "duel_entries", "product_access",
-                      "group_members", "group_invites", "training_access", "manual_access", "manual_progress",
-                      "profile_requests", "user_grants", "user_contacts", "call_log"):
-            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-        conn.execute("UPDATE call_log SET caller_id = NULL WHERE caller_id = ?", (user_id,))  # his calls stay, without the name
-        conn.execute("DELETE FROM alice_photos WHERE task_id IN (SELECT id FROM alice_tasks WHERE user_id = ?)", (user_id,))
-        for table in ("alice_tasks", "alice_qr_assign", "alice_topics"):
-            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM goal_participants WHERE user_id = ? OR goal_id IN (SELECT id FROM goals WHERE user_id = ?)",
-                     (user_id, user_id))
-        conn.execute("DELETE FROM goal_days WHERE goal_id IN (SELECT id FROM goals WHERE user_id = ?)", (user_id,))
-        conn.execute("DELETE FROM goals WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM shifts WHERE user_id = ?", (user_id,))  # event_logs.shift_id sets itself NULL
-        # links and telegram-keyed traces — a fresh link must find nothing of this person
-        conn.execute(f"DELETE FROM referral_hits WHERE referrer_id = ? OR telegram_id = ? OR link_id IN {mine_links}",
-                     (user_id, tg, user_id))
-        conn.execute(f"DELETE FROM invite_uses WHERE user_id = ? OR telegram_id = ? OR link_id IN {mine_links}",
-                     (user_id, tg, user_id))
-        conn.execute(f"UPDATE invite_links SET replaced_by = NULL WHERE replaced_by IN {mine_links}", (user_id,))
-        conn.execute("DELETE FROM invite_links WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM access_attempts WHERE telegram_id = ?", (tg,))
-        # other people's references to the person
-        conn.execute("UPDATE users SET referrer_id = NULL WHERE referrer_id = ?", (user_id,))
-        conn.execute("UPDATE users SET instructor_id = NULL WHERE instructor_id = ?", (user_id,))
-        conn.execute("UPDATE networks SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
-        conn.execute("UPDATE applications SET referrer_id = NULL WHERE referrer_id = ?", (user_id,))
-        conn.execute("UPDATE applications SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
-        conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL WHERE resolution_admin_id = ?", (user_id,))
-        conn.execute("DELETE FROM event_logs WHERE user_id = ?", (user_id,))
-        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACCOUNT_DELETED", key=key,
-                  old=snapshot, description=f"Удалён аккаунт: {full_name(user)} (ID {tg})")
-        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    try:
+        with transaction(conn):
+            actor = _fresh_actor(conn, actor)
+            if not perms.can(actor, "delete_accounts"):
+                raise ServiceError("Удалять аккаунты может только владелец", 403, "forbidden")
+            if _seen(conn, key):
+                return True, False
+            user = get_user(conn, user_id)
+            if user is None:
+                raise ServiceError("Пользователь не найден", 404, "not_found")
+            if perms.is_owner(user):
+                raise ServiceError("Владельца удалить нельзя", 409, "owner")
+            if user["id"] == actor["id"]:
+                raise ServiceError("Нельзя удалить свой аккаунт", 409, "self")
+            tg = user["telegram_id"]
+            counted = (*_OWN_ROWS, "shifts", "applications", "event_logs", "invite_links", "goals", "alice_tasks")
+            snapshot = {
+                "user_id": user_id, "status": user["status"], "account_state": user["account_state"],
+                "removed": {t: n for t in counted if (n := conn.execute(
+                    f"SELECT COUNT(*) FROM {t} WHERE user_id = ?", (user_id,)).fetchone()[0])},
+            }
+            mine_apps = "(SELECT id FROM applications WHERE user_id = ?)"
+            mine_tx = "(SELECT id FROM financial_transactions WHERE user_id = ?)"
+            mine_links = "(SELECT id FROM invite_links WHERE user_id = ?)"
+            # training tree first (request_messages → requests → cancellations/messages → applications)
+            conn.execute(f"""DELETE FROM request_messages WHERE request_id IN (
+                SELECT id FROM training_requests WHERE application_id IN {mine_apps})""", (user_id,))
+            conn.execute(f"DELETE FROM training_requests WHERE application_id IN {mine_apps}", (user_id,))
+            # his requests on other people's applications stay in those candidates' history (ТЗ §15) — without him
+            conn.execute("UPDATE training_requests SET initiator_id = NULL WHERE initiator_id = ?", (user_id,))
+            conn.execute(f"DELETE FROM training_cancellations WHERE application_id IN {mine_apps}", (user_id,))
+            conn.execute(f"DELETE FROM candidate_messages WHERE application_id IN {mine_apps}", (user_id,))
+            conn.execute("DELETE FROM applications WHERE user_id = ?", (user_id,))
+            # other people's rows pointing at his money (referral bonuses on their applications, linked transactions)
+            conn.execute(f"UPDATE applications SET stage1_bonus_tx = NULL WHERE stage1_bonus_tx IN {mine_tx}", (user_id,))
+            conn.execute(f"UPDATE applications SET stage2_bonus_tx = NULL WHERE stage2_bonus_tx IN {mine_tx}", (user_id,))
+            conn.execute(f"UPDATE financial_transactions SET linked_tx_id = NULL WHERE linked_tx_id IN {mine_tx}", (user_id,))
+            conn.execute(f"""UPDATE attendance_violations SET linked_fine_transaction_id = NULL
+                             WHERE linked_fine_transaction_id IN {mine_tx}""", (user_id,))
+            # 10.12: записи колеса указывают на победителя и на проводку бонуса — уходят раньше и человека, и его денег
+            conn.execute("DELETE FROM event_prizes WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM event_raffles WHERE winner_id = ?", (user_id,))
+            # 18.12: the last spin's winner is forgotten — the wheel can be spun again
+            conn.execute("UPDATE events SET raffle_winner_id = NULL WHERE raffle_winner_id = ?", (user_id,))
+            # 10.12: дуэль уходит вместе с участником — сопернику остаётся то, что ставка уже перевела
+            conn.execute("DELETE FROM duel_entries WHERE duel_id IN (SELECT id FROM duels WHERE user_a = ? OR user_b = ?)",
+                         (user_id, user_id))
+            conn.execute("DELETE FROM duels WHERE user_a = ? OR user_b = ?", (user_id, user_id))
+            # the cards of his event entries (event_entry_messages → event_entries)
+            conn.execute("DELETE FROM event_entry_messages WHERE entry_id IN (SELECT id FROM event_entries WHERE user_id = ?)",
+                         (user_id,))
+            for table in _OWN_ROWS:
+                conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            conn.execute("UPDATE call_log SET caller_id = NULL WHERE caller_id = ?", (user_id,))  # his calls stay, without the name
+            # 18.12: the owner's fund ledger keeps its sums — an accrual only forgets whose payout it came from
+            conn.execute("UPDATE fund_accruals SET user_id = NULL WHERE user_id = ?", (user_id,))
+            conn.execute("UPDATE poll_options SET suggested_by = NULL WHERE suggested_by = ?", (user_id,))
+            conn.execute("DELETE FROM alice_photos WHERE task_id IN (SELECT id FROM alice_tasks WHERE user_id = ?)", (user_id,))
+            for table in ("alice_tasks", "alice_qr_assign", "alice_topics"):
+                conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM goal_participants WHERE user_id = ? OR goal_id IN (SELECT id FROM goals WHERE user_id = ?)",
+                         (user_id, user_id))
+            conn.execute("DELETE FROM goal_days WHERE goal_id IN (SELECT id FROM goals WHERE user_id = ?)", (user_id,))
+            conn.execute("DELETE FROM goals WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM shifts WHERE user_id = ?", (user_id,))  # event_logs.shift_id sets itself NULL
+            # links and telegram-keyed traces — a fresh link must find nothing of this person
+            conn.execute(f"DELETE FROM referral_hits WHERE referrer_id = ? OR telegram_id = ? OR link_id IN {mine_links}",
+                         (user_id, tg, user_id))
+            conn.execute(f"DELETE FROM invite_uses WHERE user_id = ? OR telegram_id = ? OR link_id IN {mine_links}",
+                         (user_id, tg, user_id))
+            conn.execute(f"UPDATE invite_links SET replaced_by = NULL WHERE replaced_by IN {mine_links}", (user_id,))
+            conn.execute("DELETE FROM invite_links WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM access_attempts WHERE telegram_id = ?", (tg,))
+            # other people's references to the person
+            conn.execute("UPDATE users SET referrer_id = NULL WHERE referrer_id = ?", (user_id,))
+            conn.execute("UPDATE users SET instructor_id = NULL WHERE instructor_id = ?", (user_id,))
+            conn.execute("UPDATE networks SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
+            conn.execute("UPDATE applications SET referrer_id = NULL WHERE referrer_id = ?", (user_id,))
+            conn.execute("UPDATE applications SET trainer_id = NULL WHERE trainer_id = ?", (user_id,))
+            conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL WHERE resolution_admin_id = ?", (user_id,))
+            conn.execute("DELETE FROM event_logs WHERE user_id = ?", (user_id,))
+            # 18.12: in other people's journals his actions stay, without him — 0 is the journal's «no actor»
+            conn.execute("UPDATE event_logs SET actor_id = 0 WHERE actor_id = ?", (tg,))
+            conn.execute("DELETE FROM notify_queue WHERE chat_id = ?", (tg,))  # digests queued for him are not sent
+            log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACCOUNT_DELETED", key=key,
+                      old=snapshot, description=f"Удалён аккаунт № {user_id} вместе со всеми данными человека")
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    except sqlite3.IntegrityError:
+        # 18.12: a reference _OWN_ROWS and the lines above don't know yet — the whole deletion rolls back
+        raise ServiceError("Аккаунт не удалён: в базе остались связанные записи, ничего не изменилось", 409, "linked")
     return True, True
 
 

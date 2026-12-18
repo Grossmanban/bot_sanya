@@ -185,7 +185,7 @@ function ResolvedCard({ v }: { v: Violation }) {
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        {v.resolved_by}{v.resolved_at ? `, ${ddmm(v.resolved_at.slice(0, 10))} в ${v.resolved_at.slice(11, 16)}` : ""}
+        {v.resolved_by || "—"}{v.resolved_at ? `, ${ddmm(v.resolved_at.slice(0, 10))} в ${v.resolved_at.slice(11, 16)}` : ""}
         {v.fine?.status === "cancelled" ? " · штраф позже аннулирован" : ""}
       </p>
     </section>

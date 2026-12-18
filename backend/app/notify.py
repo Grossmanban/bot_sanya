@@ -409,17 +409,19 @@ def violation_archive_text(v: dict, user: dict, resolver: dict, tx: dict | None,
     from . import violations
 
     files = violations.media_ids(v)
-    role = perms.ROLE_TITLES[perms.role_of(resolver)]
+    # 18.12: the account of the one who decided may be deleted — the copy keeps the decision without the name
+    role = perms.ROLE_TITLES[perms.role_of(resolver)] if resolver else perms.ROLE_TITLES[perms.ADMIN]
+    decided = name_handle(resolver) if resolver else "—"
     reason = violations.what(v)
     media_line = f"📎 Медиа: {files_word(len(files)) + ' — ниже' if files else 'нет'}"
     if v["status"] == "penalized":
         approved = f"\n✅ Одобрил: {name_handle(approver)}" if approver else ""
         return (f"❌ <b>ШТРАФ ЗА ПРОПУСК ГРАФИКА</b>\n👤 Кто: {name_handle(user)}\n"
-                f"👮‍♂️ Назначил: {role} {name_handle(resolver)}{approved}\n💰 Сумма: -{finance.staff_text(tx)}\n"
+                f"👮‍♂️ Назначил: {role} {decided}{approved}\n💰 Сумма: -{finance.staff_text(tx)}\n"
                 f"📝 Причина: {escape(reason)}. {escape(v['resolution_comment'] or '')}\n"
                 f"{media_line}\n⏱ Время: {stamp()}")
     return (f"☑️ <b>НАРУШЕНИЕ ПОГАШЕНО (БЕЗ ШТРАФА)</b>\n👤 Кто: {name_handle(user)}\n"
-            f"👮‍♂️ Решил: {role} {name_handle(resolver)}\n📊 Нарушение: {escape(reason)}\n"
+            f"👮‍♂️ Решил: {role} {decided}\n📊 Нарушение: {escape(reason)}\n"
             f"💬 Основание: {escape(v['resolution_comment'] or 'без указания причины')}\n{media_line}\n⏱ Время: {stamp()}")
 
 
@@ -2286,10 +2288,12 @@ class Notifier:
         user = svc.get_user(self.conn, tx["user_id"])
         v = violations.by_tx(self.conn, tx["id"]) if tx["source"] == "attendance" else None
         if v and tx["status"] == "active":
-            trainer = svc.get_user(self.conn, v["resolution_admin_id"])
+            # 18.12: the requester's account may have been deleted while the fine waited for the owner
+            trainer = svc.get_user(self.conn, v["resolution_admin_id"]) if v["resolution_admin_id"] else None
             await self._violation_out(v, tx, trainer, approver=actor)
-            await self.send(trainer["telegram_id"], f"Заявка на штраф {finance.staff_text(tx)} за пропуск графика "
-                            f"({who(user)}): одобрена.")
+            if trainer:
+                await self.send(trainer["telegram_id"], f"Заявка на штраф {finance.staff_text(tx)} за пропуск графика "
+                                f"({who(user)}): одобрена.")
             return
         trainer = svc.get_user_by_tg(self.conn, tx["created_by"])
         comment = f"\nКомментарий: {escape(tx['decision_comment'])}" if tx["decision_comment"] else ""

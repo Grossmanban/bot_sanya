@@ -1,23 +1,80 @@
-"""01.12: полное удаление аккаунта из «Команды» (право delete_accounts, выдаваемое, опасное). Удаляются все
-данные человека, чужие ссылки на него обнуляются, в журнале остаётся ACCOUNT_DELETED под актором. После удаления
-живая реферальная ссылка регистрирует человека с нуля — это и есть «сброс» для потерявшихся в системе."""
+"""01.12: полное удаление аккаунта из «Команды». Удаляются все данные человека, чужие ссылки на него обнуляются,
+в журнале остаётся ACCOUNT_DELETED под актором. После удаления живая реферальная ссылка регистрирует человека
+с нуля — это и есть «сброс» для потерявшихся в системе.
+18.12 (ТЗ онбординга §14): удаление — только владельца, правом больше не делятся; уходят и «Карьера», LP, лимиты,
+качество, опросы, заявки на инструкторство; в журнале — внутренний номер и счётчики, без имени и Telegram ID;
+тест обходит все внешние ключи схемы к users — новая таблица не может остаться за кадром."""
 
+import json
+import sqlite3
 from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import finance, invites, recruiting
+from app import db, events, finance, invites, notify, polls, recruiting, training, violations
 from app import services as svc
 from app.api import create_app
 from app.timeutil import today_local
+from scripts import stand
 
 from .conftest import requisites
 from .test_api import headers, key
 from .test_features import FakeNotifier
+from .test_polls import deliver, mk, opts
 
 FORM = {"full_name": "Агмалетдинов Руслан Рашитович", "age": 25, "metro": "Чкаловская", "min_days": 3,
         "training_days": [1, 3], "communication": 8, "truthful": True, "consent": True}
+
+
+def links_to_users(conn) -> list[tuple[str, str]]:
+    """(table, column) of every foreign key to users in the live schema."""
+    out = set()
+    for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"):
+        for fk in conn.execute(f"PRAGMA foreign_key_list({table})"):
+            if fk["table"] == "users":
+                out.add((table, fk["from"]))
+    return sorted(out)
+
+
+def aim_at(conn, user_id: int, links) -> list[str]:
+    """Point one row of every (table, column) at the person: a copy of a row that already exists (it satisfies every
+    NOT NULL and foreign key of its table); where a copy does not fit a unique index, the row itself changes hands.
+    Returns the references the scenario has no row for."""
+    missing = []
+    for table, column in links:
+        if conn.execute(f"SELECT 1 FROM {table} WHERE {column} = ? LIMIT 1", (user_id,)).fetchone():
+            continue
+        rows = conn.execute(f"SELECT * FROM {table} WHERE {column} IS NOT NULL LIMIT 50").fetchall()
+        if not rows:
+            missing.append(f"{table}.{column}")
+            continue
+        pk = [c["name"] for c in conn.execute(f"PRAGMA table_info({table})") if c["pk"]]
+        done = False
+        for row in rows:  # a copy first
+            data = dict(row)
+            if len(pk) == 1:
+                data.pop(pk[0])  # a rowid alias: the copy takes the next number
+            data[column] = user_id
+            try:
+                conn.execute(f"INSERT INTO {table} ({','.join(data)}) VALUES ({','.join('?' * len(data))})",
+                             tuple(data.values()))
+            except sqlite3.IntegrityError:
+                continue
+            done = True
+            break
+        if not done:  # the copy does not fit a unique index — an existing row is re-pointed
+            for i in range(len(rows)):
+                try:
+                    conn.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = "
+                                 f"(SELECT rowid FROM {table} WHERE {column} IS NOT NULL LIMIT 1 OFFSET {i})", (user_id,))
+                except sqlite3.IntegrityError:
+                    continue
+                done = True
+                break
+        if not done:
+            missing.append(f"{table}.{column}")
+    return missing
 
 
 def test_delete_lost_member_and_register_anew(conn, make_user):
@@ -52,7 +109,14 @@ def test_delete_lost_member_and_register_anew(conn, make_user):
         assert conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {col} = ?", (val,)).fetchone()[0] == 0, table
     assert conn.execute("SELECT COUNT(*) FROM referral_hits WHERE telegram_id = ?", (tg,)).fetchone()[0] == 0
     event = conn.execute("SELECT * FROM event_logs WHERE event_type = 'ACCOUNT_DELETED'").fetchone()
-    assert event["user_id"] == owner["id"] and "Агмалетдинов" in event["description"]
+    assert event["user_id"] == owner["id"] and event["actor_id"] == 999
+    # 18.12 (§14): the journal keeps the fact and the scope — the internal number and the counters, no name, no Telegram ID
+    kept = json.dumps([event["description"], event["old_value"], event["new_value"]], ensure_ascii=False)
+    assert "Агмалетдинов" not in kept and "trrrrttttt" not in kept and str(tg) not in kept
+    old = json.loads(event["old_value"])
+    assert (old["user_id"], old["status"], old["account_state"]) == (uid, "approved", "blocked")
+    assert old["removed"]["applications"] == 1 and old["removed"]["group_members"] == 1
+    assert old["removed"]["event_logs"] >= 1 and "telegram_id" not in old and "name" not in old
 
     # новая регистрация по живой ссылке — с нуля, новый аккаунт и анкета
     fresh = invites.current_ref(conn, svc.get_user(conn, friend["id"]))
@@ -104,12 +168,15 @@ def test_delete_takes_everything_and_nulls_references(conn, make_user):
     assert conn.execute("SELECT trainer_id FROM applications WHERE id = ?", (app_id,)).fetchone()[0] is None
     assert conn.execute("SELECT COUNT(*) FROM invite_uses WHERE telegram_id = ?",
                         (other["telegram_id"],)).fetchone()[0] == 0
+    # 18.12 (§15): the request he made on another candidate's application stays in that candidate's history — without him
+    (request,) = training.requests_of(conn, app_id)
+    assert request["initiator"] is None and request["initiator_tg"] is None and request["candidate"] == "Клик Тестов"
 
 
 def test_an_event_participant_and_the_wheel_winner_are_deleted_too(conn, make_user):
     """10.12 (регрессия к миграции 72): участник события, победитель колеса и получатель бонуса — записи в таблицах
-    событий ссылаются на человека. До исправления удаление такого аккаунта падало по FOREIGN KEY."""
-    from app import events
+    событий ссылаются на человека. До исправления удаление такого аккаунта падало по FOREIGN KEY.
+    18.12: последний победитель забывается — колесо открывается и крутится снова, бонус ему не начислить."""
     from .test_events_rework import confirm, over, the_team, wheel
     from .test_features import THU, at
 
@@ -133,36 +200,250 @@ def test_an_event_participant_and_the_wheel_winner_are_deleted_too(conn, make_us
     raffle = events.view(conn, events.get(conn, ev["id"]), svc.get_user(conn, other),
                          now=t + timedelta(seconds=30))["raffle"]
     assert raffle["state"] == "done" and all(h["user_id"] != winner for h in raffle["history"])
+    assert raffle["winner"] is None and raffle["can_spin"] and events.get(conn, ev["id"])["raffle_winner_id"] is None
+    with pytest.raises(svc.ServiceError) as e:  # there is nobody to pay the bonus to
+        events.raffle_bonus(conn, owner, ev["id"], 1500, svc.new_key())
+    assert e.value.code == "no_winner"
     # the second participant goes the same way
     svc.delete_account(conn, owner, other, key())
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_delete_guards_and_the_grant(conn, make_user):
+def test_delete_guards_and_is_owner_only(conn, make_user):
+    """01.12: владельца и себя — нельзя. 18.12 (ТЗ онбординга §14, §16): удаление — только владельца: правом больше
+    не делятся (эндпоинт разрешений его отвергает, в каталоге его нет), строка, вставленная в user_grants в обход
+    API, не действует."""
     owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
     u = make_user(first="Жертв", last="Удаления")
     admin = make_user(first="Админ")
     svc.set_role(conn, owner, admin["id"], "admin", svc.new_key())
-    with pytest.raises(svc.ServiceError) as e:  # без права — нельзя
+    with pytest.raises(svc.ServiceError) as e:  # администратор — не владелец
         svc.delete_account(conn, admin, u["id"], key())
-    assert e.value.code == "forbidden"
+    assert e.value.code == "forbidden" and svc.get_user(conn, u["id"]) is not None
     with pytest.raises(svc.ServiceError) as e:  # владельца нельзя
         svc.delete_account(conn, owner, owner["id"], key())
     assert e.value.code == "owner"
     grantee = make_user(first="Доверенный")
-    svc.set_grants(conn, owner, grantee["id"], {"delete_accounts": True}, key())
-    actor = svc.get_user(conn, grantee["id"])
-    with pytest.raises(svc.ServiceError) as e:  # себя нельзя и с правом
-        svc.delete_account(conn, actor, grantee["id"], key())
-    assert e.value.code == "self"
-    deleted, _ = svc.delete_account(conn, actor, u["id"], key())  # выданное право работает
+    client = TestClient(create_app(conn, FakeNotifier(conn)))
+    r = client.post(f"/api/admin/team/{grantee['id']}/grants",
+                    json={"grants": {"delete_accounts": True}, "idempotency_key": key()}, headers=headers(999))
+    assert r.status_code == 422 and r.json()["code"] == "bad_capability"
+    assert "delete_accounts" not in {i["capability"] for i in client.get(
+        "/api/admin/grants-catalog", headers=headers(999)).json()["items"]}
+    conn.execute("INSERT INTO user_grants (user_id, capability, granted_at) VALUES (?, 'delete_accounts', ?)",
+                 (grantee["id"], svc.now_iso()))  # в обход API
+    with pytest.raises(svc.ServiceError) as e:  # выданное не действует
+        svc.delete_account(conn, svc.get_user(conn, grantee["id"]), u["id"], key())
+    assert e.value.code == "forbidden" and svc.get_user(conn, u["id"]) is not None
+    deleted, _ = svc.delete_account(conn, owner, u["id"], key())  # владелец — может
     assert deleted and svc.get_user(conn, u["id"]) is None
     # удалённого нет и в «Команде»
-    client = TestClient(create_app(conn, FakeNotifier(conn)))
     ids = [i["id"] for i in client.get("/api/admin/team", headers=headers(999)).json()["items"]]
     assert u["id"] not in ids
-    # право выдаётся и отзывается через общий механизм грантов
-    assert "delete_accounts" in svc.grants_of(svc.get_user(conn, grantee["id"]))
-    r = client.post(f"/api/admin/team/{grantee['id']}/grants",
-                    json={"grants": {"delete_accounts": False}, "idempotency_key": key()}, headers=headers(999))
-    assert r.status_code == 200 and "delete_accounts" not in r.json()["grants"]
+
+
+def test_migration_86_owner_only_deletion():
+    """18.12 (ТЗ онбординга §14): выданные раньше права «Удаление аккаунтов» снимаются миграцией, прочие остаются;
+    решённое нарушение переживает перестройку таблицы и может остаться без того, кто его решил."""
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(db.SCHEMA)
+    for number, step in enumerate(db.MIGRATIONS[:85], start=1):
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        if callable(step):
+            step(conn)
+        else:
+            db._run_script(conn, step)
+        conn.execute(f"PRAGMA user_version = {number}")
+        conn.execute("COMMIT")
+        conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("""INSERT INTO users (telegram_id, username, first_name, last_name, status, created_at)
+                    VALUES (1, 'a', 'А', 'А', 'approved', '2026-01-01')""")
+    conn.execute("""INSERT INTO user_grants (user_id, capability, granted_at)
+                    VALUES (1, 'delete_accounts', '2026-01-01'), (1, 'review', '2026-01-01')""")
+    conn.execute("""INSERT INTO attendance_violations (user_id, week_start_date, week_end_date, required_days, actual_days,
+                    status, resolution_admin_id, resolution_comment, resolved_at, created_at)
+                    VALUES (1, '2025-12-29', '2025-01-04', 3, 1, 'waived', 1, 'тест', 't', 't')""")
+    db.migrate(conn)
+    rows = {r["capability"] for r in conn.execute("SELECT capability FROM user_grants WHERE user_id = 1")}
+    assert rows == {"review"}
+    kept = conn.execute("SELECT * FROM attendance_violations").fetchone()
+    assert (kept["id"], kept["status"], kept["resolution_comment"], kept["resolved_at"]) == (1, "waived", "тест", "t")
+    assert {r[1] for r in conn.execute("PRAGMA index_list(attendance_violations)")} >= {
+        "ix_violations_status", "ix_violations_kind_week"}
+    conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL")  # the resolver's account is gone
+    with pytest.raises(sqlite3.IntegrityError):  # a resolved row still needs its comment and time
+        conn.execute("UPDATE attendance_violations SET resolution_comment = NULL")
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 86
+    conn.close()
+
+
+def sample_rows(conn, people) -> None:
+    """One row in the tables the stand's week does not touch — the walk below needs a model to copy in every table."""
+    owner, maria = people["owner"], svc.get_user_by_tg(conn, 1005)
+    dmitry = svc.get_user_by_tg(conn, 1004)
+    mid = maria["id"]
+    t = svc.now_iso()
+    conn.execute("INSERT INTO group_members (user_id, kind, state, checked_at) VALUES (?, 'main', 'member', ?)", (mid, t))
+    conn.execute("INSERT INTO group_invites (user_id, kind, link, created_at, expires_at) VALUES (?, 'main', 't.me/x', ?, ?)",
+                 (mid, t, t))
+    conn.execute("INSERT INTO product_access (user_id, product, granted_at, granted_by) VALUES (?, 'work', ?, 999)", (mid, t))
+    conn.execute("INSERT INTO user_grants (user_id, capability, granted_at) VALUES (?, 'review', ?)", (mid, t))
+    requisites(conn, maria)
+    conn.execute("""INSERT INTO payout_batches (title, period_from, period_to, rates, total, created_by, created_at)
+                    VALUES ('Март', '2026-03-01', '2026-03-31', '{}', 0, 999, ?)""", (t,))
+    conn.execute("""INSERT INTO payout_items (batch_id, user_id, role, personal_volume, team_volume, base_calc, base,
+                                             bonuses, fines, deductions, total, carried_debt)
+                    VALUES ((SELECT MAX(id) FROM payout_batches), ?, 'employee', 1, 0, 1, 0, 0, 0, 0, 0, 0)""", (mid,))
+    conn.execute("INSERT INTO broadcasts (author_id, audience, text, created_at) VALUES (999, 'all', 'Текст', ?)", (t,))
+    broadcast = conn.execute("SELECT MAX(id) FROM broadcasts").fetchone()[0]
+    conn.execute("INSERT INTO broadcast_deliveries (broadcast_id, user_id, delivered, sent_at) VALUES (?, ?, 1, ?)",
+                 (broadcast, mid, t))
+    conn.execute("INSERT INTO broadcast_replies (broadcast_id, user_id, text, created_at) VALUES (?, ?, 'Принял', ?)",
+                 (broadcast, mid, t))
+    conn.execute("""INSERT INTO attendance_violations (user_id, week_start_date, week_end_date, required_days, actual_days,
+                                                      created_at) VALUES (?, '2026-01-05', '2026-01-11', 3, 1, ?)""", (mid, t))
+    conn.execute("""INSERT INTO attendance_violations (user_id, week_start_date, week_end_date, required_days, actual_days,
+                    status, resolution_admin_id, resolution_comment, resolved_at, created_at)
+                    VALUES (?, '2025-12-29', '2025-01-04', 3, 1, 'waived', ?, 'тест', 't', 't')""", (mid, owner["id"]))
+    conn.execute("INSERT INTO payment_profile_log (user_id, old_value, new_value, actor, created_at) VALUES (?, NULL, '{}', 999, 't')",
+                 (mid,))
+    conn.execute("""INSERT INTO goals (title, kind, target, date_from, date_to, user_id, created_by, created_at)
+                    VALUES ('Личная', 'personal', 10, '2026-01-05', '2026-01-11', ?, 999, ?)""", (mid, t))
+    conn.execute("INSERT INTO goal_participants (goal_id, user_id, joined_at) VALUES ((SELECT MAX(id) FROM goals), ?, ?)",
+                 (dmitry["id"], t))
+    conn.execute("INSERT INTO ladder_status_history (user_id, new_status, kind, changed_by, changed_at) "
+                 "VALUES (?, 'GRINDER', 'promotion', 999, 't')", (mid,))
+    conn.execute("INSERT INTO ladder_recommendations (user_id, kind, target_status, weeks, lp_at_creation, created_at) "
+                 "VALUES (?, 'promote', 'GRINDER', '[]', 0, 't')", (mid,))
+    conn.execute("""INSERT INTO ladder_exceptions (user_id, week_start, month, status, kind, reason, granted_by, granted_at)
+                    VALUES (?, '2026-01-05', '2026-01', 'active', 'excused', 'тест', 999, 't')""", (mid,))
+    conn.execute("INSERT INTO manuals (title, created_at, created_by) VALUES ('Методичка', 't', 999)")
+    conn.execute("INSERT INTO manual_access (manual_id, user_id, granted_at) VALUES ((SELECT MAX(id) FROM manuals), ?, 't')",
+                 (mid,))
+    conn.execute("""INSERT INTO manual_sections (manual_id, position, title, html, hash, updated_at)
+                    VALUES ((SELECT MAX(id) FROM manuals), 1, 'Раздел', '<p>x</p>', 'h', 't')""")
+    conn.execute("INSERT INTO manual_progress (user_id, section_id, hash, read_at) "
+                 "VALUES (?, (SELECT MAX(id) FROM manual_sections), 'h', 't')", (mid,))
+    conn.execute("UPDATE networks SET trainer_id = ? WHERE id = (SELECT MIN(id) FROM networks)",
+                 (people["trainer"]["id"],))
+    conn.execute("INSERT INTO quality_marks (user_id, week_start, pct, set_by, set_at) VALUES (?, '2026-01-05', 90, 999, 't')",
+                 (mid,))
+    conn.execute("INSERT INTO instructor_requests (user_id, created_at) VALUES (?, 't')", (mid,))
+    conn.execute("INSERT INTO fund_accruals (event_key, kind, user_id, amount, created_at) "
+                 "VALUES ('sample:1', 'lazy_tax', ?, 250, 't')", (mid,))
+    conn.execute("INSERT INTO alice_qr (image, created_at, created_by) VALUES ('x', 't', 999)")
+    qr = conn.execute("SELECT MAX(id) FROM alice_qr").fetchone()[0]
+    conn.execute("INSERT INTO alice_qr_assign (qr_id, user_id, assigned_at, assigned_by) VALUES (?, ?, 't', 999)", (qr, mid))
+    conn.execute("INSERT INTO alice_tasks (user_id, qr_id, query, started_at) VALUES (?, ?, 'запрос', 't')", (mid, qr))
+    conn.execute("INSERT INTO alice_topics (user_id, chat_id, thread_id, created_at) VALUES (?, -1001, 5, 't')", (mid,))
+    shift = conn.execute("SELECT id, user_id FROM shifts WHERE status = 'active' ORDER BY id LIMIT 1").fetchone()
+    conn.execute("""INSERT INTO shift_change_requests (shift_id, user_id, start_time, end_time, location, status, created_at)
+                    VALUES (?, ?, '10:00', '18:00', 'Точка', 'expired', 't')""", tuple(shift))
+    app = conn.execute("SELECT id, trainer_id FROM applications WHERE trainer_id IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+    conn.execute("""INSERT INTO training_requests (application_id, kind, initiator_id, initiator_role, app_version, created_at)
+                    VALUES (?, 'start', ?, 'trainer', 1, 't')""", (app["id"], app["trainer_id"]))
+    poll, poll_broadcast, _, _ = mk(conn, owner, [mid], allow_suggest=True)
+    deliver(conn, poll_broadcast["id"], maria)
+    polls.suggest(conn, maria, poll["id"], "Возможно", key())
+    polls.vote(conn, maria, poll["id"], [opts(conn, poll["id"])[0]["id"]], key())
+
+
+def test_deletion_covers_every_reference_in_the_schema(conn):
+    """18.12 (ТЗ онбординга §14: «проверить все внешние ключи, ограничения уникальности и связанные записи»).
+    The stand's week gives a row in nearly every table; one row of each table that references users is pointed at
+    one employee — so the deletion meets every foreign key of the schema, and a new table fails here until it is
+    written into the deletion."""
+    people = stand.seed(conn)
+    sample_rows(conn, people)
+    owner, victim = people["owner"], svc.get_user(conn, people["employee"]["id"])
+    links = links_to_users(conn)
+    assert len(links) >= 59
+    rest = [u for u in svc.list_users(conn) if u["id"] not in (owner["id"], victim["id"])][:2]
+    before = len(svc.list_users(conn))
+    conn.execute("UPDATE users SET referrer_id = ? WHERE id = ?", (victim["id"], rest[0]["id"]))
+    conn.execute("UPDATE users SET instructor_id = ? WHERE id = ?", (victim["id"], rest[1]["id"]))
+    missing = aim_at(conn, victim["id"], [link for link in links if link[0] != "users"])
+    assert not missing, f"в сценарии нет строки-образца: {missing}"
+
+    assert svc.delete_account(conn, owner, victim["id"], key()) == (True, True)
+    assert svc.get_user(conn, victim["id"]) is None
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    left = [f"{t}.{c}" for t, c in links
+            if conn.execute(f"SELECT 1 FROM {t} WHERE {c} = ?", (victim["id"],)).fetchone()]
+    assert not left, f"на удалённого остались ссылки: {left}"
+    assert svc.get_user(conn, rest[0]["id"])["referrer_id"] is None
+    assert svc.get_user(conn, rest[1]["id"])["instructor_id"] is None
+    assert len(svc.list_users(conn)) == before - 1  # только он
+    assert conn.execute("SELECT 1 FROM event_logs WHERE actor_id = ?", (victim["telegram_id"],)).fetchone() is None
+
+
+def test_history_of_others_stays_without_the_person(conn, make_user):
+    """18.12 (§14–15): his own rows of the later modules go with the account; what belongs to other people and only
+    pointed at him stays — the poll keeps its option and the other votes, the fund keeps its sums, other people's
+    journal lines keep their events."""
+    owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
+    u = make_user(first="Пётр", last="Удалённый")
+    other = make_user(first="Оля", last="Осталась")
+    uid = u["id"]
+    conn.execute("""INSERT INTO ladder_weeks (user_id, week_start, done, rejected, plan, pct, fulfillment, flags, computed_at)
+                    VALUES (?, '2026-01-05', 3, 0, 3, 100.0, NULL, '', 't')""", (uid,))
+    conn.execute("INSERT INTO ladder_status_history (user_id, new_status, kind, changed_by, changed_at) "
+                 "VALUES (?, 'CHAMP', 'promotion', 999, 't')", (uid,))
+    conn.execute("INSERT INTO ladder_recommendations (user_id, kind, target_status, weeks, lp_at_creation, created_at) "
+                 "VALUES (?, 'promote', 'CHAMP', '[]', 0, 't')", (uid,))
+    conn.execute("INSERT INTO ladder_rank_snapshots (user_id, week_start, place, lp_total) VALUES (?, '2026-01-05', 3, 10)",
+                 (uid,))
+    conn.execute("""INSERT INTO lp_transactions (user_id, delta, kind, category, status, balance_after, created_by, created_at)
+                    VALUES (?, 10, 'award', 'test', 'active', 10, 999, 't')""", (uid,))
+    conn.execute("INSERT INTO limit_requests (user_id, shift_date, volume, created_at) VALUES (?, '2026-01-05', 10, 't')", (uid,))
+    conn.execute("INSERT INTO quality_marks (user_id, week_start, pct, set_by, set_at) VALUES (?, '2026-01-05', 90, 999, 't')",
+                 (uid,))
+    conn.execute("INSERT INTO instructor_requests (user_id, created_at) VALUES (?, 't')", (uid,))
+    conn.execute("INSERT INTO fund_accruals (event_key, kind, user_id, amount, created_at) "
+                 "VALUES ('lazy_tax:1', 'lazy_tax', ?, 250, 't')", (uid,))
+    poll, broadcast, _, _ = mk(conn, owner, [uid, other["id"]], allow_suggest=True,
+                               options=[{"text": "Да"}, {"text": "Нет"}])
+    deliver(conn, broadcast["id"], u)
+    deliver(conn, broadcast["id"], other)
+    o = opts(conn, poll["id"])
+    polls.vote(conn, u, poll["id"], [o[0]["id"]], key())
+    polls.suggest(conn, u, poll["id"], "Возможно", key())
+    polls.vote(conn, other, poll["id"], [opts(conn, poll["id"])[2]["id"]], key())
+    conn.execute("INSERT INTO notify_queue (chat_id, category, text, created_at) VALUES (?, 'shift', 'сводка', 't')",
+                 (u["telegram_id"],))
+    conn.execute("INSERT INTO event_logs (user_id, actor_id, event_type, new_value, idempotency_key, created_at) "
+                 "VALUES (?, ?, 'MANUAL_BONUS', '{}', 'k-other-1', 't')", (other["id"], u["telegram_id"]))
+    conn.execute("""INSERT INTO attendance_violations (user_id, week_start_date, week_end_date, required_days, actual_days,
+                    status, resolution_admin_id, resolution_comment, resolved_at, created_at)
+                    VALUES (?, '2025-12-29', '2025-01-04', 3, 1, 'waived', ?, 'уважительная причина', 't', 't')""",
+                 (other["id"], uid))  # the violation of another person that he waived
+
+    assert svc.delete_account(conn, owner, uid, key()) == (True, True)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    for table in ("ladder_weeks", "ladder_status_history", "ladder_recommendations", "ladder_rank_snapshots",
+                  "lp_transactions", "limit_requests", "quality_marks", "instructor_requests", "poll_votes",
+                  "broadcast_deliveries"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (uid,)).fetchone()[0] == 0, table
+    # the fund keeps its sums; the accrual only forgot whose payout it came from
+    assert conn.execute("SELECT user_id, amount FROM fund_accruals WHERE event_key = 'lazy_tax:1'").fetchone()[:] == (
+        None, 250)
+    # the poll: the option he suggested stays without him, the other vote stays
+    res = polls.results(conn, polls.get(conn, poll["id"]), with_names=True)
+    assert [(x["text"], x["votes"], x["suggested_by"]) for x in res["options"]] == [("Да", 0, None), ("Нет", 0, None),
+                                                                                   ("Возможно", 1, None)]
+    assert res["total_voters"] == 1 and polls.view(conn, polls.get(conn, poll["id"]), other)["my"]["voted"]
+    # other people's journal lines keep their events without him; nothing is queued for his chat any more
+    (line,) = conn.execute("SELECT * FROM event_logs WHERE event_type = 'MANUAL_BONUS'").fetchall()
+    assert line["user_id"] == other["id"] and line["actor_id"] == 0
+    # the violation he waived stays in the other person's history, without the name of the one who decided
+    (v,) = conn.execute("SELECT * FROM attendance_violations WHERE user_id = ?", (other["id"],)).fetchall()
+    assert v["status"] == "waived" and v["resolution_admin_id"] is None
+    assert violations.public(conn, dict(v))["resolved_by"] is None
+    assert "НАРУШЕНИЕ ПОГАШЕНО" in notify.violation_archive_text(dict(v), other, None, None)
+    assert conn.execute("SELECT COUNT(*) FROM notify_queue WHERE chat_id = ?", (u["telegram_id"],)).fetchone()[0] == 0
+    event = conn.execute("SELECT * FROM event_logs WHERE event_type = 'ACCOUNT_DELETED'").fetchone()
+    removed = json.loads(event["old_value"])["removed"]
+    assert removed["lp_transactions"] == 1 and removed["poll_votes"] == 1 and removed["instructor_requests"] == 1
+    assert "fund_accruals" not in removed  # it was not removed — only detached

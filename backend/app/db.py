@@ -2680,3 +2680,18 @@ def _application_experience(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_application_experience)
+
+
+# 18.12 (ТЗ онбординга §14, §16): полное удаление аккаунта — только владелец. Право delete_accounts больше не выдаётся
+# личным разрешением (исключено из GRANTABLE и GRANT_CATALOG в permissions.py, грант игнорируется); выданные раньше
+# снимаются здесь. Нарушение, решённое человеком, чей аккаунт потом удалили, остаётся в истории сотрудника — поэтому
+# «кто решил» может стать пустым (CHECK: решённой записи достаточно комментария и времени). Номер 86 — на боевой
+# линии; при слиянии с веткой финансов её номера сверяются с фактом.
+def _owner_only_deletion(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM user_grants WHERE capability = 'delete_accounts'")
+    _widen_check(conn, "attendance_violations",
+                 "status = 'pending' OR (resolution_admin_id IS NOT NULL AND resolution_comment IS NOT NULL",
+                 "status = 'pending' OR (resolution_comment IS NOT NULL")
+
+
+MIGRATIONS.append(_owner_only_deletion)
