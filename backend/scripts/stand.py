@@ -65,6 +65,11 @@ ADMIN = {"id": 1010, "first_name": "Игорь", "last_name": "Смирнов", 
 CANDIDATES = {
     "candidate": {"id": 1021, "first_name": "Ольга", "last_name": "Приорова", "username": "olya_p"},
     "newbie": {"id": 1022, "first_name": "Никита", "last_name": "Новиков", "username": "nikita_n"},
+    # 18.12 (актуализация анкет): four who got the request to add their experience — each outcome of «Актуализация»
+    "waiting": {"id": 1024, "first_name": "Ева", "last_name": "Жданова", "username": "eva_z"},
+    "late": {"id": 1025, "first_name": "Глеб", "last_name": "Поздняков", "username": "gleb_p"},
+    "updated": {"id": 1026, "first_name": "Дина", "last_name": "Романова", "username": "dina_r"},
+    "refused": {"id": 1027, "first_name": "Тимофей", "last_name": "Ершов", "username": "timofey_e"},
 }
 
 
@@ -132,6 +137,35 @@ def seed(conn, admin: bool = False) -> dict:
     ago = (svc.now_local() - timedelta(days=2)).replace(hour=12, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
     conn.execute("UPDATE applications SET created_at = ?, updated_at = ? WHERE user_id IN "
                  "(SELECT id FROM users WHERE telegram_id IN (1021, 1023))", (ago, ago))
+    # 18.12 (актуализация анкет, ТЗ онбординга §8–9): Семён (above) waits in the pool; four more were asked by Вера's
+    # link — Ева three hours ago (waits for the answer), Глеб three days ago (reminded, «Просрочено»), Дина updated her
+    # questionnaire yesterday, Тимофей refused the onboarding. The scheduler's step puts the reminder and the overdue
+    # mark where their time has come
+    asked = {}
+    for tg, first, last, username in ((1024, "Ева", "Жданова", "eva_z"), (1025, "Глеб", "Поздняков", "gleb_p"),
+                                      (1026, "Дина", "Романова", "dina_r"), (1027, "Тимофей", "Ершов", "timofey_e")):
+        assert invites.use(conn, tg, invites.current_ref(conn, vera))
+        asked[tg] = recruiting.submit(conn, {"id": tg, "username": username}, {
+            "full_name": f"{last} {first}", "age": 22, "metro": "Автово", "min_days": 2, "training_days": [1, 3],
+            "communication": 6, "truthful": True, "consent": True})[1]
+    recruiting.send_refresh(conn, owner, [a["id"] for a in asked.values()], svc.new_key())
+    older = (svc.now_local() - timedelta(days=5)).isoformat(timespec="seconds")
+    for tg, n in ((1024, 3), (1025, 72), (1026, 48), (1027, 60)):
+        conn.execute("UPDATE applications SET created_at = ?, updated_at = ?, refresh_sent_at = ? WHERE id = ?",
+                     (older, older, (svc.now_local() - timedelta(hours=n)).isoformat(timespec="seconds"), asked[tg]["id"]))
+    recruiting.refresh_due(conn)
+    recruiting.update(conn, {"id": 1026, "username": "dina_r"}, {
+        "full_name": "Романова Дина", "age": 22, "metro": "Автово", "min_days": 2, "training_days": [1, 3],
+        "communication": 7, "exp_kind": "people", "exp_people": ["Продажи"], "exp_duration": "4 месяца",
+        "truthful": True, "consent": True, "application_id": asked[1026]["id"]})
+    yesterday = (svc.now_local() - timedelta(hours=20)).isoformat(timespec="seconds")
+    conn.execute("UPDATE applications SET refreshed_at = ?, updated_at = ? WHERE id = ?", (yesterday, yesterday, asked[1026]["id"]))
+    recruiting.decline(conn, 1027, asked[1027]["id"])
+    conn.execute("UPDATE applications SET decided_at = ? WHERE id = ?", (yesterday, asked[1027]["id"]))
+    conn.execute("UPDATE users SET decided_at = ? WHERE id = (SELECT user_id FROM applications WHERE id = ?)",
+                 (yesterday, asked[1027]["id"]))
+    # Глеб already has Вера as his trainer — «Обучение» shows him with the «Просрочено» mark
+    training.assign_trainer(conn, owner, asked[1025]["id"], vera["id"], svc.new_key())
     training.assign_trainer(conn, owner, pri["id"], vera["id"], svc.new_key())
     assert invites.use(conn, 1022, invites.current_ref(conn, vera))
 

@@ -10,16 +10,18 @@ import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
-import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, PriorityBadge, ReasonForm, StageBadge, Submitted, TrainingLine, WaitingBadge, agreedCard,
-  requestLines } from "../training/shared";
+import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted, TrainingLine,
+  WaitingBadge, agreedCard, requestLines } from "../training/shared";
 
-type Tab = "new" | "scheduled" | "internship" | "done" | "rejected";
+type Tab = "new" | "scheduled" | "internship" | "done" | "rejected" | "refresh";
 const TABS: { id: Tab; label: string }[] = [
   { id: "new", label: "Ожидают рассмотрения" },
   { id: "scheduled", label: "На обучении" },
   { id: "internship", label: "Стажировка" },
   { id: "done", label: "Завершённые" },
   { id: "rejected", label: "Отклонённые" },
+  // 18.12 (ТЗ онбординга §8–9): the request to actualize old questionnaires; the pill counts those past the time limit
+  { id: "refresh", label: "Актуализация" },
 ];
 const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 const field = "h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
@@ -41,7 +43,8 @@ const byDays = (dir: Dir) => (a: Application, b: Application) => {
 /** «Онбординг» (the customer's module 3): candidates from the questionnaire → training → internship → bonuses. */
 export function OnboardingSection({ me }: { me: User }) {
   const [tab, setTab] = useState<Tab>("new");
-  const { data, reload } = useLoad(() => api.admin.onboarding(tab), [tab]);
+  // «Актуализация» has its own request; the tab's data still carries the pills and the trainers
+  const { data, reload } = useLoad(() => api.admin.onboarding(tab === "refresh" ? "new" : tab), [tab]);
   const [age, setAge] = useState<[string, string]>(["", ""]);
   const [skill, setSkill] = useState<[number, number]>([1, 10]);
   const [days, setDays] = useState<number[]>([]);
@@ -96,22 +99,30 @@ export function OnboardingSection({ me }: { me: User }) {
   // 18.11: in all the pickers the owners and the trainers/instructors come first (the inviter tops it on the card)
   const trainersSorted = useMemo(() => sortedTrainers(data?.trainers ?? []), [data]);
 
+  const tabs = (
+    <div className="no-scrollbar -mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
+      <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift">
+        {TABS.map((t) => (
+          <button key={t.id} onClick={() => setTab(t.id)}
+                  className={cn("press inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold whitespace-nowrap",
+                                tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
+            {t.label}
+            {(data?.counts[t.id] ?? 0) > 0 && (
+              <span className={cn("rounded-full px-1.5 text-xs tabular", tab === t.id ? "bg-white/20" : "bg-muted")}>{data!.counts[t.id]}</span>
+            )}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+  // 18.12 (ТЗ онбординга §8–9): «Актуализация» — its own screen under the same tabs
+  if (tab === "refresh") {
+    return <div className="space-y-4">{tabs}<RefreshPanel onDone={reload} /></div>;
+  }
+
   return (
     <div className="space-y-4">
-      <div className="no-scrollbar -mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
-        <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift">
-          {TABS.map((t) => (
-            <button key={t.id} onClick={() => setTab(t.id)}
-                    className={cn("press inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold whitespace-nowrap",
-                      tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
-              {t.label}
-              {(data?.counts[t.id] ?? 0) > 0 && (
-                <span className={cn("rounded-full px-1.5 text-xs tabular", tab === t.id ? "bg-white/20" : "bg-muted")}>{data!.counts[t.id]}</span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
+      {tabs}
 
       {/* 19.11: quick kind-of-person chips, always in sight; combined with the filters below */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -250,6 +261,120 @@ export function OnboardingSection({ me }: { me: User }) {
 
 type Panel = "trainer" | "training" | "reject" | "contact" | "stage" | "cancel" | null;
 
+/** 18.12 (ТЗ онбординга §8–9): «Актуализация» — old questionnaires without the experience block. The request to
+ * update goes to everyone who can still be asked, or to the chosen ones; under it — how each sent one stands:
+ * when it went and how long ago, the reminder, «Просрочено», and the answer (updated / refused). */
+function RefreshPanel({ onDone }: { onDone: () => void }) {
+  const { data, reload } = useLoad(() => api.admin.onboardingRefresh(), []);
+  const { busy, run } = useAction();
+  const active = usePaneActive();
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (active && document.visibilityState === "visible") void reload();
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [reload, active]);
+  const send = async (ids: number[] | null) => {
+    try {
+      const n = ids ? ids.length : (data?.counts.pool ?? 0);
+      if (await run("send", (k) => api.admin.sendRefresh(ids, k), `Просьба обновить анкету отправлена: ${n}`)) {
+        reload();
+        onDone();
+      }
+    } catch {
+      /* toast shown */
+    }
+  };
+  if (!data) return <Skeleton className="h-48 rounded-3xl" />;
+  const c = data.counts;
+  const waiting = data.items.filter((a) => a.refresh?.state === "pending" || a.refresh?.state === "overdue");
+  const answered = data.items.filter((a) => a.refresh?.state === "done" || a.refresh?.state === "declined");
+  const chip = "rounded-full px-2.5 py-1 text-xs font-semibold";
+  return (
+    <div className="space-y-3">
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <h3 className="font-semibold">Анкеты без опыта работы</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Кандидаты заполнили анкету до того, как в ней появился раздел «Предыдущий опыт работы». Просьба обновить приходит
+          в бот с кнопками «Обновить анкету» и «Отказаться»; прежние ответы уже подставлены.
+        </p>
+        <Button className="mt-3 h-11 rounded-xl" disabled={!!busy || c.pool === 0} onClick={() => send(null)}>
+          {busy === "send" ? <LoaderCircle className="animate-spin" /> : <Send />} Разослать всем · {c.pool}
+        </Button>
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <span className={cn(chip, "bg-wait-soft text-wait")}>Ждут ответа · {c.pending}</span>
+          <span className={cn(chip, c.overdue ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>Просрочено · {c.overdue}</span>
+          <span className={cn(chip, "bg-go-soft text-go")}>Обновили · {c.done}</span>
+          <span className={cn(chip, "bg-muted text-muted-foreground")}>Отказались · {c.declined}</span>
+        </div>
+        {c.pool > 0 && (
+          <ul className="mt-4 space-y-3 border-t pt-4">
+            {data.pool.map((a) => (
+              <li key={a.id} className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <button type="button" className="block max-w-full truncate text-left font-semibold underline-offset-2 hover:underline"
+                          onClick={() => openProfile(a.username, a.telegram_id, a.full_name)}>{a.full_name}</button>
+                  <p className="text-xs text-muted-foreground">
+                    {a.age} {plural(a.age, "год", "года", "лет")} · м. {a.metro} · анкета от {ddmm(a.created_at.slice(0, 10))}
+                  </p>
+                </div>
+                <Button size="sm" variant="secondary" className="h-9 shrink-0 rounded-xl" disabled={!!busy}
+                        onClick={() => send([a.id])}>Отправить</Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {c.pool === 0 && waiting.length === 0 && answered.length === 0 && (
+          <p className="mt-3 text-sm text-muted-foreground">У всех активных кандидатов опыт работы заполнен — рассылать некому.</p>
+        )}
+      </section>
+      {waiting.length > 0 && (
+        <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+          <h3 className="font-semibold">Ждут ответа · {waiting.length}</h3>
+          <ul className="mt-3 space-y-2">
+            {waiting.map((a) => <RefreshRow key={a.id} a={a} />)}
+          </ul>
+        </section>
+      )}
+      {answered.length > 0 && (
+        <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+          <h3 className="font-semibold">Ответили · {answered.length}</h3>
+          <ul className="mt-3 space-y-2">
+            {answered.map((a) => <RefreshRow key={a.id} a={a} />)}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function RefreshRow({ a }: { a: Application }) {
+  const r = a.refresh;
+  if (!r) return null;
+  const overdue = r.state === "overdue";
+  const tone = overdue ? "bg-cancel-soft text-cancel" : r.state === "done" ? "bg-go-soft text-go"
+    : r.state === "declined" ? "bg-muted text-muted-foreground" : "bg-wait-soft text-wait";
+  const label = overdue ? `Просрочено ${r.overdue_wait}` : r.state === "done" ? "Анкета актуализирована"
+    : r.state === "declined" ? "Отказался от онбординга" : "Ждёт ответа";
+  // what the time control asks to show: when the request went and how long ago; the reminder; when «Просрочено» came
+  // and how long it has lasted (ТЗ онбординга §9)
+  const lines = r.state === "done" ? [`Обновил(а) анкету ${r.refreshed_text}`]
+    : r.state === "declined" ? [a.decided_at ? `Отказ ${ddmm(a.decided_at.slice(0, 10))}` : "Отказ"]
+    : [`Отправлено ${r.sent_text} · ${r.wait} назад`,
+       ...(r.reminded ? ["Напоминание отправлено"] : []),
+       ...(overdue && r.overdue_text ? [`Просрочено с ${r.overdue_text} · ${r.overdue_wait}`] : [])];
+  return (
+    <li className="rounded-2xl bg-muted/50 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <button type="button" className="max-w-full truncate text-left font-semibold underline-offset-2 hover:underline"
+                onClick={() => openProfile(a.username, a.telegram_id, a.full_name)}>{a.full_name}</button>
+        <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", tone)}>{label}</span>
+      </div>
+      {lines.map((text) => <p key={text} className="mt-0.5 text-xs text-muted-foreground">{text}</p>)}
+    </li>
+  );
+}
+
 function Candidate({ a, me, trainers, points, onDone }: {
   a: Application; me: User; trainers: Trainer[]; points: string[]; onDone: () => void;
 }) {
@@ -314,7 +439,9 @@ function Candidate({ a, me, trainers, points, onDone }: {
     </Button>);
   add(a.status === "rejected", "return",
     <Button variant="secondary" size="sm" className="h-9 rounded-xl" disabled={!!busy}
-            onClick={() => act("return", (k) => api.admin.returnApplication(a.id, k), "Возвращён в резерв: блокировка снята, бот попросит заполнить анкету заново")}>
+            onClick={() => act("return", (k) => api.admin.returnApplication(a.id, k), a.reject_side === "candidate"
+              ? "Возвращён в резерв: бот попросит заполнить анкету заново"
+              : "Возвращён в резерв: блокировка снята, бот попросит заполнить анкету заново")}>
       {busy === "return" ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Вернуть в резерв
     </Button>);
   add(scheduled && a.trainer, "resend",
@@ -391,6 +518,7 @@ function Candidate({ a, me, trainers, points, onDone }: {
           <div className="mt-2 flex flex-wrap items-center gap-1">
             <PriorityBadge a={a} />
             <StageBadge a={a} />
+            <RefreshBadge a={a} />
             {a.waiting && <WaitingBadge a={a} />}
             {a.training_days.map((d) => <span key={d} className="rounded-lg bg-muted px-2 py-0.5 text-xs font-semibold">{DAYS[d]}</span>)}
           </div>
@@ -443,7 +571,9 @@ function Candidate({ a, me, trainers, points, onDone }: {
             : a.contact_answer === "cant_write" ? <b className="text-wait">просит написать ему первым</b> : "ответа пока нет"}
         </p>
       )}
-      {a.status === "rejected" && <p className="text-sm text-cancel">Отказ{a.reject_reason ? `: ${a.reject_reason}` : ""}{a.decided_at ? `, ${ddmm(a.decided_at.slice(0, 10))}` : ""} · аккаунт заблокирован</p>}
+      {a.status === "rejected" && (a.reject_side === "candidate"
+        ? <p className="text-sm text-muted-foreground">Отказался от онбординга сам{a.decided_at ? `, ${ddmm(a.decided_at.slice(0, 10))}` : ""} · аккаунт не блокировался</p>
+        : <p className="text-sm text-cancel">Отказ{a.reject_reason ? `: ${a.reject_reason}` : ""}{a.decided_at ? `, ${ddmm(a.decided_at.slice(0, 10))}` : ""} · аккаунт заблокирован</p>)}
       {p && (
         <div className="space-y-1.5">
           <div className="relative h-2 overflow-hidden rounded-full bg-muted">

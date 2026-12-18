@@ -55,6 +55,12 @@ class KeyOnly(BaseModel):
     idempotency_key: str
 
 
+class RefreshBody(BaseModel):
+    """18.12: «Разослать просьбу обновить» — without ids to everyone who can still be asked, with ids — to the chosen."""
+    ids: list[int] | None = Field(default=None, max_length=300)
+    idempotency_key: str
+
+
 class LimitRequestBody(BaseModel):
     date: str
     volume: int
@@ -1440,7 +1446,10 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                     "updated_at": application.get("updated_at"),
                                     # rewritten by the candidate at least once (on the first send updated_at == created_at)
                                     "updated": bool(application.get("updated_at")
-                                                    and application["updated_at"] > application["created_at"])}
+                                                    and application["updated_at"] > application["created_at"]),
+                                    # 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire; who refused
+                                    "refresh": recruiting.refresh_view(application),
+                                    "reject_side": application.get("reject_side")}
                     if application else None}
         return {
             "registered": True,
@@ -3885,13 +3894,31 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                   for u in svc.list_users(conn)
                   if u["status"] == "approved" and u["account_state"] == "active" and not u["hidden_at"]]
         cfg = app_settings.get_all(conn)
-        return {"items": [application_out(a) for a in recruiting.listing(conn, tab)], "counts": recruiting.counts(conn),
+        return {"items": [application_out(a) for a in recruiting.listing(conn, tab)],
+                # 18.12: the «Актуализация» pill counts those past the time limit
+                "counts": {**recruiting.counts(conn), "refresh": recruiting.refresh_counts(conn)["overdue"]},
                 "trainers": people, "points": [p["name"] for p in svc.list_points(conn)],
                 "requests": training.pending_requests(conn),
                 "targets": {k: cfg[k] for k in ("internship_units", "second_stage_units")}}
 
     def app_out(app_id: int) -> dict:
         return {"application": application_out(recruiting.get(conn, app_id))}
+
+    @api.get("/admin/onboarding/refresh")
+    async def admin_refresh_list(_: dict = Depends(staff("registrations"))):
+        """18.12 (ТЗ онбординга §8–9): «Актуализация» — whom the request can still go to and how the sent ones stand."""
+        return {"pool": [application_out(a) for a in recruiting.refresh_pool(conn)],
+                "items": [application_out(a) for a in recruiting.refresh_listing(conn)],
+                "counts": recruiting.refresh_counts(conn)}
+
+    @api.post("/admin/onboarding/refresh")
+    async def admin_refresh_send(body: RefreshBody, admin: dict = Depends(staff("registrations"))):
+        """«Разослать просьбу обновить»: without ids — to everyone who can still be asked, with ids — to the chosen ones."""
+        chosen, counts = recruiting.send_refresh(conn, admin, body.ids, body.idempotency_key)
+        sent = 0
+        for a in chosen:
+            sent += bool(await notifier.refresh_request(a))
+        return {"sent": sent, "counts": counts}
 
     @api.get("/admin/onboarding/{app_id}/trainer-preview")
     async def admin_trainer_preview(app_id: int, trainer_id: int, _: dict = Depends(staff("registrations"))):

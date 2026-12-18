@@ -619,8 +619,8 @@ def reject(conn: sqlite3.Connection, actor: dict, app_id: int, reason: str | Non
             return app, False
         if app["status"] not in ("new", "scheduled", "internship"):
             raise ServiceError("Отказать можно кандидату до принятия в команду", 409, "bad_status")
-        conn.execute("""UPDATE applications SET status = 'rejected', reject_reason = ?, decided_by = ?, decided_at = ?,
-                        version = version + 1 WHERE id = ?""", (reason, actor["telegram_id"], now_iso(), app_id))
+        conn.execute("""UPDATE applications SET status = 'rejected', reject_side = 'staff', reject_reason = ?, decided_by = ?,
+                        decided_at = ?, version = version + 1 WHERE id = ?""", (reason, actor["telegram_id"], now_iso(), app_id))
         conn.execute("""UPDATE users SET status = 'rejected', decided_at = ?, decided_by = ?, account_state = 'blocked',
                         state_reason = ?, state_changed_at = ?, state_changed_by = ?, work_status = 'not_working',
                         notify_reminders = 0 WHERE id = ?""",

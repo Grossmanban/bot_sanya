@@ -206,7 +206,12 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
                 await message.answer("Ваша анкета на рассмотрении. Не выключайте уведомления — бот напишет, когда "
                                      "согласует с тренерами день, время и место обучения.")
         elif user["status"] == "rejected":
-            await message.answer("В доступе отказано.")
+            refused = recruiting.current(conn, user["id"])
+            if refused is not None and refused.get("reject_side") == "candidate":  # 18.12: refused the onboarding themselves
+                await message.answer("Вы отказались от обучения. Если передумаете — напишите пригласившему вас человеку: "
+                                     "он попросит руководителя вернуть вас в кандидаты.")
+            else:
+                await message.answer("В доступе отказано.")
         elif user["account_state"] == "blocked":
             await message.answer(notify.BLOCKED_TEXT)
         else:
@@ -936,6 +941,39 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         await call.answer("Спасибо, менеджер получил сообщение" if kind == "ctw" else "Менеджер напишет вам сам")
         if changed:
             await notifier.contact_answered(application)
+
+    # 18.12 (ТЗ онбординга §8): «Отказаться» under the request to update the questionnaire. One tap asks for
+    # confirmation — the onboarding must not close by accident; the second closes it by the candidate's own will
+    @router.callback_query(F.data.startswith("rfd:") | F.data.startswith("rfdc:"))
+    async def refresh_decline(call: CallbackQuery):
+        kind, app_id = call.data.split(":")
+        if kind == "rfd":
+            app = recruiting.get(conn, int(app_id))
+            user = svc.get_user_by_tg(conn, call.from_user.id)
+            if app is None or user is None or app["user_id"] != user["id"] or app["status"] not in recruiting.OPEN:
+                await call.answer("Эта кнопка больше не действует", show_alert=True)
+                return
+            await call.answer()
+            await call.message.answer(
+                "Точно отказаться от обучения? Анкету закроют, но аккаунт останется — вернуться можно, если руководитель "
+                "вернёт вас в кандидаты.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Да, отказаться", callback_data=f"rfdc:{app_id}")]]))
+            return
+        try:
+            application, changed = recruiting.decline(conn, call.from_user.id, int(app_id))
+        except svc.ServiceError as exc:
+            await call.answer(exc.message, show_alert=True)
+            return
+        await call.answer("Жаль, что вы передумали")
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)  # the request's buttons are gone
+        except Exception:
+            log.debug("refresh request message not edited", exc_info=True)
+        await call.message.answer("Вы отказались от обучения. Если передумаете — напишите пригласившему вас человеку: "
+                                  "он попросит руководителя вернуть вас в кандидаты.")
+        if changed:
+            await notifier.candidate_declined(application)
 
     # ------------------------------------------------------------ «Ответить» on a broadcast
 

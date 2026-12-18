@@ -389,13 +389,156 @@ def update(conn: sqlite3.Connection, tg: dict, form: dict, application_id: int |
                                     exp_kind = ?, exp_sphere = ?, exp_people = ?, exp_duration = ?, updated_at = ?
                WHERE id = ?""",
             (*fields.values(), svc.now_iso(), app["id"]))
+        refreshed = app.get("refresh_state") == "pending"
+        if refreshed:  # ТЗ онбординга §8: the answer to the request — the questionnaire is actualized
+            conn.execute("UPDATE applications SET refresh_state = 'done', refreshed_at = ? WHERE id = ?",
+                         (svc.now_iso(), app["id"]))
         if "full_name" in changed:  # the account's name follows the questionnaire, as on the first send
             name = fields["full_name"].split()
             conn.execute("UPDATE users SET first_name = ?, last_name = ? WHERE id = ?",
                          (" ".join(name[1:])[:100], name[0][:100], user["id"]))
         log_event(conn, user_id=user["id"], actor_id=tg["id"], event_type="APPLICATION_UPDATED", key=svc.new_key(),
-                  old=old, new=changed, description="анкета обновлена кандидатом" if changed else "анкета сохранена без изменений")
+                  old=old, new=changed,
+                  description="анкета актуализирована по просьбе" if refreshed
+                  else "анкета обновлена кандидатом" if changed else "анкета сохранена без изменений")
     return get(conn, app["id"])
+
+
+# ---------------------------------------------------------------- актуализация анкет (ТЗ онбординга §8–9)
+# Active candidates whose questionnaire has no «Предыдущий опыт работы» get a message with two buttons: «Обновить
+# анкету» (the same application, the saved values put in) and «Отказаться». The answer has its time control: a
+# reminder after reply_reminder_hours, «Просрочено» after reply_overdue_hours; nothing is deleted or decided by itself.
+
+
+def refresh_pool(conn: sqlite3.Connection) -> list[dict]:
+    """Whom the request can still go to: active candidates without the experience block who were not asked yet."""
+    rows = conn.execute("""SELECT a.* FROM applications a JOIN users u ON u.id = a.user_id
+                           WHERE a.status IN ('new', 'scheduled') AND a.hidden_at IS NULL AND a.exp_kind IS NULL
+                             AND a.refresh_state IS NULL AND u.account_state = 'active'
+                           ORDER BY a.id DESC LIMIT 300""")
+    return [dict(r) for r in rows]
+
+
+def refresh_listing(conn: sqlite3.Connection) -> list[dict]:
+    """Those asked — the latest request first."""
+    rows = conn.execute("""SELECT * FROM applications WHERE refresh_state IS NOT NULL
+                           ORDER BY refresh_sent_at DESC, id DESC LIMIT 300""")
+    return [dict(r) for r in rows]
+
+
+def refresh_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """pool — can still be asked; pending — wait for the answer; overdue — of them those past the time limit;
+    done — updated the questionnaire; declined — refused the onboarding."""
+    out = {"pool": len(refresh_pool(conn)), "pending": 0, "overdue": 0, "done": 0, "declined": 0}
+    for state, overdue, n in conn.execute("""SELECT refresh_state, refresh_overdue_at IS NOT NULL, COUNT(*)
+                                             FROM applications WHERE refresh_state IS NOT NULL GROUP BY 1, 2"""):
+        out["overdue" if state == "pending" and overdue else state] += n
+    return out
+
+
+def refresh_view(app: dict, now: datetime | None = None) -> dict | None:
+    """The request as the staff and the candidate see it: when it went, how long ago, the reminder, the overdue mark
+    and how long it has lasted. None — the person was not asked."""
+    if not app["refresh_state"]:
+        return None
+    sent = datetime.fromisoformat(app["refresh_sent_at"])
+    now = now or now_local()
+    hours = max(0.0, (now - sent).total_seconds() / 3600)
+    # «Просрочено» lasts until the answer; an updated questionnaire is «done» whatever came before
+    overdue_at = app["refresh_overdue_at"] if app["refresh_state"] == "pending" else None
+    overdue_hours = max(0.0, (now - datetime.fromisoformat(overdue_at)).total_seconds() / 3600) if overdue_at else None
+    return {
+        "state": "overdue" if overdue_at else app["refresh_state"], "sent_at": app["refresh_sent_at"],
+        "sent_text": msk_datetime(app["refresh_sent_at"]), "hours": round(hours, 2), "wait": wait_text(hours),
+        "reminded": bool(app["refresh_reminded_at"]), "reminded_at": app["refresh_reminded_at"],
+        "overdue_at": overdue_at, "overdue_text": msk_datetime(overdue_at) if overdue_at else None,
+        "overdue_hours": round(overdue_hours, 2) if overdue_hours is not None else None,
+        "overdue_wait": wait_text(overdue_hours) if overdue_hours is not None else None,
+        "refreshed_at": app["refreshed_at"],
+        "refreshed_text": msk_datetime(app["refreshed_at"]) if app["refreshed_at"] else None,
+    }
+
+
+def send_refresh(conn: sqlite3.Connection, actor: dict, ids: list[int] | None, key: str) -> tuple[list[dict], dict]:
+    """«Разослать просьбу обновить» — to everyone who can still be asked, or to the chosen ones of them. The
+    applications are marked at once (the time count starts), the API sends the messages. Returns whom to message
+    and the counters. Nobody is asked twice: the message and the reminder have already left."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return [], refresh_counts(conn)
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "registrations"):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        pool = refresh_pool(conn)
+        chosen = pool if ids is None else [a for a in pool if a["id"] in set(ids)]
+        if ids is not None and len(chosen) != len(set(ids)):
+            raise ServiceError("Часть анкет уже не ждёт актуализации — обновите экран", 409, "not_asked")
+        if not chosen:
+            raise ServiceError("Некому отправлять: у всех активных кандидатов опыт работы заполнен или просьба уже отправлена",
+                               409, "nobody")
+        conn.execute(f"""UPDATE applications SET refresh_state = 'pending', refresh_sent_at = ?, refresh_reminded_at = NULL,
+                           refresh_overdue_at = NULL WHERE id IN ({','.join('?' * len(chosen))})""",
+                     (now_iso(), *[a["id"] for a in chosen]))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="REFRESH_SENT", key=key,
+                  new={"applications": [a["id"] for a in chosen]},
+                  description=f"просьба актуализировать анкету: {len(chosen)}")
+    return [get(conn, a["id"]) for a in chosen], refresh_counts(conn)
+
+
+def refresh_due(conn: sqlite3.Connection, now: datetime | None = None) -> tuple[list[dict], int]:
+    """The scheduler's step (each tick): who needs the reminder by now (each once — marked right away) and how
+    many requests became «Просрочено». Only candidates still in work are reminded."""
+    now = now or now_local()
+    cfg = app_settings.get_all(conn)
+    remind = (now - timedelta(hours=cfg["reply_reminder_hours"])).isoformat(timespec="seconds")
+    expire = (now - timedelta(hours=cfg["reply_overdue_hours"])).isoformat(timespec="seconds")
+    with transaction(conn):
+        due = [dict(r) for r in conn.execute(
+            """SELECT * FROM applications WHERE refresh_state = 'pending' AND refresh_reminded_at IS NULL
+               AND status IN ('new', 'scheduled') AND refresh_sent_at <= ?""", (remind,))]
+        for app in due:
+            conn.execute("UPDATE applications SET refresh_reminded_at = ? WHERE id = ?", (now_iso(), app["id"]))
+        # the mark remembers when the time limit came, not when the scheduler noticed it
+        late = [dict(r) for r in conn.execute("""SELECT id, refresh_sent_at FROM applications WHERE refresh_state = 'pending'
+                                                  AND refresh_overdue_at IS NULL AND refresh_sent_at <= ?""", (expire,))]
+        for r in late:
+            at = (datetime.fromisoformat(r["refresh_sent_at"])
+                  + timedelta(hours=cfg["reply_overdue_hours"])).isoformat(timespec="seconds")
+            conn.execute("UPDATE applications SET refresh_overdue_at = ? WHERE id = ?", (at, r["id"]))
+    return due, len(late)
+
+
+def decline(conn: sqlite3.Connection, telegram_id: int, app_id: int) -> tuple[dict, bool]:
+    """«Отказаться» under the request: the application is rejected with the mark «отказался сам» — out of the
+    active lists, the account is NOT blocked; «Вернуть в резерв» brings the person back. An assigned training is
+    released, its pending requests are closed."""
+    with transaction(conn):
+        user = svc.get_user_by_tg(conn, telegram_id)
+        app = get(conn, app_id)
+        latest = current(conn, user["id"]) if user else None
+        if user is None or latest is None or latest["id"] != app_id:
+            raise ServiceError("Анкета не найдена — обновите экран", 404, "not_found")
+        if app["status"] == "rejected":
+            return app, False
+        if app["status"] not in OPEN:
+            raise ServiceError("Отказаться можно, пока вы кандидат", 409, "bad_status")
+        stamp = now_iso()
+        conn.execute("""UPDATE applications SET status = 'rejected', reject_side = 'candidate', reject_reason = NULL,
+                           decided_by = ?, decided_at = ?,
+                           refresh_state = CASE WHEN refresh_state = 'pending' THEN 'declined' ELSE refresh_state END,
+                           trainer_id = NULL, trainer_assigned_at = NULL, trainer_confirmed_at = NULL,
+                           training_set_by = NULL, training_set_at = NULL, training_date = NULL, training_time = NULL,
+                           training_location = NULL, training_confirmed_at = NULL, training_started_at = NULL,
+                           contact_timer_at = NULL, contact_answer = NULL, contact_answer_at = NULL,
+                           reminded_eve = NULL, reminded_morning = NULL WHERE id = ?""", (telegram_id, stamp, app_id))
+        conn.execute("UPDATE training_requests SET status = 'stale', decided_at = ? WHERE application_id = ? AND status = 'pending'",
+                     (stamp, app_id))
+        conn.execute("UPDATE users SET status = 'rejected', decided_at = ?, decided_by = ? WHERE id = ?",
+                     (stamp, telegram_id, user["id"]))
+        log_event(conn, user_id=user["id"], actor_id=telegram_id, event_type="CANDIDATE_DECLINED", key=svc.new_key(),
+                  old={"application": app_id, "status": app["status"]}, description="кандидат отказался от онбординга")
+    return get(conn, app_id), True
 
 
 def _plural(n: int, one: str, few: str, many: str) -> str:
@@ -418,7 +561,7 @@ def wait_text(hours: float) -> str:
     return " ".join(p for p in parts if p)
 
 
-def view(conn: sqlite3.Connection, app: dict) -> dict:
+def view(conn: sqlite3.Connection, app: dict, now: datetime | None = None) -> dict:
     user = svc.get_user(conn, app["user_id"])
     ref = svc.get_user(conn, app["referrer_id"]) if app["referrer_id"] else None
     trainer = svc.get_user(conn, app["trainer_id"]) if app["trainer_id"] else None
@@ -440,6 +583,9 @@ def view(conn: sqlite3.Connection, app: dict) -> dict:
         "exp_people": _exp_people(app),
         # 18.12: «Предыдущий опыт работы» in plain words for the cards and the bot's messages
         "experience": experience_text(app),
+        # 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire and who refused — staff or the candidate
+        "refresh": refresh_view(app, now),
+        "reject_side": app["reject_side"],
         "priority": bool(app["priority"]),
         "hidden": bool(app["hidden_at"]),
         "waiting": waiting,
@@ -522,6 +668,8 @@ def referrals(conn: sqlite3.Connection, user: dict) -> list[dict]:
                     "telegram_id": person.get("telegram_id"), "username": person.get("username"),
                     "progress": p, "stage1_counted": app["stage1_counted"], "stage2_counted": app["stage2_counted"],
                     "hidden": bool(app["ref_hidden_at"]),
+                    # 18.12 (ТЗ онбординга §8): the invited person refused the onboarding themselves — the account is whole
+                    "declined": app["reject_side"] == "candidate",
                     "bonuses": [b for b in (_referral_bonus(conn, app, 1), _referral_bonus(conn, app, 2)) if b]})
     return out
 
@@ -617,8 +765,8 @@ def reject(conn: sqlite3.Connection, actor: dict, app_id: int, reason: str | Non
             return app, False
         if app["status"] not in OPEN:
             raise ServiceError("Кандидат уже на стажировке — закрыть доступ можно в «Команде»", 409, "bad_status")
-        conn.execute("UPDATE applications SET status = 'rejected', reject_reason = ?, decided_by = ?, decided_at = ? WHERE id = ?",
-                     (reason, actor["telegram_id"], now_iso(), app_id))
+        conn.execute("""UPDATE applications SET status = 'rejected', reject_side = 'staff', reject_reason = ?, decided_by = ?,
+                          decided_at = ? WHERE id = ?""", (reason, actor["telegram_id"], now_iso(), app_id))
         conn.execute("UPDATE users SET status = 'rejected', decided_at = ?, decided_by = ? WHERE id = ?",
                      (now_iso(), actor["telegram_id"], app["user_id"]))
         log_event(conn, user_id=app["user_id"], actor_id=actor["telegram_id"], event_type="APPLICATION_REJECTED", key=key,
@@ -673,7 +821,8 @@ def return_to_reserve(conn: sqlite3.Connection, actor: dict, app_id: int, key: s
             return app, False
         if app["status"] != "rejected":
             raise ServiceError("Вернуть можно только отклонённую анкету", 409, "bad_status")
-        conn.execute("UPDATE applications SET status = 'returned' WHERE id = ?", (app_id,))
+        # 18.12: the return undoes the refusal — the mark «отказался сам» is dropped with it
+        conn.execute("UPDATE applications SET status = 'returned', reject_side = NULL WHERE id = ?", (app_id,))
         conn.execute("UPDATE users SET status = 'pending', decided_at = NULL, decided_by = NULL WHERE id = ?", (app["user_id"],))
         log_event(conn, user_id=app["user_id"], actor_id=actor["telegram_id"], event_type="APPLICATION_RETURNED", key=key,
                   new={"application": app_id})

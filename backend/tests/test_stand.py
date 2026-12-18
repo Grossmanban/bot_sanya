@@ -518,11 +518,12 @@ def test_demo_candidates(conn):
     assert (new["registered"], new["entry"]) == (False, "ref")
     assert new["experience_directions"] == me["experience_directions"]
     vera = svc.get_user_by_tg(conn, 1006)
-    (card,) = client.get("/api/admin/onboarding?tab=scheduled", headers=header("owner")).json()["items"]
+    (card,) = [a for a in client.get("/api/admin/onboarding?tab=scheduled", headers=header("owner")).json()["items"] if a["id"] == pri["id"]]
     experience = "Работал с людьми — Продажи, Промоутер · 6 месяцев"
     assert (card["id"], card["experience"], card["trainer"]["id"]) == (pri["id"], experience, vera["id"])
-    (old,) = client.get("/api/admin/onboarding?tab=new", headers=header("owner")).json()["items"]
-    assert old["full_name"].startswith("Волков") and old["experience"] is None and old["exp_kind"] is None
+    new_tab = client.get("/api/admin/onboarding?tab=new", headers=header("owner")).json()
+    (old,) = [a for a in new_tab["items"] if a["full_name"].startswith("Волков")]
+    assert old["experience"] is None and old["exp_kind"] is None and old["refresh"] is None
     (mine,) = [a for a in client.get("/api/training", headers=header("trainer")).json()["items"] if a["id"] == pri["id"]]
     assert mine["experience"] == experience
     # «Обновить анкету»: the same application with a new time of saving; the training assignment stays
@@ -533,10 +534,56 @@ def test_demo_candidates(conn):
     again = client.get("/api/me", headers=header("candidate")).json()["application"]
     assert (again["id"], again["updated"]) == (pri["id"], True)
     assert again["form"]["communication"] == 9 and again["form"]["exp_people"] == ["Продажи", "Промоутер"]
-    (card,) = client.get("/api/admin/onboarding?tab=scheduled", headers=header("owner")).json()["items"]
+    (card,) = [a for a in client.get("/api/admin/onboarding?tab=scheduled", headers=header("owner")).json()["items"] if a["id"] == pri["id"]]
     assert (card["communication"], card["trainer"]["id"], card["experience"]) == (9, vera["id"], experience)
     assert conn.execute("SELECT COUNT(*) FROM applications WHERE user_id = (SELECT id FROM users WHERE telegram_id = 1021)"
                         ).fetchone()[0] == 1
+
+
+def test_demo_refresh(conn):
+    """18.12 (актуализация анкет): the stand's «Актуализация» — Семён Волков waits in the pool; Ева Жданова was asked
+    three hours ago, Глеб Поздняков — three days ago (reminded, «Просрочено»), Дина Романова updated her questionnaire,
+    Тимофей Ершов refused the onboarding. The pill counts the overdue ones; the cards carry their marks in the common
+    tabs; Вера, who invited them all, sees the refusal in her referrals — and nothing more about it."""
+    stand.seed(conn)
+    client = TestClient(create_app(conn, Notifier(None, conn)))
+    init = stand.init_data()
+    header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
+    listed = client.get("/api/admin/onboarding/refresh", headers=header("owner")).json()
+    assert [a["full_name"].split()[0] for a in listed["pool"]] == ["Волков"]
+    assert listed["counts"] == {"pool": 1, "pending": 1, "overdue": 1, "done": 1, "declined": 1}
+    asked = {a["full_name"].split()[0]: a for a in listed["items"]}
+    assert set(asked) == {"Жданова", "Поздняков", "Романова", "Ершов"}
+    eva = asked["Жданова"]["refresh"]
+    assert (eva["state"], eva["reminded"], eva["overdue_at"], eva["sent_text"], eva["wait"]) == ("pending", False, None, eva["sent_text"], eva["wait"])
+    gleb = asked["Поздняков"]["refresh"]
+    assert gleb["state"] == "overdue" and gleb["reminded"] and gleb["overdue_text"] and gleb["overdue_wait"] and gleb["wait"]
+    assert (asked["Романова"]["refresh"]["state"], asked["Романова"]["refresh"]["refreshed_text"] is not None) == ("done", True)
+    assert asked["Романова"]["experience"] == "Работал с людьми — Продажи · 4 месяца"
+    assert asked["Ершов"]["refresh"]["state"] == "declined" and asked["Ершов"]["reject_side"] == "candidate"
+    # the pill on the tab is the number of those past the time limit; the cards in the common tabs carry the marks
+    # (Глеб has his trainer — he is in «На обучении», the others wait for consideration)
+    cards = {a["full_name"].split()[0]: a for tab in ("new", "scheduled")
+             for a in client.get(f"/api/admin/onboarding?tab={tab}", headers=header("owner")).json()["items"]}
+    assert client.get("/api/admin/onboarding?tab=new", headers=header("owner")).json()["counts"]["refresh"] == 1
+    assert (cards["Поздняков"]["refresh"]["state"], cards["Романова"]["refresh"]["state"]) == ("overdue", "done")
+    assert (cards["Жданова"]["refresh"]["state"], cards["Волков"]["refresh"]) == ("pending", None)
+    # the trainer's «Обучение» card carries the same mark — Глеб is Вера's candidate
+    (taught,) = [a for a in client.get("/api/training", headers=header("trainer")).json()["items"]
+                 if a["full_name"].startswith("Поздняков")]
+    assert taught["refresh"]["state"] == "overdue" and taught["trainer"]["id"] == svc.get_user_by_tg(conn, 1006)["id"]
+    (refused,) = client.get("/api/admin/onboarding?tab=rejected", headers=header("owner")).json()["items"]
+    assert refused["reject_side"] == "candidate" and refused["decided_at"] < svc.now_iso()
+    # what the candidates themselves see
+    late = client.get("/api/me", headers=header("late")).json()["application"]
+    assert late["status"] == "scheduled" and late["refresh"]["state"] == "overdue" and late["editable"] is True
+    mine = client.get("/api/me", headers=header("refused")).json()
+    assert mine["user"]["status"] == "rejected" and mine["application"]["reject_side"] == "candidate"
+    # the inviter's «Мои рефералы»: the refusal is seen, the reason and the dates are not told
+    mine = client.get("/api/me/referrals", headers=header("trainer")).json()["items"]
+    (card,) = [r for r in mine if r["name"] == "Тимофей Е."]            # the list names people «Имя Ф.»
+    assert card["status"] == "rejected" and card["declined"] is True and "decided_at" not in card
+    assert [r["declined"] for r in mine if r["name"] in ("Ева Ж.", "Глеб П.", "Дина Р.")] == [False, False, False]
 
 
 async def page(scope, receive, send):

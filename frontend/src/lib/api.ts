@@ -312,7 +312,9 @@ export interface Me {
    * while the application is new or scheduled, `updated_at` — when the candidate last saved it */
   application?: { status: ApplicationStatus; priority: boolean; training: { training_date: string | null;
     training_time: string | null; training_location: string | null };
-    form?: ApplicationForm | null; editable?: boolean; updated_at?: string | null; updated?: boolean; id?: number } | null;
+    form?: ApplicationForm | null; editable?: boolean; updated_at?: string | null; updated?: boolean; id?: number;
+    /** 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire; whose refusal closed it */
+    refresh?: RefreshInfo | null; reject_side?: "staff" | "candidate" | null } | null;
   /** 18.12: the list the questionnaire's «Предыдущий опыт работы» offers (the owner edits it in «Настройки») */
   experience_directions?: string[];
   /** a trainee: the internship's progress */
@@ -341,6 +343,19 @@ export interface Me {
 export type HeaderTitleState = { header: { text: string; visible: boolean; default: boolean }; fallback: string; image_url?: string | null };
 
 export type ApplicationStatus = "new" | "scheduled" | "internship" | "done" | "rejected" | "returned";
+
+/** 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire — pending (waiting for the answer),
+ * overdue (the time limit passed), done (the candidate saved it), declined (refused the onboarding). The times are
+ * ISO strings, `*_text` — as the screen shows them, `wait` / `overdue_wait` — how long since. */
+export interface RefreshInfo {
+  state: "pending" | "overdue" | "done" | "declined";
+  sent_at: string; sent_text: string; hours: number; wait: string;
+  reminded: boolean; reminded_at: string | null;
+  overdue_at: string | null; overdue_text: string | null; overdue_hours: number | null; overdue_wait: string | null;
+  refreshed_at: string | null; refreshed_text: string | null;
+}
+
+export type RefreshCounts = { pool: number; pending: number; overdue: number; done: number; declined: number };
 
 /** 18.12 (ТЗ онбординга §7): «Предыдущий опыт работы» — не работал / без общения с людьми / с людьми / оба */
 export type ExperienceKind = "none" | "no_people" | "people" | "both";
@@ -395,6 +410,10 @@ export interface Application {
   experience?: string | null;
   /** 18.12: when the candidate last saved the questionnaire (equal to created_at until then) */
   updated_at?: string | null;
+  /** 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire (null — was not asked) and, on a
+   * refused one, who refused: staff (the account is blocked) or the candidate themselves (it is not) */
+  refresh?: RefreshInfo | null;
+  reject_side?: "staff" | "candidate" | null;
   reject_reason: string | null;
   decided_at: string | null;
   training_date: string | null;
@@ -518,6 +537,8 @@ export interface Referral {
   hidden?: boolean;
   /** 19.11: the bonuses for the confirmed stages; `paid` comes from the money (the payout took the bonus) */
   bonuses?: { stage: number; amount: number; paid: boolean; status: string }[];
+  /** 18.12 (ТЗ онбординга §8): the invited person refused the onboarding themselves */
+  declined?: boolean;
 }
 
 /** ТЗ №20, №22: what goals and events share once running. */
@@ -1777,6 +1798,9 @@ export interface ScheduleSettings {
   groups_check_time: string;
   /** 18.12: направления опыта работы «с людьми» в анкете кандидата — редактируемый список */
   experience_directions: string[];
+  /** 18.12 (ТЗ онбординга §9): through how many hours without an answer the reminder goes and the request is overdue */
+  reply_reminder_hours: number;
+  reply_overdue_hours: number;
   second_stage_units: number;
   training_cancel_limit: number;
   attendance_check_enabled: boolean;
@@ -2597,9 +2621,15 @@ export const api = {
         `/api/admin/broadcasts/${id}/delete-sent`, { idempotency_key: key }),
     uploadVideo: (file: Blob) => upload<{ file_id: string }>("/api/admin/media/video", file),
     onboarding: (tab: "new" | "scheduled" | "internship" | "done" | "rejected") =>
-      request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected", number>;
+      request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected" | "refresh", number>;
         trainers: { id: number; name: string; username: string | null }[]; points: string[]; requests: TrainingRequest[];
         targets: { internship_units: number; second_stage_units: number } }>(`/api/admin/onboarding?tab=${tab}`),
+    /** 18.12 (ТЗ онбординга §8): «Актуализация» — whom the request can still go to and how the sent ones stand */
+    onboardingRefresh: () =>
+      request<{ pool: Application[]; items: Application[]; counts: RefreshCounts }>("/api/admin/onboarding/refresh"),
+    /** without ids — to everyone who can still be asked, with ids — to the chosen ones */
+    sendRefresh: (ids: number[] | null, key: string) =>
+      post<{ sent: number; counts: RefreshCounts }>("/api/admin/onboarding/refresh", { ids, idempotency_key: key }),
     trainerPreview: (id: number, trainerId: number) =>
       request<{ text: string }>(`/api/admin/onboarding/${id}/trainer-preview?trainer_id=${trainerId}`),
     assignTrainer: (id: number, trainerId: number, send: boolean, key: string) =>

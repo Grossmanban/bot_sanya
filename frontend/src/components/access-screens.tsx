@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { webApp } from "@/lib/telegram";
 import { Wordmark } from "./wordmark";
 
-type Kind = "outside" | "unregistered" | "invited" | "stale" | "pending" | "rejected" | "blocked" | "error" | "expired";
+type Kind = "outside" | "unregistered" | "invited" | "stale" | "pending" | "rejected" | "declined" | "blocked" | "error" | "expired";
 
 const COPY: Record<Kind, { icon: typeof Clock3; title: string; text: string }> = {
   outside: {
@@ -31,6 +31,12 @@ const COPY: Record<Kind, { icon: typeof Clock3; title: string; text: string }> =
     text: "Как только администратор примет решение, бот пришлёт сообщение.",
   },
   rejected: { icon: Lock, title: "Доступ закрыт", text: "Администратор отклонил заявку." },
+  // 18.12 (ТЗ онбординга §8): the candidate pressed «Отказаться» — the account is not blocked, the way back is open
+  declined: {
+    icon: Lock,
+    title: "Вы отказались от обучения",
+    text: "Анкета закрыта по вашему решению, аккаунт не заблокирован. Если передумаете — напишите пригласившему вас человека: он попросит руководителя вернуть вас в кандидаты.",
+  },
   blocked: {
     icon: Ban,
     title: "⛔ Доступ заблокирован",

@@ -442,6 +442,22 @@ export function SettingsSection({ onOpenFund }: { onOpenFund?: () => void }) {
               ))}
             </div>
           </Block>
+          {/* 18.12 (ТЗ онбординга §9): the time control of a candidate's answer */}
+          <Block title="Срок ответа кандидата">
+            <p className="text-sm text-muted-foreground">
+              Кандидата, которого просят дополнить анкету или ответить на приглашение, без ответа через первое время ждёт
+              напоминание, через второе — отметка «Просрочено» у руководителя. Ничего не закрывается и не решается само.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              {([["reply_reminder_hours", "Напоминание через, ч"], ["reply_overdue_hours", "Просрочено через, ч"]] as const).map(([k, label]) => (
+                <label key={k} className="space-y-1">
+                  <span className="text-xs text-muted-foreground">{label}</span>
+                  <input inputMode="numeric" aria-label={label} className="h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] tabular outline-none focus:ring-2 focus:ring-ring/25"
+                         value={cfg[k] || ""} onChange={(e) => set({ [k]: Number(e.target.value.replace(/\D/g, "").slice(0, 3)) || 0 } as Partial<ScheduleSettings>)} />
+                </label>
+              ))}
+            </div>
+          </Block>
           {/* 18.12 (ТЗ онбординга §7): the list the questionnaire's experience step offers — editable without touching the code */}
           <A k="experience_directions">
             <Block title="Опыт работы в анкете кандидата">

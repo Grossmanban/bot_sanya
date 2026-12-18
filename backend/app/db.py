@@ -2695,3 +2695,21 @@ def _owner_only_deletion(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_owner_only_deletion)
+
+
+# 18.12 (ТЗ онбординга §8–9, §10): актуализация анкет зарегистрированных кандидатов. refresh_state — просьба обновить
+# анкету (pending — отправлена и ждёт ответа, done — кандидат сохранил анкету, declined — отказался от онбординга);
+# refresh_sent_at / refresh_reminded_at / refresh_overdue_at — когда ушла просьба, напоминание (через 24 ч) и когда
+# наступила просрочка (через 48 ч); refreshed_at — когда анкета актуализирована. reject_side — кто отказал: staff
+# (руководитель, аккаунт заблокирован) или candidate (отказался сам, аккаунт не блокируется, «Вернуть в резерв»
+# возвращает). Ничего не удаляется и не решается само. Номер 87 — на линии онбординга; при слиянии с веткой финансов
+# её номера сверяются с фактом.
+MIGRATIONS.append("""
+ALTER TABLE applications ADD COLUMN refresh_state TEXT
+    CHECK (refresh_state IS NULL OR refresh_state IN ('pending', 'done', 'declined'));
+ALTER TABLE applications ADD COLUMN refresh_sent_at TEXT;
+ALTER TABLE applications ADD COLUMN refresh_reminded_at TEXT;
+ALTER TABLE applications ADD COLUMN refresh_overdue_at TEXT;
+ALTER TABLE applications ADD COLUMN refreshed_at TEXT;
+ALTER TABLE applications ADD COLUMN reject_side TEXT CHECK (reject_side IS NULL OR reject_side IN ('staff', 'candidate'));
+""")

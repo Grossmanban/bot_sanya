@@ -275,7 +275,7 @@ def test_migration_86_owner_only_deletion():
     conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL")  # the resolver's account is gone
     with pytest.raises(sqlite3.IntegrityError):  # a resolved row still needs its comment and time
         conn.execute("UPDATE attendance_violations SET resolution_comment = NULL")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 86
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 87
     conn.close()
 
 

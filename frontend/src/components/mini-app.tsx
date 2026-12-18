@@ -125,13 +125,16 @@ export function MiniApp() {
   }, []);
   const [me, setMe] = useState<Me | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
+  // 18.12 (ТЗ онбординга §8): «Обновить анкету» in the bot's message opens straight into the questionnaire; the link's
+  // target is read once for the whole start-up (takeLink() gives it away only the first time)
+  const [startLink] = useState(() => takeLink());
+  const [editForm, setEditForm] = useState(startLink?.open === "application");
   // 18.12 (ТЗ онбординга §8): «Обновить анкету» — the questionnaire with the saved values, saved into the same
   // application; off again when it is saved (the status screen then says the questionnaire was updated)
-  const [editForm, setEditForm] = useState(false);
   // the open tab survives a reload of the app (Telegram «Обновить страницу»)
   // a button in the bot may open a place: «🏁 Проверить в приложении» → Админ → События (a non-staff falls back below)
   const [shown, setTabState] = useState<Tab>(() => {
-    const link = takeLink();
+    const link = startLink;
     if (link?.open === "events" || link?.open === "duels" || link?.open === "fund") {
       // 10.12: «Проверить в приложении» — Админ → Дуэли too; 11.12: «Пополнение фонда» — Админ → Фонд (its task opens by itself)
       writeSession("admin-section", link.open);
@@ -246,7 +249,8 @@ export function MiniApp() {
                       onSent={() => { setEditForm(false); loadMe(); }} />
       : <ApplicationStatus application={me.application} onEdit={() => { tapHaptic(); setEditForm(true); }} />;
   } else if (me.user.status !== "approved") {
-    body = <AccessScreen kind={me.user.status} botUsername={me.bot_username} />;
+    // 18.12 (ТЗ онбординга §8): the one who refused the onboarding is told so — the account is whole
+    body = <AccessScreen kind={me.application?.reject_side === "candidate" ? "declined" : me.user.status} botUsername={me.bot_username} />;
   } else if (me.user.account_state === "blocked") {
     body = <AccessScreen kind="blocked" message={me.user.state_reason ? `Причина: ${me.user.state_reason}. Обратитесь к администратору.` : undefined} />;
   } else {

@@ -506,6 +506,17 @@ export function ApplicationStatus({ application, onEdit }: {
             <Sparkles className="size-4 shrink-0" /> Анкета приоритетная — рассмотрим в первую очередь
           </p>
         )}
+        {/* 18.12 (ТЗ онбординга §8–9): the request to add «Предыдущий опыт работы»; «Отказаться» — in the bot's message */}
+        {(application.refresh?.state === "pending" || application.refresh?.state === "overdue") && (
+          <p className={cn("mt-3 rounded-2xl px-4 py-2.5 text-sm leading-relaxed",
+                          application.refresh.state === "overdue" ? "bg-cancel-soft text-cancel" : "bg-wait-soft text-wait")}>
+            {application.refresh.state === "overdue" ? "Время на ответ вышло — анкета просрочена. " : ""}
+            Просим дополнить анкету разделом «Предыдущий опыт работы»: нажмите «Обновить анкету», прежние ответы уже подставлены.
+          </p>
+        )}
+        {application.refresh?.state === "done" && (
+          <p className="mt-3 rounded-2xl bg-go-soft px-4 py-2.5 text-sm font-semibold text-go">Анкета актуализирована — спасибо!</p>
+        )}
         {application.updated && application.updated_at && (
           <p className="mt-3 text-sm text-muted-foreground">Анкета обновлена {dayMonth(application.updated_at.slice(0, 10))}</p>
         )}

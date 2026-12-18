@@ -16,10 +16,10 @@
 
 | Метод и путь | Что |
 |---|---|
-| `GET /api/me` | всё о текущем: user, role_title, capabilities, products, manageable_products, training, manuals, internship, pricing, global_link, header, events, `festive_theme`, `header_image_url` (10.12); 24.11: `pricing.point_locked` — настройка «Запретить самостоятельно выбирать точку» действует на этого человека; `experience_directions` — список направлений опыта для анкеты (у незарегистрированного и у кандидата); у кандидата в `application` — `form` (значения анкеты для «Обновить анкету»), `id`, `editable` (анкета в `new`/`scheduled`), `updated_at`, `updated` (переписывалась ли анкета) |
+| `GET /api/me` | всё о текущем: user, role_title, capabilities, products, manageable_products, training, manuals, internship, pricing, global_link, header, events, `festive_theme`, `header_image_url` (10.12); 24.11: `pricing.point_locked` — настройка «Запретить самостоятельно выбирать точку» действует на этого человека; `experience_directions` — список направлений опыта для анкеты (у незарегистрированного и у кандидата); у кандидата в `application` — `form` (значения анкеты для «Обновить анкету»), `id`, `editable` (анкета в `new`/`scheduled`), `updated_at`, `updated` (переписывалась ли анкета), `reject_side` (`staff`/`candidate`/null — кто отказал), `refresh` — просьба актуализировать анкету или null: `{state: pending|overdue|done|declined, sent_at, sent_text, hours, wait, reminded, reminded_at, overdue_at, overdue_text, overdue_hours, overdue_wait, refreshed_at, refreshed_text}` (времена ISO, `*_text` — как на экране, `wait` — сколько прошло) |
 | `POST /api/register` | анкета кандидата; блок опыта: `exp_kind` (`none`/`no_people`/`people`/`both`), `exp_sphere`, `exp_people` (список названий из `experience_directions`), `exp_duration` — 422 `exp_required`/`bad_exp`/`exp_sphere_required`/`exp_people_required`/`exp_people_unknown`; форма совсем без `exp_kind` (приложение открыто до обновления) принимается с пустым блоком |
-| `POST /api/me/application` | «Обновить анкету»: поля анкеты (те же, что в `/api/register`, без `priority`) + `truthful`, `consent`, `application_id` (необязателен: сверяется, чтобы не перезаписать не ту анкету); пишет в ту же анкету, блок опыта обязателен; статус, приоритет и обучающий не меняются; → `{application: {status, updated_at, form}}`; 404 `not_found`, 409 `bad_status` (стажировка/завершена), 422 `consent_required`; журнал `APPLICATION_UPDATED` |
-| `GET /api/me/referrals` · `/qr` | реферальная ссылка (TTL, секунды), QR SVG, список приглашённых; 19.11: у каждого `hidden` и `bonuses [{stage, amount, paid, status}]` — бонус «ждёт выплаты» (`active`) / «выплачен» (`offset`), статус меняет только выплата |
+| `POST /api/me/application` | «Обновить анкету»: поля анкеты (те же, что в `/api/register`, без `priority`) + `truthful`, `consent`, `application_id` (необязателен: сверяется, чтобы не перезаписать не ту анкету); пишет в ту же анкету, блок опыта обязателен; статус, приоритет и обучающий не меняются; → `{application: {status, updated_at, form}}`; 404 `not_found`, 409 `bad_status` (стажировка/завершена), 422 `consent_required`; журнал `APPLICATION_UPDATED`; ответ на просьбу актуализировать: у ждущей актуализации анкеты (`refresh_state='pending'`) сохранение ставит `refresh_state='done'` и `refreshed_at` |
+| `GET /api/me/referrals` · `/qr` | реферальная ссылка (TTL, секунды), QR SVG, список приглашённых; 19.11: у каждого `hidden` и `bonuses [{stage, amount, paid, status}]` — бонус «ждёт выплаты» (`active`) / «выплачен» (`offset`), статус меняет только выплата; `declined` — приглашённый отказался от онбординга сам (без причины и дат) |
 | `POST /api/me/referrals/{app}/hide` | 19.11: `{on}` — пригласивший скрывает своего реферала из списка (чужой — 403 `forbidden`) |
 | `PATCH /api/me/work-status` | «Работаю/Не работаю» (18.11: сам сотрудник не переключает — 403; персонал свой статус меняет) |
 | `PATCH /api/me/notifications` | включить/выключить напоминания |
@@ -318,7 +318,13 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 `priority` и `waiting {hours, text}` — «сколько ждёт» в «Ожидают рассмотрения»; в `done` заблокированные
 не показываются и не считаются, скрытые (`hidden` в анкете) — только в блоке «Скрытые» на клиенте;
 в каждой анкете `exp_kind`, `exp_sphere`, `exp_people` (список), `exp_duration`, `experience` — опыт работы
-словами, `updated_at`) ·
+словами, `updated_at`; `refresh` — актуализация анкеты (тот же блок, что в `GET /api/me`, у «Обучения» тоже) и
+`reject_side`; в `counts` — `refresh`, число анкет с просроченной актуализацией — ярлык вкладки) ·
+`GET /api/admin/onboarding/refresh` — вкладка «Актуализация»: `{pool, items, counts}` — кому ещё можно отправить
+просьбу (`pool`), кого просили (`items`, новые сверху), счётчики `{pool, pending, overdue, done, declined}` ·
+`POST /api/admin/onboarding/refresh` — `{ids: [id…] | null, idempotency_key}` (`null` — все из пула; до 300): помечает
+анкеты ждущими ответа и отправляет им сообщение с кнопками → `{sent, counts}`; право `registrations`; 409 `not_asked`
+(часть выбранных уже не ждёт актуализации), 409 `nobody` (некому); повтор с тем же ключом — ничего нового ·
 `GET /api/admin/onboarding/{app}/trainer-preview` ·
 `POST /api/admin/onboarding/{app}/trainer|trainer-message|timer-reset|priority|hide|remind-referrer|training|reject|cancel-training|start-training|cancel-ack|return|contact|internship|stage|internship-units`
 (`internship-units`, 18.11: `{units}` — правка зачёта стажировки владельцем; цель закрывает стажировку;

@@ -91,6 +91,11 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # 18.12 (ТЗ онбординга §7): направления опыта работы «с людьми» в анкете кандидата — список редактируется
     # в «Настройки → Обучение и группы», логика анкеты от него не зависит; в ответах хранятся названия
     "experience_directions": ('["Промоутер","Продажи","Обзвон по телефону"]', "str_list"),
+    # 18.12 (ТЗ онбординга §9): контроль срока ответа кандидата — через столько часов без ответа на просьбу
+    # актуализировать анкету уходит напоминание и через столько она считается просроченной; ничего не удаляется
+    # и не решается само
+    "reply_reminder_hours": ("24", "reply_hours"),
+    "reply_overdue_hours": ("48", "reply_hours"),
     # ТЗ 27.10 §8: referral links and their QR codes change this often; the old one stops working
     "link_ttl_minutes": ("60", "ttl"),
     # ТЗ 27.10 §26–27: «Основная команда» from this many confirmed work days; personal invitations; a daily check
@@ -168,7 +173,7 @@ def _parse(kind: str, raw: str):
     if kind == "bool":
         return raw == "1"
     if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit", "percent",
-                "fund_rub"):
+                "fund_rub", "reply_hours"):
         return int(raw)
     if kind == "hours":
         return float(raw)
@@ -215,6 +220,10 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= top:
                 raise ServiceError(f"Число от 0 до {top}", 422, "bad_setting")
             raw = str(value)
+        elif kind == "reply_hours":
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 336:
+                raise ServiceError("Срок ответа — целое число часов от 1 до 336 (две недели)", 422, "bad_setting")
+            raw = str(value)
         elif kind == "ttl":
             if isinstance(value, bool) or not isinstance(value, int) or not 5 <= value <= 10_080:
                 raise ServiceError("Срок ссылки — от 5 минут до 7 дней", 422, "bad_setting")
@@ -256,6 +265,14 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
                 raise ServiceError(f"Минуты от 0 до {top}", 422, "bad_setting")
             raw = str(value)
         rows.append((key, raw))
+    # 18.12: the overdue mark always comes later than the reminder
+    changed = dict(rows)
+    if "reply_reminder_hours" in changed or "reply_overdue_hours" in changed:
+        current = get_all(conn)
+        reminder = int(changed.get("reply_reminder_hours", current["reply_reminder_hours"]))
+        overdue = int(changed.get("reply_overdue_hours", current["reply_overdue_hours"]))
+        if overdue <= reminder:
+            raise ServiceError("Просрочка наступает позже напоминания — проверьте сроки ответа кандидата", 422, "bad_setting")
     with transaction(conn):
         conn.executemany(
             "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rows

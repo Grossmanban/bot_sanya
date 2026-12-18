@@ -223,8 +223,8 @@ def test_ask_for_a_number_right_from_the_call_list(conn, setup, make_user):
     # the words are the admin's to edit; the name is filled in
     text = templates.render(conn, "contacts_reminder", имя="Иван")
     assert "Иван, руководитель" in text and "Контакты для связи" in text
-    assert [t["key"] for t in client.get("/api/admin/texts", headers=oh).json()["items"]][-2:] == [
-        "contacts_reminder", "referrer_help"]
+    texts = [t["key"] for t in client.get("/api/admin/texts", headers=oh).json()["items"]]
+    assert "contacts_reminder" in texts and texts.index("contacts_reminder") < texts.index("referrer_help")
     # a trainer — only their own people, an employee — nobody
     north = networks.create(conn, owner, "Север", svc.new_key())
     vera = make_user(first="Вера", username="vera")

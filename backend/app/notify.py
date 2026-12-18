@@ -1147,6 +1147,35 @@ class Notifier:
         markup = None if app["training_confirmed_at"] else self._candidate_buttons(app)
         await self.send(user["telegram_id"], head + "\n\n" + self._training_text(app).split("\n\n")[0].split("\n", 1)[1], markup)
 
+    # 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire — «Обновить анкету» opens the Mini App
+    # on the questionnaire with the saved values, «Отказаться» closes the onboarding by the candidate's own will
+    def _refresh_keyboard(self, app: dict) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="📝 Обновить анкету", web_app=WebAppInfo(url=app_link(open="application")))],
+            [InlineKeyboardButton(text="Отказаться от обучения", callback_data=f"rfd:{app['id']}")]])
+
+    async def refresh_request(self, app: dict) -> bool:
+        from . import templates
+
+        user = svc.get_user(self.conn, app["user_id"])
+        return await self.send(user["telegram_id"],
+                               templates.render(self.conn, "refresh_request", имя=escape(user["first_name"])),
+                               self._refresh_keyboard(app))
+
+    async def refresh_reminder(self, app: dict) -> bool:
+        from . import templates
+
+        user = svc.get_user(self.conn, app["user_id"])
+        return await self.send(user["telegram_id"],
+                               templates.render(self.conn, "refresh_reminder", имя=escape(user["first_name"])),
+                               self._refresh_keyboard(app))
+
+    async def candidate_declined(self, app: dict) -> None:
+        """The onboarding staff learn at once: the person refused themselves; «Вернуть в резерв» brings them back."""
+        user = svc.get_user(self.conn, app["user_id"])
+        await self.to_onboarding(f"🚪 Кандидат {person_link(user, svc.fio_text(app['full_name']))} отказался от онбординга сам — "
+                                 "аккаунт не блокировался; вернуть можно в «Отклонённых».", category="onboarding")
+
     async def training_cancelled(self, app: dict) -> None:
         """ТЗ 30.10 §5: the attempt is cancelled — the candidate, the trainer and the owners learn who, with which
         trainer and why; the candidate is back in «Ожидают рассмотрения». At the limit the admins decide (no

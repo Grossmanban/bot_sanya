@@ -186,6 +186,12 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     for application in recruiting.reached(conn):
         ran.append("stage_reached")
         await safe("stage_reached", notifier.stage_reached, application)
+    # 18.12 (ТЗ онбординга §9): the request to actualize the questionnaire — a reminder after 24 h (each once),
+    # «Просрочено» after 48 h; nothing is deleted and nobody is refused by itself
+    to_remind, _ = plain("refresh_due", recruiting.refresh_due, conn, now) or ([], 0)
+    for application in to_remind:
+        ran.append("refresh_reminder")
+        await safe("refresh_reminder", notifier.refresh_reminder, application)
     # ТЗ 27.10 §26–27: the daily check of both groups, and personal invitations when someone reaches a group
     if notifier.bot is not None and any(groups.chat(conn, k) for k in groups.KINDS):
         await daily("groups_check", True, cfg["groups_check_time"], lambda: groups.check(conn, notifier.bot))

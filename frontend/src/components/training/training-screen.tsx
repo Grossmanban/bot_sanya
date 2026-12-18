@@ -10,7 +10,7 @@ import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
-import { AgreementMark, AttemptsHistory, CancelCounter, PriorityBadge, ReasonForm, StageBadge, Submitted, TrainingLine, agreedCard, field,
+import { AgreementMark, AttemptsHistory, CancelCounter, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted, TrainingLine, agreedCard, field,
   requestLines } from "./shared";
 import { ManualsReader } from "./manuals";
 
@@ -107,6 +107,7 @@ function Card({ a, trainers, points, onDone }: { a: Application; trainers: { id:
           <div className="mt-2 flex flex-wrap items-center gap-1">
             <PriorityBadge a={a} />
             <StageBadge a={a} />
+            <RefreshBadge a={a} />
           </div>
         </div>
         <Button variant="secondary" size="sm" className="h-9 shrink-0 rounded-xl" onClick={() => openProfile(a.username, a.telegram_id, a.full_name)}>

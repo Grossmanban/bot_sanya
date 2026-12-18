@@ -34,7 +34,9 @@ const GROUPS: { label: string; statuses: Referral["status"][] }[] = [
 function RefCard({ r, onDone }: { r: Referral; onDone: () => void }) {
   const { busy, run } = useAction();
   const p = r.progress;
-  const st = p?.stage === 2 ? (p.finished ? { label: "Второй этап засчитан", tone: "bg-go-soft text-go" } : STATUS.done) : STATUS[r.status];
+  // 18.12 (ТЗ онбординга §8): the person refused the onboarding themselves — the inviter sees just that, no details
+  const st = r.declined ? { label: "Отказался от онбординга", tone: "bg-muted text-muted-foreground" }
+    : p?.stage === 2 ? (p.finished ? { label: "Второй этап засчитан", tone: "bg-go-soft text-go" } : STATUS.done) : STATUS[r.status];
   const pct = p ? Math.min(100, Math.round((p.units / Math.max(p.target, 1)) * 100)) : 0;
   const hide = async (on: boolean) => {
     try {

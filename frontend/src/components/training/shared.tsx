@@ -51,6 +51,17 @@ export function WaitingBadge({ a }: { a: Application }) {
   );
 }
 
+/** 18.12 (ТЗ онбординга §8–9): how the request to actualize this questionnaire stands — on the card, in «Онбординг»
+ * and in «Обучение»: waiting for the answer, «Просрочено» (how long), or updated; one who refused has the card's
+ * own line about it. */
+export function RefreshBadge({ a }: { a: Application }) {
+  const r = a.refresh;
+  if (!r || r.state === "declined") return null;
+  if (r.state === "overdue") return <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", TONE_CHIP.bad)}>Актуализация · просрочено {r.overdue_wait}</span>;
+  if (r.state === "pending") return <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", TONE_CHIP.wait)}>Актуализация · ждёт ответа {r.wait}</span>;
+  return <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", TONE_CHIP.ok)}>Анкета актуализирована</span>;
+}
+
 /** §2: hours since «свяжитесь с тренером» (or a manual reset) — red after 48 h; never an automatic refusal. */
 export function ContactTimer({ since }: { since: string }) {
   const [now, setNow] = useState(() => Date.now());
