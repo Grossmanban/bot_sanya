@@ -60,6 +60,8 @@ deploy/check.sh backend -- tests/test_payouts.py -x  # поднабор на в�
 deploy/stand.sh <тег> [--port N]                      # стенд с демо-данными в обычном браузере, без docker build;
                                                      # без --port — свободный порт; адреса — в конце вывода
 deploy/stand.sh stop <тег> [--purge]                 # убрать контейнер; --purge — и том с собранным фронтендом
+deploy/shots.sh <тег> overview [--roles …] [--only …] # снимки экранов стенда за секунды: обзор, метрики, листы по 6
+deploy/shots.sh <тег> script <свой.py> [-- аргументы]  # свой Playwright-скрипт (from standkit import *)
 
 # Linux-сессия разработки (venv, рабочая копия /root/bot_sanya; агент работает под root — решение заказчика 28.10):
 python3 -m venv .venv && .venv/bin/pip install -q -r backend/requirements-dev.txt   # один раз
@@ -76,7 +78,9 @@ cd frontend && npm ci && npm run lint && npm run build   # нужен Node 22
   `mkdir -p ~/.local/bin && cp deploy/bot-check deploy/bot-check.cmd ~/.local/bin/` (`deploy/bot-check`).
 - Стенд — только `deploy/stand.sh <свой тег>` (страница 23, «Стенд»). Образ `bot_sanya-stand` больше не собирать:
   стенд поднимается из образов проверок, фронтенд собирается только при правках `frontend/` (первый запуск ≈ 2 мин,
-  повторный ≈ 14 с). Закончив смотреть — `deploy/stand.sh stop <тег>`; тег у каждой сессии свой.
+  повторный ≈ 14 с). Закончив смотреть — `deploy/stand.sh stop <тег>`; тег у каждой сессии свой. Снимки экранов стенда — только
+  `deploy/shots.sh`: образ `bot_sanya-check-shots` с Playwright и chromium готов (собирается один раз на версию
+  `deploy/Dockerfile.check-shots`); одноразовый контейнер с установкой Playwright не собирать — это минуты на каждый запуск.
 - **Запрещено** для тестов, lint и сборки: одноразовый контейнер с `pip install` / `npm ci` при каждом запуске и
   bind-mount папки Windows (`-v "$(pwd -W):/app"`). 18.12 на этом пути проверка фронта шла 13 минут против 2,
   бэкенд — 4,5 минуты против 1,75.
