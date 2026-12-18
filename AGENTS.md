@@ -84,6 +84,24 @@ cd frontend && npm ci && npm run lint && npm run build   # нужен Node 22
 - Docker — только для проверок в рабочей копии. На сервере образ для проверок — `docker build -t bot_sanya-dev .`,
   потому что там Python 3.14 и нет Node. `docker compose` не запускать вообще, чужие контейнеры и образы не трогать;
   контейнеры `bot_sanya-check-*` — очередь проверок `check.sh`, их тоже не трогать.
+
+## Рабочий режим ПК владельца (18.12, разрешение и просьба владельца: пока работают агенты, компьютер — чисто под работой)
+Скрипт — `deploy/pc-workmode.ps1` (устройство и списки — `docs/obsidian/21 - Инфраструктура и деплой.md`):
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/pc-workmode.ps1 on       # включить (один запрос UAC — предупредить)
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/pc-workmode.ps1 status   # включён ли, что разрешено, что закрыто
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/pc-workmode.ps1 deny browser|telegram|vpn|all
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/pc-workmode.ps1 allow browser|telegram|vpn|all
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/pc-workmode.ps1 off      # выключить: службы вернутся как было
+```
+1. Первая сессия дня: `status`; если режим выключен — сказать владельцу, что будет один запрос UAC, и включить (`on`).
+   Сразу спросить его одним сообщением: «Нужны ли вам на время работы браузер, Telegram, VPN?» — и работать дальше,
+   не ждя ответа: пока он не ответил, все три разрешены и ничего его не трогается. Если режим уже включён — не
+   спрашивать повторно и не менять разрешения, которые дал он другой сессии.
+2. По ответу: что не нужно — `deny …` (закрывается и не пускается до `allow` или `off`), что понадобилось в ходе
+   работы — `allow …`. Скрипт не закрывает запущенное агентом, процессы разработки и системы.
+3. Последняя сессия перед концом работы или по слову владельца («выключи рабочий режим») — `off`. Не выключать,
+   пока рядом работают другие сессии агентов. Свои списки служб и приложений в скрипт без слова владельца не добавлять.
 - Новая логика — новые тесты в backend/tests (по образцу соседних файлов).
   Замеры и устройство — `docs/obsidian/23 - Тесты и проверки.md`.
 
