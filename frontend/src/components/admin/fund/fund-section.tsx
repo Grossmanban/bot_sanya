@@ -1,8 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import { Plus, Power, TriangleAlert, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { fund, type FundOp, type FundSummary } from "@/lib/fund-api";
 import { rub } from "@/lib/format";
 import { useLoad } from "@/lib/hooks";
@@ -21,10 +23,15 @@ import { Budgets, Card, CATEGORY_DOT, Empty, Line, Loading, opLine, Progress, to
  * the rest — in the neighbouring files. Only the owner holds the `finance` capability, so the admin panel does
  * not even offer the section to anybody else; the server checks it on every route again. */
 
-type Tab = "home" | "tasks" | "expenses" | "ops" | "audit" | "settings";
+/** 18.12: the analytics of a period — its own lazy piece, so the section's chunk does not grow. */
+const FundAnalytics = dynamic(() => import("./fund-analytics").then((m) => m.FundAnalytics),
+  { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
+
+type Tab = "home" | "tasks" | "expenses" | "analytics" | "ops" | "audit" | "settings";
 const TABS: { id: Tab; label: string }[] = [
   { id: "home", label: "Главная" }, { id: "tasks", label: "Пополнения" }, { id: "expenses", label: "Расходы" },
-  { id: "ops", label: "Журнал" }, { id: "audit", label: "Аудит" }, { id: "settings", label: "Настройки" },
+  { id: "analytics", label: "Аналитика" }, { id: "ops", label: "Журнал" }, { id: "audit", label: "Аудит" },
+  { id: "settings", label: "Настройки" },
 ];
 
 /** The main screen: the balance and its three budgets, what is expected, the month, the reserve, the last check. */
@@ -225,6 +232,9 @@ export function FundSection() {
           {tab === "home" && <Home s={s} go={go} onChanged={changed} sources={sources.data?.items ?? []} />}
           {tab === "tasks" && <FundTasks key={task ?? "list"} entry={task} enabled={s.enabled} onChanged={changed} />}
           {tab === "expenses" && <FundExpenses enabled={s.enabled} big={s.big_expense} onChanged={changed} />}
+          {tab === "analytics" && (
+            <FundAnalytics enabled={s.enabled} analyticsOn={s.modules.finance_mod_analytics} onOpenSettings={() => go("settings")} />
+          )}
           {tab === "ops" && <FundOps enabled={s.enabled} onChanged={changed} onExport={() => setExporting(true)} />}
           {tab === "audit" && <FundAudit />}
           {tab === "settings" && <FundSettings summary={s} onChanged={changed} />}

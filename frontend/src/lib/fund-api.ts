@@ -376,3 +376,95 @@ export const fund = {
   exportExcel: (kind: FundExportKind, from: string | null | undefined, to: string | null | undefined, key: string) =>
     post<{ ok: boolean }>(`${BASE}/export`, { kind, from, to, idempotency_key: key }),
 };
+
+// ---------------------------------------------------------------- аналитика (этап 5, 18.12): GET /analytics одним ответом.
+// Контракт — backend/app/fund.py `analytics` и backend/tests/test_fund_analytics.py; числа честные:
+// где делить не на что, сервер отдаёт null — экран показывает «—», а не ноль.
+
+/** The row step the server picked: up to 92 days — by days, up to 3 years — by weeks, longer — by calendar months */
+export type FundAnalyticsStep = "day" | "week" | "month";
+
+export interface FundAnalyticsBalances { ops: number; team: number; reserve: number; total: number }
+
+export interface FundAnalyticsStepPoint { from: string; to: string }
+
+/** One line of inflow by source; collections and subscriptions get their own row each (with the entity's id). */
+export interface FundAnalyticsSourceRow {
+  source_id: number | null;
+  kind: string;
+  title: string;
+  amount: number;
+  /** whole percents of the period's inflow, summing to exactly 100; null — there was nothing to divide */
+  share: number | null;
+  collection_id?: number;
+  subscription_id?: number;
+}
+
+export interface FundAnalyticsExpenseCategory { category: FundCategory; title: string; amount: number }
+
+export interface FundAnalyticsExpenseSubcategory { category: FundCategory; subcategory: string; amount: number }
+
+export interface FundAnalyticsSeriesPoint extends FundAnalyticsStepPoint { amount: number }
+
+export interface FundAnalyticsDynamicsPoint extends FundAnalyticsStepPoint, FundAnalyticsBalances {}
+
+export interface FundAnalytics {
+  /** false — the module (or the whole system) is off and nothing else came: 200 with only this field */
+  enabled: boolean;
+  range?: FundAnalyticsStepPoint & { days: number; step: FundAnalyticsStep };
+  balances?: { opening: FundAnalyticsBalances; closing: FundAnalyticsBalances; current: FundAnalyticsBalances };
+  inflow?: {
+    total: number;
+    /** how many top-ups (fund_payments) made the period's inflow */
+    count: number;
+    by_source: FundAnalyticsSourceRow[];
+    by_category: Record<FundCategory, number>;
+    series: FundAnalyticsSeriesPoint[];
+  };
+  expenses?: {
+    total: number;
+    count: number;
+    refunds: number;
+    /** total minus refunds */
+    net: number;
+    /** drafts and planned with a date up to the period's end */
+    planned: number;
+    by_category: FundAnalyticsExpenseCategory[];
+    /** top-15 by sum, no subcategory — «Прочее» */
+    by_subcategory: FundAnalyticsExpenseSubcategory[];
+    series: FundAnalyticsSeriesPoint[];
+  };
+  dynamics?: FundAnalyticsDynamicsPoint[];
+  split?: {
+    current: FundSplit;
+    /** how the period's inflow really landed, whole percents; all three null — there was no inflow */
+    actual: { ops: number | null; team: number | null; reserve: number | null } | null;
+  };
+  reserve?: {
+    target: number;
+    balance: number;
+    /** whole percents of the target; null — no target set */
+    progress: number | null;
+    /** expenses minus refunds over the last 365 days per a month with expenses; null — less than a month of history */
+    avg_monthly_expense: number | null;
+  };
+  subscriptions?: { id: number; title: string; amount: number }[];
+  collections?: { id: number; title: string; amount: number }[];
+  expected?: {
+    tasks: number;
+    queued: number;
+    total: number;
+    by_source: { kind: string; title: string; amount: number }[];
+    /** promised by collections/subscriptions but not withheld by payouts yet */
+    not_yet_withheld: { collections: number; subscriptions: number };
+  };
+  previous?: { inflow: number; expenses: number; refunds: number };
+  reconciliation?: { last: FundReconciliation | null; count: number; diff: number | null };
+  /** the sum of the period's correction lines (signed) */
+  corrections?: number;
+}
+
+export const fundAnalytics = {
+  get: (from: string, to: string) =>
+    request<FundAnalytics>(`${BASE}/analytics${query({ date_from: from, date_to: to })}`),
+};
