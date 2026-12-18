@@ -28,6 +28,10 @@ jobs:
           labels: bot.commit=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Стадия web — всегда заново: node_modules живёт в кэш-маунте BuildKit, а на новом раннере этот маунт пуст.
+          # Если слой «npm ci» взять из кэша слоёв, он пропускается — и «npm run build» падает с «next: not found».
+          # Python-стадия и дальше берётся из кэша.
+          no-cache-filters: web
       - name: Сверяю метку коммита
         run: test "$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "bot.commit"}}')" = "$GITHUB_SHA"
       - name: Складываю образ в архив
