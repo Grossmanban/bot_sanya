@@ -74,8 +74,8 @@ export const SECTION_COUNTS: Record<string, (keyof ReportCounts)[]> = {
   events: ["events_pending"],
   duels: ["duels_pending"],
   networks: ["no_network"],
-  alice: ["alice_moderation", "alice_failed"],
-  plus: ["plus_moderation", "plus_failed"],
+  // 19.12 (объединение C): «Алиса» и «Яндекс Плюс» — один раздел «Продукты», счётчик общий
+  products: ["alice_moderation", "alice_failed", "plus_moderation", "plus_failed"],
 };
 
 /** 19.11: what the section tile itself counts, when it is narrower than the section's decisions. «Онбординг» —

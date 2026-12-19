@@ -34,6 +34,7 @@ export function LpSection({ me, isOwner, onChanged }: { me: User; isOwner: boole
     : people;
 
   const canAnnul = (tx: LpTx) => tx.status === "active" && tx.kind !== "annul" &&
+    tx.category !== "Защищённый минимум статуса" &&
     (isOwner || me.role === "admin" || me.role === "trainer" || tx.created_by === me.telegram_id);
   const annul = async (tx: LpTx) => {
     try { await run(`annul-${tx.id}`, (k) => api.admin.lpAnnul(tx.id, null, k), "Операция аннулирована"); await reload(); onChanged(); } catch { /* */ }

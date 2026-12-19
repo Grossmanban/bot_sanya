@@ -65,9 +65,11 @@ def test_status_change_recalculates_protected_keeps_bonus(conn, make_user):
     ladder.manual_lp(conn, owner, u["id"], 1000, None, key())
     u = svc.get_user(conn, u["id"])
     assert ladder.balance(u) == {"total": 1000, "protected": 500, "bonus": 500}
+    # 19.12 (просьба владельца): понижение снимает разницу несгораемых (500→400 = −100), бонус 500 сохраняется,
+    # итог уменьшается до 900 (прежде итог оставался 1000, а бонус рос до 600 — модель заменена по слову владельца).
     ladder.manual_status(conn, owner, u["id"], "HUSTLER", None, key())
     u = svc.get_user(conn, u["id"])
-    assert ladder.balance(u) == {"total": 1000, "protected": 400, "bonus": 600}
+    assert ladder.balance(u) == {"total": 900, "protected": 400, "bonus": 500}
 
 
 def test_annul_separate_row_and_protected_floor(conn, make_user):

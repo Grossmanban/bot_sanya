@@ -1675,6 +1675,8 @@ export interface LimitDay {
   pending_fact?: number | null;
   people?: number | null;
   state: "open" | "low" | "full" | "done" | "requested" | "allowed" | "rejected";
+  /** 19.12 (§7.3): качественная заполненность объёма — видна и при скрытых цифрах */
+  fill_level?: "low" | "mid" | "high" | "full" | null;
   my_request: LimitRequest | null;
 }
 

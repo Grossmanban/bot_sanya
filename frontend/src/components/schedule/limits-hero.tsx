@@ -118,15 +118,21 @@ export function DayVolumeBar({ limit, past, today, staff }: {
   const figures = !!staff || limit.reserved != null || limit.done != null || limit.limit != null;
   const state = limit.state;
   if (!figures) {
-    // цифры скрыты настройкой — компактные статусы без цифр, как раньше
-    const note = state === "full"
-      ? { text: limit.my_request ? "Запрос отправлен" : "Лимит заполнен", cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
-      : state === "low" ? { text: "Мало мест", cls: "text-wait font-semibold", icon: null }
-      : state === "allowed" ? { text: "Разрешено выйти", cls: "text-go", icon: null }
+    // цифры скрыты настройкой — осмысленная шкала объёма (§7.3, 19.12): личные статусы отдельно,
+    // заполненность дня — «мало/средний/много объёма» / «лимит заполнен» по fill_level (без раскрытия цифр).
+    const personal = state === "allowed" ? { text: "Разрешено выйти", cls: "text-go", icon: null }
       : state === "done" ? { text: "Выполнено", cls: "text-go", icon: <Check className="size-3" strokeWidth={3} /> }
       : state === "rejected" ? { text: "Запрос отклонён", cls: "text-cancel", icon: null }
       : state === "requested" ? { text: "Запрос отправлен", cls: "text-foreground", icon: null }
       : null;
+    const fill = limit.fill_level;
+    const volume = (state === "full" || fill === "full")
+      ? { text: limit.my_request ? "Запрос отправлен" : "Лимит заполнен", cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
+      : fill === "high" ? { text: "Много объёма", cls: "text-wait font-semibold", icon: null }
+      : fill === "mid" ? { text: "Средний объём", cls: "text-muted-foreground", icon: null }
+      : fill === "low" ? { text: "Мало объёма", cls: "text-go", icon: null }
+      : null;
+    const note = personal ?? volume;
     if (!note || (past && !today)) return null;
     return (
       <span className="mt-1.5 flex items-center gap-2">

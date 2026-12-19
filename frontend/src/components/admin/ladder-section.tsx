@@ -1,6 +1,7 @@
 "use client";
 
 import { DateInput } from "@/components/ui/date-input";
+import { WeekPicker } from "@/components/ui/week-picker";
 
 import { useEffect, useState } from "react";
 import { Hourglass, LoaderCircle } from "lucide-react";
@@ -406,8 +407,7 @@ function ScreenshotFill({ onDone, quota: loaded }: { onDone: () => Promise<unkno
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <DateInput value={week} onChange={(e) => setWeek(e.target.value)}
-               className="h-11 rounded-xl border-0 bg-muted px-3 text-sm outline-none" aria-label="Начало недели (понедельник)" />
+        <WeekPicker value={week} onChange={setWeek} className="min-w-44" />
         <label className="press flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-muted px-4 text-sm font-semibold">
           {files.length ? `Скриншоты: ${files.length}` : "Прикрепить скриншоты (1–3)"}
           <input type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" disabled={!!busy}

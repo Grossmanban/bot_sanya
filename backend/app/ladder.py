@@ -286,7 +286,29 @@ def _apply_status(conn: sqlite3.Connection, actor_tg: int, user: dict, new_statu
          actor_tg, now_iso(), recommendation_id))
     log_event(conn, user_id=user["id"], actor_id=actor_tg, event_type="LADDER_STATUS_CHANGED", key=key,
               old={"status": old}, new={"status": new_status, "kind": kind}, description=reason)
+    _sync_protected_floor(conn, actor_tg, user, new_status, key)
     return dict(conn.execute("SELECT * FROM ladder_status_history WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def _sync_protected_floor(conn: sqlite3.Connection, actor_tg: int, user: dict, new_status: str, key: str) -> None:
+    """19.12 (просьба владельца): несгораемая часть следует за ступенью статуса. Итог = PROTECTED[новый статус] + бонус;
+    бонусные LP сохраняются. Повышение добавляет недостающие несгораемые (BROKE→GRINDER +200), понижение снимает
+    разницу (GRINDER→BROKE −200). `user` здесь — снимок ДО смены статуса, поэтому bonus_of считает бонус по старому.
+    Системная строка журнала «Защищённый минимум статуса» (kind manual) не аннулируется как обычная операция."""
+    from . import lp
+
+    bonus = bonus_of(user)
+    new_total = PROTECTED[new_status] + bonus
+    delta = new_total - user["lp_total"]
+    if delta == 0:
+        return
+    lp._record(conn, user, delta, "manual", "Защищённый минимум статуса", None,
+               f"Статус {new_status}: несгораемый минимум {PROTECTED[new_status]} LP", None,
+               actor_tg, new_total, f"{key}:floor")
+    conn.execute("UPDATE users SET lp_total = ? WHERE id = ?", (new_total, user["id"]))
+    log_event(conn, user_id=user["id"], actor_id=actor_tg, event_type="LADDER_PROTECTED_SYNC", key=f"{key}:floorlog",
+              old={"lp_total": user["lp_total"]},
+              new={"lp_total": new_total, "status": new_status, "protected": PROTECTED[new_status], "bonus": bonus})
 
 
 def decide_recommendation(conn: sqlite3.Connection, actor: dict, rec_id: int, approve: bool,
@@ -595,6 +617,9 @@ def set_week_source(conn: sqlite3.Connection, actor: dict, ws: date, entries: li
     со скриншота (решение владельца: только недели LADDER, отчёты/график/налог не трогаются).
     entries: [{user_id, published, quality_dev}]; повторный вызов перезаписывает источник недели."""
     _check_key(key)
+    # 19.12 (просьба владельца): источник недели всегда пишется в понедельник–воскресенье; выбор любого дня
+    # внутри недели нормализуется к её понедельнику (иначе неделя смещалась относительно остальных расчётов).
+    ws = week_start(ws)
     with transaction(conn):
         if _seen(conn, key):
             return [], False

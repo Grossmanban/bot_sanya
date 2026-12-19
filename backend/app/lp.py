@@ -243,6 +243,8 @@ def annul(conn: sqlite3.Connection, actor: dict, tx_id: int, reason: str | None,
             raise ServiceError("Недостаточно прав для аннулирования", 403, "forbidden")
         if tx["status"] != "active" or tx["kind"] == "annul":
             return tx, False
+        if tx["category"] == "Защищённый минимум статуса":
+            raise ServiceError("Системную строку защищённого минимума нельзя аннулировать", 422, "system_tx")
         if tx["delta"] > 0:
             change = -min(tx["delta"], ladder.bonus_of(target))  # never below the protected part
         else:

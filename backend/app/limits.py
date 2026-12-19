@@ -257,6 +257,11 @@ def week_limits(conn, user: dict, days: list[date]) -> dict:
             "pending_fact": pf if figures else None,
             "people": people_on(conn, d) if figures else None,
             "state": _state(limit, reserved, fact, req) if enabled else "open",
+            # 19.12 (ТЗ улучшения §7.3): качественная шкала заполненности объёма — видна и когда цифры скрыты,
+            # чтобы у сотрудника была осмысленная индикация («мало/средний/много объёма», «лимит»), а не голое «Мало мест».
+            "fill_level": (("full" if reserved >= limit else "high" if reserved >= limit * 0.7
+                            else "mid" if reserved >= limit * 0.35 else "low")
+                           if (enabled and limit > 0) else None),
             "my_request": public_request(req),
         })
     return {"enabled": enabled, "show_numbers": show, "is_staff": staff, "show_history": history,

@@ -73,7 +73,7 @@ const CollectionsSection = dynamic(() => import("./collections/collections-secti
 const SubscriptionsSection = dynamic(() => import("./subscriptions/subscriptions-section").then((m) => m.SubscriptionsSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 const SubscriptionDeliverySection = dynamic(() => import("./subscriptions/subscription-delivery").then((m) => m.SubscriptionDeliverySection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
-type Section = "calllist" | "decisions" | "manuals" | "alice" | "plus" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "collections" | "subscriptions" | "subscription-delivery" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "instructors" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "calllist" | "decisions" | "manuals" | "products" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "collections" | "subscriptions" | "subscription-delivery" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "instructors" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
@@ -115,8 +115,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "duels", label: "Дуэли", need: "duels" },
   { id: "networks", label: "Сети", need: "registrations" },
   { id: "points", label: "Точки", need: "points" },
-  { id: "alice", label: "Алиса", need: "alice" },
-  { id: "plus", label: "Яндекс Плюс", need: "alice" },
+  // 19.12 (ТЗ улучшения §2): «Алиса» и «Яндекс Плюс» объединены в один раздел «Продукты» с переключателем товара
+  { id: "products", label: "Продукты", need: "alice" },
   { id: "manuals", label: "Методички", need: "manuals" },
   { id: "groups", label: "Группы", need: "groups" },
   { id: "access", label: "Доступ", need: "access_log" },
@@ -132,7 +132,7 @@ const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
   { id: "money", label: "Деньги", sections: ["penalties", "payouts", "fund", "collections", "subscriptions", "subscription-delivery"] },
   { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
-  { id: "products", label: "Продукты", sections: ["alice", "plus", "manuals", "goals", "events", "duels"] },
+  { id: "products", label: "Продукты", sections: ["products", "manuals", "goals", "events", "duels"] },
   { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
 ];
 // 18.12 (ТЗ онбординга §16): any of the five onboarding rights opens «Онбординг» (what is inside depends on the right)
@@ -145,13 +145,34 @@ const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s)
 
 const field = "h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none focus:ring-2 focus:ring-ring/25";
 
+/** 19.12 (ТЗ улучшения §2, объединение C): «Алиса» и «Яндекс Плюс» — один раздел «Продукты» с переключателем
+ * товара вместо двух кнопок в ленте. Оба товара рисует `AliceAdmin`, различие только в `product`. */
+function ProductsSection() {
+  const [product, setProduct] = useState<"alice" | "plus">("alice");
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1">
+        {(["alice", "plus"] as const).map((p) => (
+          <button key={p} type="button" onClick={() => { tapHaptic(); setProduct(p); }}
+                  aria-pressed={product === p}
+                  className={cn("press h-10 rounded-xl text-sm font-semibold transition-colors duration-200",
+                    product === p ? "bg-card text-foreground shadow-lift" : "text-muted-foreground hover:text-foreground")}>
+            {p === "alice" ? "Алиса" : "Яндекс Плюс"}
+          </button>
+        ))}
+      </div>
+      <AliceAdmin product={product} />
+    </div>
+  );
+}
+
 export function AdminScreen({ me, caps, network, manageable = [], productsEnabled = false, home = 0, tabLabel = "Админ" }: {
   me: User; caps: Capability[]; network?: string | null; manageable?: Product[]; productsEnabled?: boolean;
   /** 10.12: counts the second taps on the open staff tab; `tabLabel` — its name in the bottom menu («Админ», «Тренер») */
   home?: number; tabLabel?: string;
 }) {
-  // 18.11: «Алиса»/«Яндекс Плюс» are switched off — their sections vanish (the server refuses them anyway)
-  const sections = SECTIONS.filter((s) => ((s.id === "alice" || s.id === "plus") && !productsEnabled) ? false
+  // 18.11: «Продукты» (Алиса/Яндекс Плюс) выключены — раздел исчезает (сервер всё равно откажет)
+  const sections = SECTIONS.filter((s) => (s.id === "products" && !productsEnabled) ? false
     : (s.id === "decisions" ? DECIDES.some((c) => caps.includes(c))
       : s.id === "onboarding" ? ONBOARDING.some((c) => caps.includes(c))
       : s.id === "lp" ? (caps.includes("lp") || !!me.grants?.includes("lp_manage"))
@@ -261,8 +282,7 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "points": return <PointsSection />;
       case "access": return <AccessSection />;
       case "groups": return <GroupsSection />;
-      case "alice": return <AliceAdmin product="alice" />;
-      case "plus": return <AliceAdmin product="plus" />;
+      case "products": return <ProductsSection />;
       case "manuals": return <ManualsAdmin />;
       case "broadcast": return <BroadcastSection me={me} />;
       case "settings": return <SettingsSection onOpenFund={() => setSection("fund")}
