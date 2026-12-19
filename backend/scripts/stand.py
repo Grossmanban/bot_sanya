@@ -100,16 +100,20 @@ def everyone() -> dict:
 
 
 class SilentBot:
-    """The stand's «bot»: answers every send and remembers nothing."""
+    """The stand's «bot»: answers every send. Uploads (report screenshots, the header picture) are kept in
+    MEDIA_DIR with a `local:` id, like local development without a bot — so `store_photo`/`fetch_photo` work
+    on the stand (19.12: before, send_document returned no `.document` and the header upload fell with 500)."""
 
     async def send_message(self, chat_id, text, reply_markup=None, parse_mode=None, disable_web_page_preview=None, **kw):
         return SimpleNamespace(message_id=1)
 
     async def send_document(self, chat_id, document, caption=None, **kw):
-        return SimpleNamespace(message_id=1)
+        fid = media.save_local(document.data, document.filename.rsplit(".", 1)[-1])
+        return SimpleNamespace(message_id=1, document=SimpleNamespace(file_id=fid))
 
     async def send_photo(self, chat_id, photo, caption=None, **kw):
-        return SimpleNamespace(message_id=1)
+        fid = media.save_local(photo.data, photo.filename.rsplit(".", 1)[-1])
+        return SimpleNamespace(message_id=1, photo=[SimpleNamespace(file_id=fid)])
 
 
 def seed(conn, admin: bool = False) -> dict:
