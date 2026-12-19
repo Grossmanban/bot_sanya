@@ -12,6 +12,7 @@ import { useLoad } from "@/lib/hooks";
 import { linkedEntry } from "@/lib/link";
 import { readSession, writeSession } from "@/lib/scroll";
 import { tapHaptic } from "@/lib/telegram";
+import { useCountUp } from "@/lib/use-count-up";
 import { cn } from "@/lib/utils";
 import { FundAudit } from "./fund-audit";
 import { FundExpenses } from "./fund-expenses";
@@ -41,15 +42,16 @@ function Home({ s, go, onChanged, sources }: {
   sources: Parameters<typeof TopUpDialog>[0]["sources"];
 }) {
   const [topUp, setTopUp] = useState(false);
+  const totalRef = useCountUp(s.balances.total, rub);
   const empty = s.recent_ops.length === 0 && s.open_tasks.length === 0 && s.expected.queued === 0;
   const expected = s.expected.tasks + s.expected.queued;
   // the payout changed after the money came in — such a task waits for the owner's look, not for a top-up
   const checks = s.open_tasks.filter((t) => t.status === "check");
   return (
     <div className="space-y-4">
-      <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
+      <section className="row-in rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
         <p className="text-sm text-hero-muted">В фонде сейчас</p>
-        <p className="font-display text-4xl font-semibold tabular">{rub(s.balances.total)}</p>
+        <p className="font-display text-4xl font-semibold tabular"><span ref={totalRef}>{rub(s.balances.total)}</span></p>
         <Budgets balances={s.balances} split={s.split} onDark className="mt-4" />
         {s.enabled && (
           <div className="mt-5 grid grid-cols-2 gap-2">

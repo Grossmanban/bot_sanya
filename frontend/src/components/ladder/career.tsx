@@ -11,6 +11,7 @@ import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/compone
 import { api, type LadderMe, type LadderStatus, type LeaderboardRow } from "@/lib/api";
 import { useAction, useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
+import { useCountUp } from "@/lib/use-count-up";
 import { cn } from "@/lib/utils";
 import { AchievementArt, RARITY_META } from "./achievements";
 import { StatusEmblem } from "./emblem";
@@ -135,6 +136,7 @@ export function CareerView({ onBack }: { onBack?: () => void }) {
   const [sheet, setSheet] = useState<LadderStatus | null>(null);
   const [confirmApply, setConfirmApply] = useState(false);
   const { busy, run } = useAction();
+  const lpRef = useCountUp(me?.lp.total ?? 0);
   if (!me) return <div className="mx-auto max-w-2xl"><BackHeader title="Мой статус и LP" onBack={onBack} /><p className="text-muted-foreground">Загрузка…</p></div>;
   const w = me.warnings;
   const req = me.instructor_request;
@@ -155,13 +157,13 @@ export function CareerView({ onBack }: { onBack?: () => void }) {
     <div className="mx-auto max-w-2xl space-y-4">
       <BackHeader title="Мой статус и LP" onBack={onBack} />
       {/* 09.12 (BUG-6): the balance took the whole width under the emblem — three columns beside it did not fit */}
-      <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift">
+      <section className="row-in space-y-4 rounded-3xl bg-card p-5 shadow-lift">
         <div className="flex items-center gap-4">
           <StatusEmblem status={me.status} size={88} />
           <div className="min-w-0 flex-1">
             <StatusChip status={me.status} />
             <p className="mt-2 font-display text-[2rem] leading-none font-semibold tabular">
-              {me.lp.total}<span className="ml-1.5 text-base font-semibold text-muted-foreground">LP</span>
+              <span ref={lpRef}>{me.lp.total}</span><span className="ml-1.5 text-base font-semibold text-muted-foreground">LP</span>
             </p>
             <p className="mt-1.5 text-xs text-muted-foreground">баллов карьеры</p>
           </div>
