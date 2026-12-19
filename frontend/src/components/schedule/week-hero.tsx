@@ -175,7 +175,8 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
               style={{ width: `${share(done)}%`, background: LIMITS.mint }}
             />
           </div>
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-hero-muted">
+          {/* 19.12: плотнее — на 390 px легенда и процент помещаются одной строкой, список дней начинается выше */}
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-hero-muted">
             <span className="flex items-center gap-1.5">
               <span className="size-2 shrink-0 rounded-full" style={{ background: "#B4B6FF" }} />
               Запланировано <b className="font-semibold text-hero-foreground tabular">{requested == null ? "скрыто" : num(requested)}</b>

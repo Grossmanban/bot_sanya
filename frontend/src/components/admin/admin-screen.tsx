@@ -471,12 +471,11 @@ function DecisionsSection({ counts, visible, onOpen, tabLabel, me, caps, onChang
       <section className="space-y-3">
         <div>
           <h2 className="font-display text-xl font-semibold">Ждут решения</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {rows.length ? "Нажмите на плитку — откроется раздел, где это решается. Счётчики обновляются сами." : "Счётчики обновляются сами."}
-          </p>
-          {/* 10.12: the short way back from a far section — a second tap on the staff tab itself */}
+          {/* 19.12: one compact line instead of two paragraphs — the tiles themselves say what waits;
+              10.12: the short way back from a far section is a second tap on the staff tab itself */}
           <p className="mt-1 text-xs text-muted-foreground">
-            Вернуться сюда — нажмите ещё раз на «{tabLabel}»<span className="lg:hidden"> внизу</span>.
+            {rows.length ? "Плитка открывает раздел, где это решается. " : "Счётчики обновляются сами. "}
+            Ещё раз «{tabLabel}»<span className="lg:hidden"> внизу</span> — вернуться сюда.
           </p>
         </div>
         {rows.length === 0 ? (

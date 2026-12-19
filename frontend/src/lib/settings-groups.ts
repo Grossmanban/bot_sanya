@@ -61,7 +61,7 @@ export type Group = {
 };
 
 export const GROUPS: Group[] = [
-  { id: "app", title: "Приложение", hint: "Надпись и кнопка в шапке, снег, архив ленты",
+  { id: "app", title: "Приложение", hint: "Надпись и кнопка в шапке, новогодняя тема, архив ленты",
     keys: ["festive_theme", "feed_hide_after_days"] },
   { id: "notify", title: "Уведомления и напоминания", hint: "Что и когда бот пишет сотрудникам и руководителям",
     keys: [...ROWS.flatMap((r) => [r.enabled, r.time, r.weekday, r.delay, r.lead, r.audience, r.days, r.deadline])
@@ -97,7 +97,7 @@ export const SEARCH: Hit[] = [
   // «Приложение»
   { group: "app", title: "Надпись над ролью", anchor: "header-title", words: "шапка заголовок имя ник текст надпись" },
   { group: "app", title: "Кнопка в другой бот", anchor: "global-link", words: "ссылка переход сайт шапка" },
-  { group: "app", title: "Новогоднее настроение", anchor: "festive_theme", words: "снег новый год праздник оформление" },
+  { group: "app", title: "Новогодняя тема", anchor: "festive_theme", words: "снег новый год праздник оформление тема гирлянда цвета" },
   { group: "app", title: "Архив целей и событий", anchor: "feed_hide_after_days", extra: true, words: "лента цели события архив" },
   // «Уведомления и напоминания» — служебные
   { group: "notify", title: "Служебные уведомления: сводка", anchor: "staff_digest_enabled", words: "группировать сводка не чаще интервал встал в график выходной заявка" },

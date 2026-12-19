@@ -116,75 +116,78 @@ export function ProfileScreen({
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
       <div className="min-w-0 space-y-4">
-        <section className="flex items-center gap-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
-          <Avatar user={user} className="size-16 rounded-2xl text-xl" />
-          <div className="min-w-0">
-            <h1 className="truncate font-display text-xl font-semibold">
-              {user.short_name ?? user.name}
-            </h1>
-          <p className="text-sm text-muted-foreground">
-            {user.username ? `@${user.username}` : "без username"}
-            <span className="text-muted-foreground/60">, ID {user.telegram_id}</span>
-          </p>
-        </div>
-      </section>
-
-      {needsContact && (
-        <button type="button" onClick={() => setView("contacts")} className="press row-in flex w-full items-center gap-4 rounded-3xl bg-wait-soft p-5 text-left md:p-6">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-wait/15">
-            <Phone className="size-5 text-wait" strokeWidth={1.8} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block font-semibold">
-              {contactState === "rejected" ? "Контакты для связи отклонены" : "Укажите номер для связи"}
-            </span>
-            <span className="block text-sm text-muted-foreground">
-              {contactState === "rejected"
-                ? "Руководитель не подтвердил номера — проверьте и отправьте снова."
-                : "Обязательное поле: руководителю нужно иметь возможность дозвониться до вас."}
-            </span>
-          </span>
-          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-        </button>
-      )}
-
+        {/* 19.12: человек и его статус — одна карточка (были две подряд): первый экран профиля короче,
+            а «кто ты» и «работаешь ли» читаются вместе */}
         <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
-          <div className="flex items-center justify-between">
-            <h2 className="font-semibold">Статус</h2>
-            {busy === "work" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+          <div className="flex items-center gap-4">
+            <Avatar user={user} className="size-16 rounded-2xl text-xl" />
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-xl font-semibold">
+                {user.short_name ?? user.name}
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                {user.username ? `@${user.username}` : "без username"}
+                <span className="text-muted-foreground/60">, ID {user.telegram_id}</span>
+              </p>
+            </div>
           </div>
-          {/* 18.11: the person themself can't touch the toggle — their superiors switch it */}
-          <div role="radiogroup" aria-disabled={!isStaff(user)}
-               className={cn("relative mt-3 grid grid-cols-2 rounded-2xl bg-muted p-1", !isStaff(user) && "opacity-75")}>
-            <span
-              aria-hidden
-              className={cn(
-                "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl shadow-lift transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)]",
-                working ? "translate-x-0 bg-go" : "translate-x-full bg-card",
-              )}
-            />
-            {(["working", "not_working"] as const).map((s) => (
-              <button
-                key={s}
-                role="radio"
-                aria-checked={user.work_status === s}
-                disabled={!isStaff(user)}
-                onClick={() => setStatus(s)}
+          <div className="mt-4 border-t border-border/60 pt-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold">Статус</h2>
+              {busy === "work" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+            </div>
+            {/* 18.11: the person themself can't touch the toggle — their superiors switch it */}
+            <div role="radiogroup" aria-disabled={!isStaff(user)}
+                 className={cn("relative mt-3 grid grid-cols-2 rounded-2xl bg-muted p-1", !isStaff(user) && "opacity-75")}>
+              <span
+                aria-hidden
                 className={cn(
-                  "relative z-10 h-12 rounded-xl text-[15px] font-semibold transition-colors duration-300",
-                  user.work_status === s ? (s === "working" ? "text-white" : "text-foreground") : "text-muted-foreground",
+                  "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl shadow-lift transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)]",
+                  working ? "translate-x-0 bg-go" : "translate-x-full bg-card",
                 )}
-              >
-                {s === "working" ? "Работаю" : "Не работаю"}
-              </button>
-            ))}
+              />
+              {(["working", "not_working"] as const).map((s) => (
+                <button
+                  key={s}
+                  role="radio"
+                  aria-checked={user.work_status === s}
+                  disabled={!isStaff(user)}
+                  onClick={() => setStatus(s)}
+                  className={cn(
+                    "relative z-10 h-12 rounded-xl text-[15px] font-semibold transition-colors duration-300",
+                    user.work_status === s ? (s === "working" ? "text-white" : "text-foreground") : "text-muted-foreground",
+                  )}
+                >
+                  {s === "working" ? "Работаю" : "Не работаю"}
+                </button>
+              ))}
+            </div>
+            <p className="mt-3 text-sm text-muted-foreground">
+              {!isStaff(user) ? "Статус переключает ваш тренер или инструктор." : working
+                ? "Можно записываться на выходы."
+                : `Запись в график закрыта, пока не включишь «Работаю».${offFor(user.status_days) ? ` Не работаешь: ${offFor(user.status_days)}.` : ""}`}
+            </p>
           </div>
-          <p className="mt-3 text-sm text-muted-foreground">
-            {!isStaff(user) ? "Статус переключает ваш тренер или инструктор." : working
-              ? "Можно записываться на выходы."
-              : `Запись в график закрыта, пока не включишь «Работаю».${offFor(user.status_days) ? ` Не работаешь: ${offFor(user.status_days)}.` : ""}`}
-          </p>
         </section>
+
+        {needsContact && (
+          <button type="button" onClick={() => setView("contacts")} className="press row-in flex w-full items-center gap-4 rounded-3xl bg-wait-soft p-5 text-left md:p-6">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-wait/15">
+              <Phone className="size-5 text-wait" strokeWidth={1.8} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold">
+                {contactState === "rejected" ? "Контакты для связи отклонены" : "Укажите номер для связи"}
+              </span>
+              <span className="block text-sm text-muted-foreground">
+                {contactState === "rejected"
+                  ? "Руководитель не подтвердил номера — проверьте и отправьте снова."
+                  : "Обязательное поле: руководителю нужно иметь возможность дозвониться до вас."}
+              </span>
+            </span>
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+          </button>
+        )}
       </div>
 
       <div className="min-w-0 space-y-4">

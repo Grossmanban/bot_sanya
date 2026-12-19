@@ -97,6 +97,11 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
       if (res) {
         setCfg(res.settings);
         setData((d) => (d ? { ...d, settings: res.settings } : d));
+        // 19.12: the New Year theme repaints the app right after saving — MiniApp listens and updates `me`,
+        // so the owner sees the result without reopening the app
+        if ("festive_theme" in body) {
+          window.dispatchEvent(new CustomEvent("vykhod:festive", { detail: !!res.settings.festive_theme }));
+        }
       }
     } catch {
       /* toast shown */
@@ -209,13 +214,13 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
         </p>
 
         <SettingsGroup id="app" open={isOpen("app")} onToggle={() => toggle("app")} changed={touched("app")}
-                       title="Приложение" hint="Надпись и кнопка в шапке, снег, архив ленты">
+                       title="Приложение" hint="Надпись и кнопка в шапке, новогодняя тема, архив ленты">
           {/* 19.12 (ТЗ редизайна): три раздельных блока; карточки с автосохранением помечены явно */}
           <A k="header-title"><SettingsSubcard badge><HeaderTitleCard bare roleTitle={roleTitle} /></SettingsSubcard></A>
           <A k="global-link"><SettingsSubcard badge><GlobalLinkCard bare /></SettingsSubcard></A>
           <Block title="Оформление и лента">
-            <Toggle k="festive_theme" label="Снег поверх экранов" checked={!!cfg.festive_theme}
-                    text="Новогоднее настроение: мягкий снег поверх экранов приложения у всех; после праздников выключите."
+            <Toggle k="festive_theme" label="Новогодняя тема" checked={!!cfg.festive_theme}
+                    text="Праздничное оформление во всех разделах у всей команды: снег, гирлянда и новогодние цвета. Применяется сразу после сохранения; после праздников выключите."
                     onChange={(v) => set({ festive_theme: v })} />
             <Extra open={isExtra("app")} onToggle={() => toggleExtra("app")}>
               <A k="feed_hide_after_days">

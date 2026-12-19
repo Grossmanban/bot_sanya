@@ -125,6 +125,94 @@
   --lift-strong: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 28px 56px -24px rgba(0, 0, 0, 0.75);
 }
 
+/*
+ * Новогодняя тема (19.12): праздничная надстройка над обеими схемами, включает владелец в «Настройки → Приложение».
+ * Светлая — снежный день: ледяной фон, хвойный акцент. Тёмная — полярная ночь: глубокий синий, золотой акцент.
+ * Цвета состояний смен (go/wait/cancel/final) не трогаются — семантика статусов прежняя в любой теме.
+ */
+.festive {
+  --background: #edf3f8;
+  --foreground: #182338;
+  --card: #ffffff;
+  --card-foreground: #182338;
+  --popover: #ffffff;
+  --popover-foreground: #182338;
+  --primary: #1c5b41;
+  --primary-foreground: #ffffff;
+  --secondary: #e4edf5;
+  --secondary-foreground: #182338;
+  --muted: #e7eff6;
+  --muted-foreground: #5f6f85;
+  --accent: #e4edf5;
+  --accent-foreground: #182338;
+  --border: #d8e3ee;
+  --input: #cfdcea;
+  --ring: #1c5b41;
+  --hero: #123a2c;
+  --hero-foreground: #ffffff;
+  --hero-muted: rgba(255, 255, 255, 0.66);
+  --track: #e0e9f2;
+  --festive-red: #c2372f;
+  --festive-gold: #c99a2e;
+  --festive-pine: #2e7d57;
+  --festive-ice: #5b9bd5;
+  --lift: 0 1px 2px rgba(24, 35, 56, 0.05), 0 8px 24px -12px rgba(24, 35, 56, 0.18);
+  --lift-strong: 0 2px 4px rgba(24, 35, 56, 0.06), 0 24px 48px -20px rgba(24, 35, 56, 0.35);
+}
+.festive.dark {
+  --background: #0a1420;
+  --foreground: #e9f0f7;
+  --card: #12202f;
+  --card-foreground: #e9f0f7;
+  --popover: #16273a;
+  --popover-foreground: #e9f0f7;
+  --primary: #ecc25e;
+  --primary-foreground: #231a04;
+  --secondary: #1a2c3f;
+  --secondary-foreground: #e9f0f7;
+  --muted: #162536;
+  --muted-foreground: #8fa2b8;
+  --accent: #1d3145;
+  --accent-foreground: #e9f0f7;
+  --border: rgba(233, 240, 247, 0.09);
+  --input: rgba(233, 240, 247, 0.15);
+  --ring: #ecc25e;
+  --hero: #0f2c22;
+  --hero-foreground: #ffffff;
+  --hero-muted: rgba(255, 255, 255, 0.62);
+  --track: #1b2c3f;
+  --festive-red: #ff7a6e;
+  --festive-gold: #ecc25e;
+  --festive-pine: #57c08f;
+  --festive-ice: #7fb8e8;
+  --lift: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -16px rgba(0, 0, 0, 0.6);
+  --lift-strong: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 28px 56px -24px rgba(0, 0, 0, 0.75);
+}
+
+/* тёмные герои (неделя, фонд, дуэль…) в новогодней теме — хвойный градиент с тёплым углом, редкие снежинки
+   и тонкое золотое кольцо; рисунок один на все герои, класс bg-hero уже стоит у каждой карточки */
+.festive .bg-hero {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.09' stroke-width='1.4' stroke-linecap='round'%3E%3Cpath d='M28 14v20M18 24h20M21 17l14 14M35 17l-14 14'/%3E%3Cpath d='M104 92v16M96 100h16M98 94l12 12M110 94l-12 12'/%3E%3C/g%3E%3Cg fill='%23ffffff' fill-opacity='0.07'%3E%3Ccircle cx='70' cy='52' r='1.6'/%3E%3Ccircle cx='18' cy='96' r='1.2'/%3E%3Ccircle cx='118' cy='30' r='1.4'/%3E%3Ccircle cx='58' cy='118' r='1.2'/%3E%3Ccircle cx='92' cy='12' r='1.1'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(140deg, color-mix(in oklab, var(--hero) 86%, var(--festive-pine)) 0%, var(--hero) 55%,
+      color-mix(in oklab, var(--hero) 84%, var(--festive-red)) 145%);
+  background-size: 140px 140px, cover;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--festive-gold) 22%, transparent), var(--lift-strong);
+}
+
+/* гирлянда под шапкой: провод, лампочки четырёх цветов, мягкое мерцание вразнобой */
+@keyframes garland-twinkle {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.garland-bulb {
+  box-shadow: 0 0 6px 1px color-mix(in oklab, currentColor 55%, transparent);
+  animation: garland-twinkle 2.2s ease-in-out infinite alternate;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/40;

@@ -1,6 +1,7 @@
 "use client";
 
 import { Snow } from "./festive/snow";
+import { Garland } from "./festive/garland";
 
 import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
@@ -8,7 +9,7 @@ import { Briefcase, CalendarDays, Crown, ExternalLink, GraduationCap, ShieldChec
 import { Toaster } from "@/components/ui/sonner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, isStaff, onAuthLost, ROLE_TITLES, type Me, type User } from "@/lib/api";
-import { getThemePref, initData, openTelegramLinkSafe, setBotUsername, setThemePref, setupWebApp, tapHaptic, type ThemePref } from "@/lib/telegram";
+import { getThemePref, initData, openTelegramLinkSafe, refreshTheme, setBotUsername, setThemePref, setupWebApp, tapHaptic, type ThemePref } from "@/lib/telegram";
 import { ThemeContext } from "@/lib/theme";
 import { usePending } from "@/lib/pending";
 import { rememberHeader } from "@/lib/header";
@@ -219,6 +220,24 @@ export function MiniApp() {
     return () => onAuthLost(null);
   }, []);
 
+  // 19.12: the New Year theme — the `festive` class on <html> repaints every section at once (the palette lives in
+  // globals.css); Telegram's own header and background follow the new --background. The settings apply it right
+  // after saving (the event below), no need to reopen the app.
+  const festive = !!me?.festive_theme;
+  useEffect(() => {
+    document.documentElement.classList.toggle("festive", festive);
+    refreshTheme();
+    return () => document.documentElement.classList.remove("festive");
+  }, [festive]);
+  useEffect(() => {
+    const onFestive = (e: Event) => {
+      const on = !!(e as CustomEvent<boolean>).detail;
+      setMe((m) => (m ? { ...m, festive_theme: on } : m));
+    };
+    window.addEventListener("vykhod:festive", onFestive);
+    return () => window.removeEventListener("vykhod:festive", onFestive);
+  }, []);
+
   // 10.12: a manager opens the panel on nearly every visit — its code is fetched quietly a moment after the
   // app is up, so the first tap on the tab does not show the skeleton
   const staffMember = !!me?.user && isStaff(me.user);
@@ -316,7 +335,8 @@ export function MiniApp() {
             ? <img src={me.header_image_url} alt={me.header ?? ""} className="mx-3 block h-16 w-[calc(100%-24px)] rounded-lg object-cover" />
             : <Wordmark className="block px-3 text-2xl" text={me.header} />}
           {me.global_link && <GlobalLink link={me.global_link} className="mx-3 mt-3 max-w-full self-start" />}
-          <nav className="mt-10 space-y-1">
+          {me.festive_theme && <Garland className="mx-3 mt-4" />}
+          <nav className={cn("space-y-1", me.festive_theme ? "mt-6" : "mt-10")}>
             {tabs.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
@@ -400,6 +420,8 @@ export function MiniApp() {
                 </button>
               </div>
             </div>
+            {/* 19.12: the New Year garland hangs under the header while the owner's theme is on */}
+            {me.festive_theme && <Garland className="mt-2.5" />}
           </header>
 
           {/* 09.12: the «New Year mood» — snow over the screens while the owner's switch is on; above the content,

@@ -231,6 +231,12 @@ export function setThemePref(pref: ThemePref) {
   reapplyTheme?.();
 }
 
+/** 19.12: re-apply the current colours to Telegram's header and background — the New Year theme changes
+ * `--background` without touching the light/dark choice, so the client's own colours must follow. */
+export function refreshTheme() {
+  reapplyTheme?.();
+}
+
 function systemScheme(): "light" | "dark" {
   const tg = webApp();
   if (tg) return tg.colorScheme;
