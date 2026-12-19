@@ -1726,8 +1726,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             # 18.11: «Алиса»/«Яндекс Плюс» are switched off — the app hides every product section when this is false
             "products_enabled": products.PRODUCTS_ENABLED,
             "ladder_enabled": ladder.enabled(conn),
-            # 09.12: the «New Year mood» switch of the owner — the app draws snow while it is on
+            # 09.12/19.12: the owner's New Year theme (festive palette and garland) and the separate snow switch
             "festive_theme": app_settings.get_all(conn)["festive_theme"],
+            "snow_enabled": app_settings.get_all(conn)["snow_enabled"],
             # 10.12: картинка шапки вместо надписи над ролью (настройка владельца)
             "header_image_url": header_url(),
             # ТЗ «Яндекс Плюс» §11: the products this person may tie goals and events to (the server checks it again)

@@ -183,6 +183,16 @@ def test_points_settings_and_fact_endpoints(client, conn):
     r = client.patch("/api/admin/settings", json={"festive_theme": True}, headers=owner)
     assert r.status_code == 200 and r.json()["settings"]["festive_theme"] is True
     assert client.get("/api/me", headers=owner).json()["festive_theme"] is True
+    # 19.12: снег — отдельный тумблер, не зависит от новогодней темы
+    assert client.get("/api/me", headers=owner).json()["snow_enabled"] is False
+    r = client.patch("/api/admin/settings", json={"snow_enabled": True}, headers=owner)
+    assert r.status_code == 200 and r.json()["settings"]["snow_enabled"] is True
+    me = client.get("/api/me", headers=owner).json()
+    assert me["snow_enabled"] is True and me["festive_theme"] is True
+    r = client.patch("/api/admin/settings", json={"festive_theme": False}, headers=owner)
+    assert r.status_code == 200
+    me = client.get("/api/me", headers=owner).json()
+    assert me["festive_theme"] is False and me["snow_enabled"] is True
 
     # without a running bot, sending files and broadcasts reports it clearly
     assert client.post("/api/admin/broadcasts", json={"audiences": ["working"], "html": "<b>hi</b>"}, headers=owner).status_code == 503

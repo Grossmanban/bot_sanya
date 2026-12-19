@@ -97,10 +97,13 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
       if (res) {
         setCfg(res.settings);
         setData((d) => (d ? { ...d, settings: res.settings } : d));
-        // 19.12: the New Year theme repaints the app right after saving — MiniApp listens and updates `me`,
+        // 19.12: the theme and the snow repaint the app right after saving — MiniApp listens and patches `me`,
         // so the owner sees the result without reopening the app
-        if ("festive_theme" in body) {
-          window.dispatchEvent(new CustomEvent("vykhod:festive", { detail: !!res.settings.festive_theme }));
+        const applied: Partial<Pick<ScheduleSettings, "festive_theme" | "snow_enabled">> = {};
+        if ("festive_theme" in body) applied.festive_theme = !!res.settings.festive_theme;
+        if ("snow_enabled" in body) applied.snow_enabled = !!res.settings.snow_enabled;
+        if (Object.keys(applied).length) {
+          window.dispatchEvent(new CustomEvent("vykhod:settings-applied", { detail: applied }));
         }
       }
     } catch {
@@ -214,14 +217,17 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
         </p>
 
         <SettingsGroup id="app" open={isOpen("app")} onToggle={() => toggle("app")} changed={touched("app")}
-                       title="Приложение" hint="Надпись и кнопка в шапке, новогодняя тема, архив ленты">
+                       title="Приложение" hint="Надпись и кнопка в шапке, новогодняя тема и снег, архив ленты">
           {/* 19.12 (ТЗ редизайна): три раздельных блока; карточки с автосохранением помечены явно */}
           <A k="header-title"><SettingsSubcard badge><HeaderTitleCard bare roleTitle={roleTitle} /></SettingsSubcard></A>
           <A k="global-link"><SettingsSubcard badge><GlobalLinkCard bare /></SettingsSubcard></A>
           <Block title="Оформление и лента">
             <Toggle k="festive_theme" label="Новогодняя тема" checked={!!cfg.festive_theme}
-                    text="Праздничное оформление во всех разделах у всей команды: снег, гирлянда и новогодние цвета. Применяется сразу после сохранения; после праздников выключите."
+                    text="Праздничное оформление во всех разделах у всей команды: новогодние цвета, гирлянда и нарядные тёмные карточки. Применяется сразу после сохранения; после праздников выключите."
                     onChange={(v) => set({ festive_theme: v })} />
+            <Toggle k="snow_enabled" label="Снег поверх экранов" checked={!!cfg.snow_enabled}
+                    text="Мягкий снег поверх экранов приложения у всех — отдельный тумблер, не зависит от новогодней темы. При системном «уменьшить движение» снега нет."
+                    onChange={(v) => set({ snow_enabled: v })} />
             <Extra open={isExtra("app")} onToggle={() => toggleExtra("app")}>
               <A k="feed_hide_after_days">
                 <div className="space-y-3">

@@ -329,8 +329,10 @@ export interface Me {
   products_enabled?: boolean;
   /** 01.12 LADDER: the career system is on (owner enables it in «Настройки») */
   ladder_enabled?: boolean;
-  /** 09.12: the owner's «New Year mood» switch — the app draws snow while it is on */
+  /** 09.12/19.12: the owner's New Year theme — festive palette, garland and heroes in every section */
   festive_theme?: boolean;
+  /** 19.12: snow over the screens — its own switch, independent of the theme */
+  snow_enabled?: boolean;
   header_image_url?: string | null;
   /** ТЗ «Яндекс Плюс» §11: products this person may tie goals and events to (owner, admins — all; others — their own) */
   manageable_products?: Product[];
@@ -2029,8 +2031,10 @@ export interface ScheduleSettings {
   ladder_group_tags: boolean;
   /** 16.12 (ТЗ): с какого статуса открывается заявка на инструкторство */
   ladder_instructor_from: LadderStatus;
-  /** 10.12: новогодняя тема владельца — праздничное оформление (снег, гирлянда, цвета) во всех разделах у всех */
+  /** 10.12/19.12: новогодняя тема владельца — праздничное оформление (цвета, гирлянда, герои) во всех разделах у всех */
   festive_theme: boolean;
+  /** 19.12: снег поверх экранов — отдельный тумблер, не зависит от новогодней темы */
+  snow_enabled: boolean;
   /** 09.12: аналитика — погрешность (часы), вычитаемая из времени сдачи отчёта при расчёте ед/час; 0 — выключена */
   analytics_tolerance_hours: number;
   /** ТЗ №22: finished goals and events move to «Архив» after this many days */

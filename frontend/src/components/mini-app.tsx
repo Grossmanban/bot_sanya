@@ -230,12 +230,13 @@ export function MiniApp() {
     return () => document.documentElement.classList.remove("festive");
   }, [festive]);
   useEffect(() => {
-    const onFestive = (e: Event) => {
-      const on = !!(e as CustomEvent<boolean>).detail;
-      setMe((m) => (m ? { ...m, festive_theme: on } : m));
+    // the settings apply the theme and the snow right after saving — a patch of `me`, no need to reopen the app
+    const onApplied = (e: Event) => {
+      const patch = (e as CustomEvent<Partial<Pick<Me, "festive_theme" | "snow_enabled">>>).detail;
+      setMe((m) => (m ? { ...m, ...patch } : m));
     };
-    window.addEventListener("vykhod:festive", onFestive);
-    return () => window.removeEventListener("vykhod:festive", onFestive);
+    window.addEventListener("vykhod:settings-applied", onApplied);
+    return () => window.removeEventListener("vykhod:settings-applied", onApplied);
   }, []);
 
   // 10.12: a manager opens the panel on nearly every visit — its code is fetched quietly a moment after the
@@ -424,9 +425,9 @@ export function MiniApp() {
             {me.festive_theme && <Garland className="mt-2.5" />}
           </header>
 
-          {/* 09.12: the «New Year mood» — snow over the screens while the owner's switch is on; above the content,
-              under the tab bar and the sheets, and never in the way of a touch */}
-          {me.festive_theme && <Snow />}
+          {/* 09.12/19.12: snow over the screens while the owner's snow switch is on (its own toggle, independent of
+              the New Year theme); above the content, under the tab bar and the sheets, and never in the way of a touch */}
+          {me.snow_enabled && <Snow />}
 
           {/* 10.12: every tab opened once stays here — the open one shown, the others hidden (lib/panes) */}
           {/* 18.12 (аудит): pb-40 — the floating nav capsule used to touch the last card's edge at the bottom */}

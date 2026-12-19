@@ -359,10 +359,14 @@ def test_stand_opens_as_each_person(conn):
     week = client.get("/api/schedule/week", headers=header("employee")).json()
     assert week["limits"]["enabled"] and not week["limits"]["is_staff"] and len(week["days"]) == 7
     assert client.get("/api/schedule/week", headers=header("owner")).json()["limits"]["is_staff"]
-    # the «New Year mood» switch reaches the app and is off until the owner turns it on
-    assert client.get("/api/me", headers=header("employee")).json()["festive_theme"] is False
+    # the New Year theme and the snow reach the app; both are off until the owner turns them on, independently
+    me = client.get("/api/me", headers=header("employee")).json()
+    assert me["festive_theme"] is False and me["snow_enabled"] is False
     app_settings.update(conn, {"festive_theme": True})
-    assert client.get("/api/me", headers=header("employee")).json()["festive_theme"] is True
+    me = client.get("/api/me", headers=header("employee")).json()
+    assert me["festive_theme"] is True and me["snow_enabled"] is False
+    app_settings.update(conn, {"snow_enabled": True})
+    assert client.get("/api/me", headers=header("employee")).json()["snow_enabled"] is True
     # «моё место» in the rating: one own row for everyone, under the anonymity protections too
     app_settings.update(conn, {"ladder_hide_names": True, "ladder_block_profiles": True})
     for role in stand.PEOPLE:

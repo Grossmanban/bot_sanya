@@ -140,8 +140,10 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "team_daily_limit": ("500", "team_limit"),
     "team_limit_days": ("null", "json"),
     "team_limits_show_remaining": ("1", "bool"),
-    # 09.12: the «New Year mood» switch — soft snow over the app screens while it is on (off by default)
+    # 09.12: the owner's New Year theme — festive palette, garland and heroes in every section (off by default)
     "festive_theme": ("0", "bool"),
+    # 19.12: snow over the app screens — its own switch, independent of the New Year theme (off by default)
+    "snow_enabled": ("0", "bool"),
     # 01.12 LADDER (docs/tz-ladder.md): the career system, two independent leaderboard protections, group tags
     "ladder_enabled": ("0", "bool"),
     "ladder_hide_names": ("0", "bool"),

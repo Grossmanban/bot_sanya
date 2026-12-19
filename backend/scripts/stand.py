@@ -964,10 +964,11 @@ def main() -> None:
     seed(conn, admin=with_admin)
     if with_admin:
         PEOPLE["admin"] = ADMIN  # the stub signs the init data of exactly these people
-    # the «New Year mood» is on on the stand so that it can be looked at (STAND_SNOW=0 turns it off); the seed
-    # itself leaves it off — the tests check that it is off by default
+    # the New Year theme is on on the stand so that it can be looked at; the snow is its own switch since 19.12 —
+    # STAND_SNOW=0 turns just the snow off; the seed itself leaves both off — the tests check the defaults
+    app_settings.update(conn, {"festive_theme": True})
     if os.environ.get("STAND_SNOW", "1") != "0":
-        app_settings.update(conn, {"festive_theme": True})
+        app_settings.update(conn, {"snow_enabled": True})
     app = create_app(conn, Notifier(SilentBot(), conn), "stand_bot")
     if ocr.configured():  # the vision model stub — on the same port as the app
         app.post("/stand-ocr/chat/completions")(stand_ocr)

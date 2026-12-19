@@ -6,6 +6,8 @@
 
 ## История изменений
 
+- 2026-12-19 (просьба владельца: снег отдельно от новогодней темы) — `GET /api/me`: поле `snow_enabled` — отдельный тумблер снега, не зависит от `festive_theme`; ключ `snow_enabled` (bool, 0) в `app_settings`, правится общим `PATCH /api/admin/settings` без миграции.
+
 - 2026-12-19 — ТЗ 19.12: `volume_summary` в `GET /api/admin/day`, `/api/admin/raspred*`, `/api/admin/assign` (`limits.summary_for_ids`, сфера тренера + `team_requested/team_done`); pct-поля и `pending_fact`/`people` в днях недели, `week.pct_done`; руководитель получает цифры дней и при `team_limits_enabled=0`.
 
 - 2026-12-19 — аудит 18.12: `POST /api/admin/day-actuals/since` (граница факта дня, раньше маршрута `{day}`), поле `since` в `GET /api/admin/day-actuals`; `manager_tg` в карточке онбординга (`training._placement`) — «Руководитель» открывает профиль в Telegram.

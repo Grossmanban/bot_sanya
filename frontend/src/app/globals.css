@@ -126,91 +126,103 @@
 }
 
 /*
- * Новогодняя тема (19.12): праздничная надстройка над обеими схемами, включает владелец в «Настройки → Приложение».
- * Светлая — снежный день: ледяной фон, хвойный акцент. Тёмная — полярная ночь: глубокий синий, золотой акцент.
+ * Новогодняя тема (19.12, премиальная редакция): праздничная надстройка над обеими схемами,
+ * включает владелец в «Настройки → Приложение». Благородная зимняя палитра: глубокая хвоя,
+ * шампань-золото, клюква и тёплый снег — без неона и мишуры. Светлая — «морозное утро»
+ * (тёплый снежный фон, изумрудный акцент), тёмная — «полярная ночь» (хвойная ночь, золотой акцент).
  * Цвета состояний смен (go/wait/cancel/final) не трогаются — семантика статусов прежняя в любой теме.
  */
 .festive {
-  --background: #edf3f8;
-  --foreground: #182338;
+  --background: #f4f1e9;
+  --foreground: #21302a;
   --card: #ffffff;
-  --card-foreground: #182338;
-  --popover: #ffffff;
-  --popover-foreground: #182338;
-  --primary: #1c5b41;
+  --card-foreground: #21302a;
+  --popover: #fffdf8;
+  --popover-foreground: #21302a;
+  --primary: #1d5741;
   --primary-foreground: #ffffff;
-  --secondary: #e4edf5;
-  --secondary-foreground: #182338;
-  --muted: #e7eff6;
-  --muted-foreground: #5f6f85;
-  --accent: #e4edf5;
-  --accent-foreground: #182338;
-  --border: #d8e3ee;
-  --input: #cfdcea;
-  --ring: #1c5b41;
-  --hero: #123a2c;
-  --hero-foreground: #ffffff;
-  --hero-muted: rgba(255, 255, 255, 0.66);
-  --track: #e0e9f2;
-  --festive-red: #c2372f;
-  --festive-gold: #c99a2e;
+  --secondary: #ece7db;
+  --secondary-foreground: #21302a;
+  --muted: #efeadf;
+  --muted-foreground: #5f6d63;
+  --accent: #ece7db;
+  --accent-foreground: #21302a;
+  --border: #e3dccb;
+  --input: #dcd4c0;
+  --ring: #1d5741;
+  --hero: #143c2d;
+  --hero-foreground: #fdfbf5;
+  --hero-muted: rgba(253, 251, 245, 0.68);
+  --track: #e7e1d2;
+  --festive-red: #b4443c;
+  --festive-gold: #a9822f;
   --festive-pine: #2e7d57;
-  --festive-ice: #5b9bd5;
-  --lift: 0 1px 2px rgba(24, 35, 56, 0.05), 0 8px 24px -12px rgba(24, 35, 56, 0.18);
-  --lift-strong: 0 2px 4px rgba(24, 35, 56, 0.06), 0 24px 48px -20px rgba(24, 35, 56, 0.35);
+  --festive-ice: #5e88a8;
+  --lift: 0 1px 2px rgba(33, 48, 42, 0.05), 0 10px 28px -14px rgba(33, 48, 42, 0.22);
+  --lift-strong: 0 2px 4px rgba(33, 48, 42, 0.06), 0 28px 52px -22px rgba(33, 48, 42, 0.38);
 }
 .festive.dark {
-  --background: #0a1420;
-  --foreground: #e9f0f7;
-  --card: #12202f;
-  --card-foreground: #e9f0f7;
-  --popover: #16273a;
-  --popover-foreground: #e9f0f7;
-  --primary: #ecc25e;
-  --primary-foreground: #231a04;
-  --secondary: #1a2c3f;
-  --secondary-foreground: #e9f0f7;
-  --muted: #162536;
-  --muted-foreground: #8fa2b8;
-  --accent: #1d3145;
-  --accent-foreground: #e9f0f7;
-  --border: rgba(233, 240, 247, 0.09);
-  --input: rgba(233, 240, 247, 0.15);
-  --ring: #ecc25e;
-  --hero: #0f2c22;
-  --hero-foreground: #ffffff;
-  --hero-muted: rgba(255, 255, 255, 0.62);
-  --track: #1b2c3f;
-  --festive-red: #ff7a6e;
-  --festive-gold: #ecc25e;
-  --festive-pine: #57c08f;
-  --festive-ice: #7fb8e8;
-  --lift: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -16px rgba(0, 0, 0, 0.6);
-  --lift-strong: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 28px 56px -24px rgba(0, 0, 0, 0.75);
+  --background: #0a1310;
+  --foreground: #f1eee4;
+  --card: #101c17;
+  --card-foreground: #f1eee4;
+  --popover: #15241e;
+  --popover-foreground: #f1eee4;
+  --primary: #e2c078;
+  --primary-foreground: #201705;
+  --secondary: #1a2a23;
+  --secondary-foreground: #f1eee4;
+  --muted: #16231d;
+  --muted-foreground: #97a69d;
+  --accent: #1e3129;
+  --accent-foreground: #f1eee4;
+  --border: rgba(241, 238, 228, 0.08);
+  --input: rgba(241, 238, 228, 0.14);
+  --ring: #e2c078;
+  --hero: #0f2b21;
+  --hero-foreground: #fdfbf5;
+  --hero-muted: rgba(253, 251, 245, 0.64);
+  --track: #1c2e26;
+  --festive-red: #d06a5f;
+  --festive-gold: #e2c078;
+  --festive-pine: #5fa983;
+  --festive-ice: #9cc0da;
+  --lift: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 14px 36px -18px rgba(0, 0, 0, 0.65);
+  --lift-strong: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 30px 60px -26px rgba(0, 0, 0, 0.8);
 }
 
-/* тёмные герои (неделя, фонд, дуэль…) в новогодней теме — хвойный градиент с тёплым углом, редкие снежинки
-   и тонкое золотое кольцо; рисунок один на все герои, класс bg-hero уже стоит у каждой карточки */
+/* главные кнопки и активная пилюля меню — лёгкий металлический градиент своего акцента (один приём на акцент) */
+.festive .bg-primary {
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--primary) 90%, #ffffff) 0%,
+    var(--primary) 52%, color-mix(in oklab, var(--primary) 88%, #000000) 100%);
+}
+
+/* тёмные герои (неделя, фонд, дуэль…) в новогодней теме: глубокий хвойный градиент, тёплое золотое свечение
+   в верхнем углу, одна крупная линейная снежинка в нижнем углу и тонкое золотое кольцо. Без повторяющегося
+   узора — рисунок один на все герои, класс bg-hero уже стоит у каждой карточки */
 .festive .bg-hero {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.09' stroke-width='1.4' stroke-linecap='round'%3E%3Cpath d='M28 14v20M18 24h20M21 17l14 14M35 17l-14 14'/%3E%3Cpath d='M104 92v16M96 100h16M98 94l12 12M110 94l-12 12'/%3E%3C/g%3E%3Cg fill='%23ffffff' fill-opacity='0.07'%3E%3Ccircle cx='70' cy='52' r='1.6'/%3E%3Ccircle cx='18' cy='96' r='1.2'/%3E%3Ccircle cx='118' cy='30' r='1.4'/%3E%3Ccircle cx='58' cy='118' r='1.2'/%3E%3Ccircle cx='92' cy='12' r='1.1'/%3E%3C/g%3E%3C/svg%3E"),
-    linear-gradient(140deg, color-mix(in oklab, var(--hero) 86%, var(--festive-pine)) 0%, var(--hero) 55%,
-      color-mix(in oklab, var(--hero) 84%, var(--festive-red)) 145%);
-  background-size: 140px 140px, cover;
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--festive-gold) 22%, transparent), var(--lift-strong);
+  background-image: radial-gradient(120% 90% at 88% -12%, color-mix(in oklab, var(--festive-gold) 16%, transparent) 0%, transparent 56%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cg fill='none' stroke='%23e2c078' stroke-opacity='0.13' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M50 6V94M12 28l76 44M88 28L12 72'/%3E%3Cpath d='M50 20l-8-8M50 20l8-8M50 80l-8 8M50 80l8 8M24 36l-11 3M24 36l-3-11M76 64l11-3M76 64l3 11M76 36l11 3M76 36l3-11M24 64l-11-3M24 64l-3 11'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(152deg, color-mix(in oklab, var(--hero) 90%, var(--festive-pine)) 0%, var(--hero) 58%,
+      color-mix(in oklab, var(--hero) 86%, #000000) 100%);
+  background-size: cover, 230px 230px, cover;
+  background-position: 0 0, right -52px bottom -52px, 0 0;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--festive-gold) 20%, transparent), var(--lift-strong);
 }
 
-/* гирлянда под шапкой: провод, лампочки четырёх цветов, мягкое мерцание вразнобой */
+/* гирлянда под шапкой (festive/garland.tsx): провисающий провод и стеклянные лампочки с бликом;
+   мерцание медленное и мягкое, вразнобой, без неонового свечения */
 @keyframes garland-twinkle {
   from {
-    opacity: 0.55;
+    opacity: 0.78;
   }
   to {
     opacity: 1;
   }
 }
 .garland-bulb {
-  box-shadow: 0 0 6px 1px color-mix(in oklab, currentColor 55%, transparent);
-  animation: garland-twinkle 2.2s ease-in-out infinite alternate;
+  animation: garland-twinkle 2.8s ease-in-out infinite alternate;
 }
 
 @layer base {

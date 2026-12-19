@@ -54,7 +54,8 @@ for (const probe of ["комисси", "фонд", "копилк"]) {
   const theirs = findSettings(probe, false).length;
   assert(mine > 0 && theirs === 0, `«${probe}»: владельцу — ${mine} строк, администратору — ни одной`);
 }
-assert(findSettings("снег", false).some((h) => h.anchor === "festive_theme"), "«снег» — новогоднее настроение (ключевое слово)");
+assert(findSettings("снег", false).some((h) => h.anchor === "snow_enabled"), "«снег» — отдельный тумблер снега (ключевое слово)");
+assert(findSettings("новый год", false).some((h) => h.anchor === "festive_theme"), "«новый год» — новогодняя тема (ключевое слово)");
 assert(findSettings("тихие часы", false).some((h) => h.anchor === "staff_digest_quiet"), "«тихие часы» — несколько слов подряд");
 assert(findSettings("погрешность", false)[0]?.anchor === "analytics_tolerance_hours", "«погрешность» — аналитика: погрешность времени");
 assert(findSettings("лимит", false).some((h) => h.anchor === "team_limits_enabled"), "«лимит» — командные лимиты");
