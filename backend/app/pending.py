@@ -120,9 +120,12 @@ def counts(conn: sqlite3.Connection, viewer: dict, today: date | None = None) ->
     if perms.can(viewer, "money"):
         out["payment_changes"] = conn.execute(
             "SELECT COUNT(*) FROM profile_requests WHERE kind = 'payment' AND status = 'pending'").fetchone()[0]
-    if perms.can(viewer, "settings"):  # 01.12: team-limit exceptions are decided by owners/admins
-        out["limit_requests"] = conn.execute(
-            "SELECT COUNT(*) FROM limit_requests WHERE status = 'pending'").fetchone()[0]
+    if perms.can(viewer, "settings") or perms.can(viewer, "schedule"):
+        # 19.12: запросы сверх лимита решают владелец/админ (по всей команде) и тренер/инструктор сети — по своим людям
+        lscope = None if perms.can(viewer, "settings") else scope_of("schedule")
+        out["limit_requests"] = sum(
+            1 for r in conn.execute("SELECT user_id FROM limit_requests WHERE status = 'pending'")
+            if lscope is None or r["user_id"] in lscope)
     if perms.can(viewer, "ladder"):  # 01.12 LADDER: status recommendations are decided by owners/admins
         for r in conn.execute("SELECT kind FROM ladder_recommendations WHERE status = 'pending'"):
             out["ladder_promotions" if r["kind"] == "promote" else "ladder_demotions"] += 1

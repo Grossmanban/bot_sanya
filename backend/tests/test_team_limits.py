@@ -118,7 +118,7 @@ def test_exception_full_cycle(conn, make_user):
     limits.cancel_request(conn, olga, req4["id"], key())
     row5, ch5 = limits.decide(conn, owner, req4["id"], True, None, key())
     assert ch5 is False and row5["status"] == "cancelled"
-    # тренер не решает (право settings — владелец/админ)
+    # тренер чужой сети не решает (19.12: руководитель сети — по своим людям, право settings — по всей команде)
     vera = person(conn, make_user, "Вера", role="trainer")
     with pytest.raises(svc.ServiceError) as e:
         limits.decide(conn, vera, req3["id"], True, None, key())

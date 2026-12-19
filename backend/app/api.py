@@ -2410,9 +2410,11 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"items": [limits.public_request(r) for r in limits.list_requests(conn, user_id=user["id"])]}
 
     @api.get("/admin/limit-requests")
-    async def limit_list(status: str | None = None, admin: dict = Depends(staff("settings"))):
+    async def limit_list(status: str | None = None, admin: dict = Depends(staff("schedule"))):
+        # 19.12: владелец/админ видят все запросы; тренер/инструктор — только по своим людям (сеть)
+        ids = None if perms.can(admin, "settings") else pending.scope(conn, admin, "schedule")
         items = []
-        for r in limits.list_requests(conn, status=status):
+        for r in limits.list_requests(conn, status=status, ids=ids):
             d = date.fromisoformat(r["shift_date"])
             limit = limits.limit_for(conn, d) or 0
             reserved = limits.reserved_on(conn, d)
@@ -2424,7 +2426,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"items": items}
 
     @api.post("/admin/limit-requests/{request_id}/decide")
-    async def limit_decide(request_id: int, body: LimitDecideBody, admin: dict = Depends(staff("settings"))):
+    async def limit_decide(request_id: int, body: LimitDecideBody, admin: dict = Depends(staff("schedule"))):
         row, changed = limits.decide(conn, admin, request_id, body.approve, body.reason, body.idempotency_key)
         if changed:
             notifier.spawn(notifier.limit_request_decided(row, admin))

@@ -80,8 +80,8 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "raspred", label: "Распред", need: "raspred" },
   // 19.11: «Распределение по точкам» — managers for their people, the grant holder for everyone
   { id: "assign", label: "Распределение", need: "assign_points" },
-  // 01.12: team daily limits — the exception requests, decided by owners/admins
-  { id: "limits", label: "Лимиты", need: "settings" },
+  // 01.12: team daily limits — the exception requests; 19.12: решают владелец/админ и руководитель сети (schedule)
+  { id: "limits", label: "Лимиты", need: "schedule" },
   // 01.12 LADDER: career statuses (owners/admins) and the LP ledger (owners/admins/trainers + the lp_manage grant)
   { id: "ladder", label: "LADDER", need: "ladder" },
   { id: "lp", label: "LP", need: "lp" },

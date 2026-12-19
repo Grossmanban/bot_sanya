@@ -340,7 +340,8 @@ def build_router(conn: sqlite3.Connection, notifier: Notifier) -> Router:
         from . import limits
 
         _, verdict, request_id = call.data.split(":")
-        actor = allowed(call.from_user.id, "settings")
+        # 19.12: решает владелец/админ или руководитель сети сотрудника (точную проверку manages делает limits.decide)
+        actor = allowed(call.from_user.id, "schedule")
         if actor is None:
             return await deny(call)
         approve = verdict == "ok"

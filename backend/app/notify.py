@@ -2178,7 +2178,9 @@ class Notifier:
             + (f"💬 {escape(request['comment'])}\n" if request.get("comment") else "")
             + "Статус: ожидает рассмотрения."
         )
-        await self.to_admins(text, limit_keyboard(request["id"]))
+        # 19.12 (просьба владельца): запрос уходит не только владельцу/админу, но и руководителю сети
+        # сотрудника — тренеру и инструктору (to_managers), с кнопками решения; каждый решает по своим людям.
+        await self.to_managers(user, text, limit_keyboard(request["id"]))
 
     async def limit_request_decided(self, request: dict, actor: dict) -> None:
         user = svc.get_user(self.conn, request["user_id"])

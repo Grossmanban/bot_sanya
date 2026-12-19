@@ -319,17 +319,20 @@ def cancel_request(conn, user: dict, request_id: int, key: str) -> tuple[dict, b
 
 
 def decide(conn, actor: dict, request_id: int, approve: bool, reason: str | None, key: str) -> tuple[dict, bool]:
-    """Owner/admin (or a personal settings grant): approve is one-time and expires at the end of the date."""
+    """Owner/admin (or a personal settings grant) — по всей команде; тренер/инструктор сети сотрудника —
+    по своим людям (19.12, просьба владельца: запрос сверх лимита уходит руководителю сети). Одобрение
+    одноразовое и истекает в конце даты."""
     _check_key(key)
     with transaction(conn):
         if _seen(conn, key):
             return dict(conn.execute("SELECT * FROM limit_requests WHERE id = ?", (request_id,)).fetchone()), False
         actor = _fresh_actor(conn, actor)
-        if not perms.can(actor, "settings"):
-            raise ServiceError("Решает владелец или администратор", 403, "forbidden")
         row = conn.execute("SELECT * FROM limit_requests WHERE id = ?", (request_id,)).fetchone()
         if row is None:
             raise ServiceError("Запрос не найден", 404, "not_found")
+        requester = svc.get_user(conn, row["user_id"])
+        if not (perms.can(actor, "settings") or perms.manages(actor, requester)):
+            raise ServiceError("Решает владелец, администратор или руководитель сети сотрудника", 403, "forbidden")
         if row["status"] != "pending":
             return dict(row), False
         reason = " ".join((reason or "").split())[:COMMENT_MAX] or None
@@ -362,7 +365,8 @@ def expire_approved(conn, now: datetime | None = None) -> list[dict]:
     return out
 
 
-def list_requests(conn, status: str | None = None, user_id: int | None = None) -> list[dict]:
+def list_requests(conn, status: str | None = None, user_id: int | None = None,
+                  ids: set[int] | None = None) -> list[dict]:
     sql = ("SELECT r.*, u.first_name, u.last_name, u.username, u.telegram_id FROM limit_requests r "
            "JOIN users u ON u.id = r.user_id")
     where, params = [], []
@@ -372,6 +376,12 @@ def list_requests(conn, status: str | None = None, user_id: int | None = None) -
     if user_id is not None:
         where.append("r.user_id = ?")
         params.append(user_id)
+    if ids is not None:
+        if not ids:
+            return []
+        ph = ",".join("?" for _ in ids)
+        where.append(f"r.user_id IN ({ph})")
+        params.extend(sorted(ids))
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY r.id DESC LIMIT 500"
