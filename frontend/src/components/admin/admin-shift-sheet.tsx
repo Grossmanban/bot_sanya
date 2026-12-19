@@ -14,6 +14,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { TimeField } from "@/components/ui/time-field";
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { api, type AdminAction, type ReportView, type ShiftStatus } from "@/lib/api";
 import { STATUS_META, longDate } from "@/lib/format";
@@ -187,8 +188,8 @@ export function AdminShiftSheet({
 
                 {hasTimes && (
                   <div className="grid grid-cols-2 gap-3">
-                    <Field label="Начало"><input type="time" className={cn(field, "tabular")} value={start} onChange={(e) => setStart(e.target.value)} /></Field>
-                    <Field label="Конец"><input type="time" className={cn(field, "tabular")} value={end} onChange={(e) => setEnd(e.target.value)} /></Field>
+                    <TimeField label="Начало" value={start} onChange={setStart} className="h-12" />
+                    <TimeField label="Конец" value={end} onChange={setEnd} className="h-12" />
                     <Field label="Точка"><input className={field} value={location} onChange={(e) => setLocation(e.target.value)} /></Field>
                     <Field label="Объём, шт.">
                       <input inputMode="numeric" className={cn(field, "tabular")} value={volume}

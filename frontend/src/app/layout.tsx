@@ -25,12 +25,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         {/* Telegram Mini App SDK: provides window.Telegram.WebApp (initData, theme, haptics, fullscreen) */}
         {/* eslint-disable-next-line @next/next/no-sync-scripts */}
         <script src="https://telegram.org/js/telegram-web-app.js?59" />
-        {/* 08.12: warm the LADDER emblem cache once at load — tab switches never re-fetch them */}
-        <link rel="preload" as="image" href="/ladder/broke.png" />
-        <link rel="preload" as="image" href="/ladder/grinder.png" />
-        <link rel="preload" as="image" href="/ladder/champ.png" />
-        <link rel="preload" as="image" href="/ladder/hustler.png" />
-        <link rel="preload" as="image" href="/ladder/prime.png" />
+        {/* 19.12 (ТЗ улучшения §5): эмблемы LADDER больше не preload-ятся все пять на каждой загрузке (~406 КБ).
+            Они в WebP (~20 КБ) и кэшируются (max-age=300); нужная грузится при отрисовке, остальные — когда
+            открыта «Карьера». Шапка рисует свою эмблему сразу, без лишнего eagerly-трафика. */}
       </head>
       <body>{children}</body>
     </html>

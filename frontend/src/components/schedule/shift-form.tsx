@@ -5,6 +5,7 @@ import type { Point, Pricing, Shift, ShiftPayload } from "@/lib/api";
 import { bonusText, parseDay, rub } from "@/lib/format";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { TimeField } from "@/components/ui/time-field";
 import { VolumeStepper } from "./volume-stepper";
 
 export interface FormState {
@@ -100,16 +101,8 @@ export function ShiftForm({
   return (
     <fieldset disabled={disabled} className="space-y-5 disabled:opacity-50">
       <div className="grid grid-cols-2 gap-3">
-        <label className="space-y-1.5">
-          <span className="text-sm text-muted-foreground">Начало</span>
-          <input type="time" className={cn(field, "h-14 font-display text-lg font-semibold tabular")} value={form.start_time}
-                 onChange={(e) => set({ start_time: e.target.value })} />
-        </label>
-        <label className="space-y-1.5">
-          <span className="text-sm text-muted-foreground">Конец</span>
-          <input type="time" className={cn(field, "h-14 font-display text-lg font-semibold tabular", badRange && "ring-2 ring-cancel/50")}
-                 value={form.end_time} onChange={(e) => set({ end_time: e.target.value })} />
-        </label>
+        <TimeField label="Начало" value={form.start_time} onChange={(v) => set({ start_time: v })} disabled={disabled} />
+        <TimeField label="Конец" value={form.end_time} onChange={(v) => set({ end_time: v })} invalid={badRange} disabled={disabled} />
       </div>
       {badRange && <p className="-mt-3 text-sm text-cancel">Конец должен быть позже начала</p>}
 

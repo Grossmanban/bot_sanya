@@ -11,6 +11,7 @@ import { api, type Balance, type MoneySummary, type Product, type Tx, type TxTyp
 import { useCan, useProductsEnabled } from "@/lib/caps";
 import { dayMonth, rub } from "@/lib/format";
 import { moscowToday, useAction } from "@/lib/hooks";
+import { useCountUp } from "@/lib/use-count-up";
 import { cn } from "@/lib/utils";
 import { PhotoPicker, PhotoThumb } from "../report/photo";
 
@@ -39,11 +40,12 @@ const DEAD: Tx["status"][] = ["cancelled", "rejected"];
 /** Balance as the employee sees it: bonuses − fines − deductions. */
 export function BalanceCard({ balance, className }: { balance: Balance; className?: string }) {
   const b = balance.balance;
+  const absRef = useCountUp(Math.abs(b), rub);
   return (
     <section className={cn("rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6", className)}>
       <p className="text-sm text-hero-muted">Баланс</p>
       <p className={cn("font-display text-4xl font-semibold tabular", b < 0 && "text-[#ff8a8a]", b > 0 && "text-[#6ee7a8]")}>
-        {b > 0 ? "+" : b < 0 ? "−" : ""}{rub(Math.abs(b))}
+        {b > 0 ? "+" : b < 0 ? "−" : ""}<span ref={absRef}>{rub(Math.abs(b))}</span>
       </p>
       <dl className="mt-4 grid grid-cols-3 gap-2 text-sm">
         <div><dt className="text-hero-muted">Штрафы</dt><dd className="font-semibold tabular">{rub(balance.fines)}</dd></div>
@@ -194,11 +196,12 @@ export function fineShort(units?: number | null, amount?: number | null) {
 
 /** The employee's money (ТЗ 27.10 §19): fine units, no rubles for fines. */
 export function SummaryCard({ summary, className }: { summary: MoneySummary; className?: string }) {
+  const unitsRef = useCountUp(summary.fine_units);
   return (
     <section className={cn("rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6", className)}>
       <p className="text-sm text-hero-muted">Штрафные единицы</p>
       <p className={cn("font-display text-4xl font-semibold tabular", summary.fine_units > 0 && "text-[#ff8a8a]")}>
-        {summary.fine_units}
+        <span ref={unitsRef}>{summary.fine_units}</span>
       </p>
       <dl className="mt-4 grid grid-cols-2 gap-x-2 gap-y-3 text-sm">
         <div><dt className="text-hero-muted">Штук к оплате</dt><dd className="font-semibold tabular">{summary.to_pay_pieces} шт.</dd></div>

@@ -5,14 +5,15 @@ import { cn } from "@/lib/utils";
 import { STATUS_META } from "./shared";
 
 // 01.12 LADDER (docs/tz-ladder.md §14): street/graffiti emblems, no classic shields.
-// 08.12: the owner's own artwork (art/ladder → frontend/public/ladder), one PNG per status.
+// 08.12: the owner's own artwork (art/ladder → frontend/public/ladder), one image per status.
+// 19.12 (ТЗ улучшения §5): WebP вместо PNG — та же картинка 256×256, но ~20 КБ вместо ~80 КБ.
 // The shine sweep is masked by the art itself so it never paints over the transparent background.
 const SRC: Record<LadderStatus, string> = {
-  BROKE: "/ladder/broke.png",
-  GRINDER: "/ladder/grinder.png",
-  CHAMP: "/ladder/champ.png",
-  HUSTLER: "/ladder/hustler.png",
-  PRIME: "/ladder/prime.png",
+  BROKE: "/ladder/broke.webp",
+  GRINDER: "/ladder/grinder.webp",
+  CHAMP: "/ladder/champ.webp",
+  HUSTLER: "/ladder/hustler.webp",
+  PRIME: "/ladder/prime.webp",
 };
 
 export function StatusEmblem({ status, size = 48, animated = true }: { status: LadderStatus; size?: number; animated?: boolean }) {

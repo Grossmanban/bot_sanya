@@ -17,6 +17,7 @@ import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
 import { addDays, dayMonth, ddmm, parseDay, plural, rub } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
+import { useCountUp } from "@/lib/use-count-up";
 import { budgetOf, ocrLine, recognitions } from "@/lib/ocr";
 import { haptic, tapHaptic } from "@/lib/telegram";
 import { TONE_CHIP } from "@/lib/tone";
@@ -1179,6 +1180,7 @@ function BatchView({ id, onBack }: { id: number; onBack: () => void }) {
   const byBank = useMemo(() => groupByBank(data?.batch), [data]);
   const [editing, setEditing] = useState(false);
   const [annulling, setAnnulling] = useState(false);
+  const totalRef = useCountUp(data?.batch.total ?? 0, rub);
   if (!data) return <Skeleton className="h-80 rounded-3xl" />;
   const b = data.batch;
   const annulled = b.status === "annulled";
@@ -1193,7 +1195,7 @@ function BatchView({ id, onBack }: { id: number; onBack: () => void }) {
       <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
         <p className="text-sm text-hero-muted">{dayMonth(b.period_from)} – {dayMonth(b.period_to)}</p>
         <h2 className="font-display text-xl font-semibold">{b.title}</h2>
-        <p className="mt-2 font-display text-3xl font-semibold tabular">{rub(b.total)}</p>
+        <p className="mt-2 font-display text-3xl font-semibold tabular"><span ref={totalRef}>{rub(b.total)}</span></p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Button className="press h-10 rounded-xl bg-white text-hero hover:bg-white/90" disabled={!!busy}
                   onClick={async () => { try { await run("xlsx", () => api.admin.payoutExcel(id), "Реестр отправлен в бот"); } catch { /* toast */ } }}>
