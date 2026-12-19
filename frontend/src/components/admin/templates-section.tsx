@@ -12,6 +12,7 @@ import { useAction, useLoad } from "@/lib/hooks";
 import { setReasons } from "@/lib/reasons";
 import { cn } from "@/lib/utils";
 import { Wordmark } from "../wordmark";
+import { HeaderBanner } from "../header-banner";
 import { AutoSaveBadge } from "./settings-ui";
 
 const input = "w-full rounded-xl border-0 bg-muted px-3 py-2.5 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
@@ -312,12 +313,9 @@ export function HeaderTitleCard({ bare = false, roleTitle }: { bare?: boolean; r
       <div className="rounded-2xl bg-muted/50 px-5 py-3" aria-label="Предпросмотр шапки">
         <p className="mb-1 text-[11px] font-medium text-muted-foreground">Предпросмотр{pending ? " — новая картинка, ещё не сохранена" : ""}</p>
         {previewUrl ? (
-          /* the header shows the picture as a strip ~5:1 (64 px tall next to the network name), not 16:9 —
-             the preview must crop the same way, otherwise a 16:9 picture looks whole here and cut in the header */
-          <span className="block aspect-[5/1] w-full overflow-hidden rounded-lg">
-            {/* eslint-disable-next-line @next/next/no-img-element -- a local blob preview, next/image cannot take it */}
-            <img src={previewUrl} alt={shownInPreview ?? ""} className="size-full object-cover" />
-          </span>
+          /* 19.12: the header never crops the picture — the preview shows it whole, the same way the header
+             will: the banner grows to the picture's proportion, capped at 96 px */
+          <HeaderBanner url={previewUrl} alt={shownInPreview ?? ""} className="w-full" />
         ) : (
           <Wordmark className="block text-xl leading-tight" text={shownInPreview} />
         )}
@@ -344,7 +342,7 @@ export function HeaderTitleCard({ bare = false, roleTitle }: { bare?: boolean; r
           </Button>
         )}
       </div>
-      {/* 10.12: картинка вместо надписи — PNG/JPEG/WebP до 5 МБ, ориентир 16:9 */}
+      {/* 10.12: картинка вместо надписи — PNG/JPEG/WebP до 5 МБ; 19.12: показывается целиком, шапка растёт под пропорции */}
       <div className="flex flex-wrap items-center gap-2">
         <label className="press flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-muted px-4 text-sm font-semibold">
           {busy === "himg" && <LoaderCircle className="size-4 animate-spin" />}
@@ -383,10 +381,11 @@ export function HeaderTitleCard({ bare = false, roleTitle }: { bare?: boolean; r
         ) : null}
       </div>
       <p className="text-xs text-muted-foreground">
-        PNG, JPEG или WebP до 5 МБ; прозрачный фон PNG сохраняется. Шапка показывает картинку полоской —
-        ориентир 5:1, например 1280×256 px (длинная сторона сжимается до 1280 px автоматически).
-        Другие пропорции принимаются, но обрезаются по центру под полоску: 16:9 обрежется сверху и снизу,
-        8:1 и 10:1 — по бокам. Важное держите в центре. Когда картинка есть, текст надписи не печатается.
+        PNG, JPEG или WebP до 5 МБ; прозрачный фон PNG сохраняется (длинная сторона сжимается до 1280 px
+        автоматически). Картинка показывается целиком, без обрезки: шапка подстраивает высоту под пропорции
+        картинки — широкая полоса (например 1280×256) занимает всю строку, картинка повыше делает шапку
+        чуть выше (потолок 96 px, чтобы не задевать кнопки и индикаторы). Когда картинка есть, текст надписи
+        не печатается.
       </p>
       <p className="text-xs text-muted-foreground">У остальных изменится при следующем открытии приложения.</p>
     </section>

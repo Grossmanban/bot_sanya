@@ -14,6 +14,7 @@ import { ThemeContext } from "@/lib/theme";
 import { usePending } from "@/lib/pending";
 import { rememberHeader } from "@/lib/header";
 import { Wordmark } from "./wordmark";
+import { HeaderBanner } from "./header-banner";
 import { cn } from "@/lib/utils";
 import { AccessScreen, LoadingScreen } from "./access-screens";
 import { ApplicationStatus, Registration } from "./register/register";
@@ -332,8 +333,7 @@ export function MiniApp() {
         {/* iPad landscape / desktop: side rail */}
         <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-card/50 px-5 pt-8 pb-6 lg:flex">
           {me.header_image_url
-            // eslint-disable-next-line @next/next/no-img-element -- a signed media URL, next/image cannot take it in a static export
-            ? <img src={me.header_image_url} alt={me.header ?? ""} className="mx-3 block h-16 w-[calc(100%-24px)] rounded-lg object-cover" />
+            ? <HeaderBanner url={me.header_image_url} alt={me.header ?? ""} className="mx-3 w-[calc(100%-24px)]" />
             : <Wordmark className="block px-3 text-2xl" text={me.header} />}
           {me.global_link && <GlobalLink link={me.global_link} className="mx-3 mt-3 max-w-full self-start" />}
           {me.festive_theme && <Garland className="mx-3 mt-4" />}
@@ -387,10 +387,10 @@ export function MiniApp() {
           <header className="pt-safe px-4 pb-3 lg:hidden">
             {(me.header || me.network || me.header_image_url) && (
               <div className="flex items-baseline justify-between gap-3">
-                {/* 10.12: the owner's picture stands in for the wordmark; it takes the room the network leaves */}
+                {/* 10.12: the owner's picture stands in for the wordmark; it takes the room the network leaves.
+                    19.12: the picture is never cropped — the banner grows to its proportion, capped at 96 px */}
                 {me.header_image_url
-                  // eslint-disable-next-line @next/next/no-img-element -- a signed media URL, next/image cannot take it in a static export
-                  ? <img src={me.header_image_url} alt={me.header ?? ""} className="block h-16 min-w-0 flex-1 self-center rounded-lg object-cover" />
+                  ? <HeaderBanner url={me.header_image_url} alt={me.header ?? ""} className="flex-1 self-center" />
                   : <Wordmark className="block min-w-0 truncate text-xl leading-tight" text={me.header} />}
                 {/* the network used to stand after the role; the chips took the row — it has its place here and
                     gives way first when the wordmark is long */}
