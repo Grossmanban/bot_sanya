@@ -513,3 +513,34 @@ def test_the_scheduler_finds_out_that_opencode_is_open_again(conn, make_user, mo
     assert about_pause(notifier)[0].startswith("▶️ <b>Распознавание фото — снова работает")
     asyncio.run(jobs.tick(conn, notifier, now=at(TODAY, "04:00")))
     assert probes == [] and len(about_pause(notifier)) == 1  # nothing left to ask
+
+
+def test_an_old_opencode_lock_does_not_block_another_endpoint(conn, monkeypatch):
+    """19.12: после перехода на Gemini прежний замок OpenCode остался в базе — мастер показывал «OpenCode исчерпал
+    лимит» и отказывал в фото до названного времени. Замок — собственный мост: с другим распознавателем он не
+    блокирует и планировщик его не пробует; с возвратом моста действует снова."""
+    limited(monkeypatch, limit=1400, reserve=10, kind="openai")
+    now = time.time()
+    app_settings.set_raw(conn, ocr.USAGE_KEY, json.dumps(
+        {"spent": [], "until": now + 3600, "refusals": 2, "noticed_lock": now, "pause_end": now + 3600}))
+    view = ocr.budget(conn)
+    assert not view["paused"] and not view["refused"] and view["left"] == 1400
+    ocr._enter(conn, 1)  # фото принимается несмотря на старый замок
+    assert not ocr.probe_due(conn)  # планировщик не спрашивает Gemini про замок OpenCode
+
+    # с возвратом моста его замок действует снова
+    monkeypatch.setattr(ocr.settings, "ocr_kind", "opencode")
+    view = ocr.budget(conn)
+    assert view["paused"] and view["refused"]
+
+    # замок кончился по часам: мост пробуется, другой endpoint не спрашивается
+    app_settings.set_raw(conn, ocr.USAGE_KEY, json.dumps({"spent": [], "until": now - 10, "refusals": 2}))
+    assert ocr.probe_due(conn) is True
+    ocr._probing = False
+    monkeypatch.setattr(ocr.settings, "ocr_kind", "openai")
+    assert ocr.probe_due(conn) is False
+
+    # конец перерыва своего счётчика сообщается и при оставшейся строке refusals
+    app_settings.set_raw(conn, ocr.USAGE_KEY, json.dumps(
+        {"spent": [], "until": 0, "refusals": 2, "pause_end": now - 60, "noticed": now - 3600}))
+    assert ocr.pause_ended(conn) is not None

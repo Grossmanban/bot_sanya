@@ -540,11 +540,23 @@ def _told(data: dict) -> float:
         return 0.0
 
 
+def _opencode() -> bool:
+    return getattr(settings, "ocr_kind", "openai") == "opencode"
+
+
+def _lock(st: dict, now: float) -> float:
+    """The long lock after OpenCode's own refusal — only while the bridge is the recognizer: after a switch to
+    another endpoint the old lock must not block it (19.12: the switch to Gemini left the previous lock in the
+    base, and the wizard kept showing «OpenCode исчерпал лимит»)."""
+    return st["until"] if _opencode() and st["until"] > now else 0.0
+
+
 def _until(st: dict, now: float) -> float | None:
     """When the current pause ends: the one set after OpenCode's refusal — or, when the window is simply full,
     the moment its first place frees (the window is sliding)."""
-    if st["until"] > now:
-        return st["until"]
+    lock = _lock(st, now)
+    if lock:
+        return lock
     spent = [t for t in st["spent"] if t > now - _window()]
     return spent[0] + _window() if _limit() and len(spent) >= _limit() else None
 
@@ -555,7 +567,7 @@ def _view(conn: sqlite3.Connection, st: dict | None = None) -> dict:
     limit, now = _limit(), time.time()
     st = _usage(conn) if st is None else st
     spent = [t for t in st["spent"] if t > now - _window()]
-    refused = st["until"] > now
+    refused = _lock(st, now) > 0
     until = _until(st, now)
     return {"limit": limit, "left": None if not limit else (0 if until else limit - len(spent)),
             "reserve": min(_reserve(), max(0, limit - 1)) if limit else 0, "paused": until is not None,
@@ -612,7 +624,7 @@ def _give_back(conn: sqlite3.Connection, user_id: int | None, exc: ServiceError 
     estimate — and every next refusal in a row waits longer. Returns what is left."""
     _busy.pop(user_id, None)
     st, now = _usage(conn), time.time()
-    if exc is not None and exc.code == "ocr_limit":
+    if exc is not None and exc.code == "ocr_limit" and _opencode():
         row = st["refusals"] + 1  # an answered photo breaks the row
         wait = min(_window() * 2 ** (row - 1), REFUSAL_MAX)
         told = _told(exc.data)  # the bridge's own wait — taken into account, though it is not the reset either
@@ -638,7 +650,7 @@ def pause_notice(conn: sqlite3.Connection) -> dict | None:
     until = _until(st, now)
     if until is None or until - now < NOTICE_PAUSE:
         return None
-    lock = st["until"] > now  # the long lock after OpenCode's refusal — or a pause of our own counter
+    lock = _lock(st, now) > 0  # the long lock after OpenCode's refusal — or a pause of our own counter
     told = "noticed_lock" if lock else "noticed"
     if now - st[told] < (NOTICE_REFUSED_EVERY if lock else NOTICE_EVERY):
         return None
@@ -654,7 +666,7 @@ def pause_ended(conn: sqlite3.Connection) -> dict | None:
     After OpenCode's refusal the clock says nothing about the limit — there `probe_lock` finds out."""
     st, now = _usage(conn), time.time()
     end = st["pause_end"]
-    if st["refusals"] or _until(st, now) is not None or not end or not end <= now < end + NOTICE_LATE:
+    if (st["refusals"] and _opencode()) or _until(st, now) is not None or not end or not end <= now < end + NOTICE_LATE:
         return None
     st["pause_end"], st["noticed"] = 0.0, 0.0
     _save(conn, st)
@@ -666,7 +678,7 @@ def probe_due(conn: sqlite3.Connection) -> bool:
     whether the limit is really gone (`probe_lock`). One probe at a time: the claim is taken here."""
     global _probing
     st, now = _usage(conn), time.time()
-    if _probing or not configured() or not st["refusals"] or not 0 < st["until"] <= now or st["probe_at"] > now:
+    if _probing or not configured() or not _opencode() or not st["refusals"] or not 0 < st["until"] <= now or st["probe_at"] > now:
         return False
     _probing = True
     return True
