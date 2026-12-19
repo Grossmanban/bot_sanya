@@ -16,7 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { api, isStaff, type Day, type LastShift, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
-import { STATUS_META, WEEKDAYS, bonusText, dayMonth, dayState, parseDay, rub, timeRange, weekdaysText } from "@/lib/format";
+import { STATUS_META, WEEKDAYS, bonusText, dayMonth, dayState, parseDay, plural, rub, timeRange, weekdaysText } from "@/lib/format";
 import { readLocal, useAction, writeLocal } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { DayLanes, type Lane } from "../day-line";
@@ -204,7 +204,12 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
   day.colleagues.forEach((c, i) =>
     lanes.push({ key: `c${i}`, name: c.name, start_time: c.start_time, end_time: c.end_time, state: "active", caption: c.location ?? undefined }),
   );
-  day.colleagues_off.forEach((c, i) => lanes.push({ key: `o${i}`, name: c.name, start_time: null, end_time: null, state: "pre_declared_off" }));
+  // 19.12 (просьба владельца): при скрытии имён коллеги «на выходных» не плодят список — одна строка «Коллеги на
+  // выходных — N человек» ниже; когда имена видны, показываем каждого отдельно, как раньше.
+  if (!day.names_hidden) {
+    day.colleagues_off.forEach((c, i) => lanes.push({ key: `o${i}`, name: c.name, start_time: null, end_time: null, state: "pre_declared_off" }));
+  }
+  const offCount = day.names_hidden ? day.colleagues_off.length : 0;
 
   const submitLabel = () => {
     const range = form.start_time && form.end_time ? ` ${form.start_time}–${form.end_time}` : "";
@@ -231,9 +236,14 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
         )}
       </header>
 
-      {lanes.length > 0 && (
+      {(lanes.length > 0 || offCount > 0) && (
         <div className="rounded-2xl bg-muted/60 p-3.5">
-          <DayLanes lanes={lanes} />
+          {lanes.length > 0 && <DayLanes lanes={lanes} />}
+          {offCount > 0 && (
+            <p className={cn("text-sm text-muted-foreground", lanes.length > 0 && "mt-2.5")}>
+              Коллеги на выходных — <b className="tabular text-foreground">{offCount}</b> {plural(offCount, "человек", "человека", "человек")}
+            </p>
+          )}
         </div>
       )}
 
