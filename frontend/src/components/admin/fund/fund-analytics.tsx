@@ -308,7 +308,7 @@ function SourcesCard({ inflow }: { inflow: ResultsData["inflow"] }) {
           {rows.map((s) => (
             <div key={`${s.kind}-${s.source_id ?? s.collection_id ?? s.subscription_id ?? s.title}`}>
               <div className="flex items-baseline gap-2 text-sm">
-                <span className="min-w-0 flex-1 truncate font-medium">{s.title}</span>
+                <span className="min-w-0 flex-1 break-words font-medium">{s.title}</span>
                 <span className="tabular font-semibold">{rub(s.amount)}</span>
                 <span className="w-11 text-right text-xs tabular text-muted-foreground">{s.share == null ? "—" : `${s.share} %`}</span>
               </div>
@@ -365,7 +365,7 @@ function ExpensesCard({ exp }: { exp: ResultsData["expenses"] }) {
               <div key={`${s.category}-${s.subcategory}`}>
                 <div className="flex items-baseline gap-2 text-sm">
                   <span className={cn("size-2 shrink-0 rounded-full", CATEGORY_DOT[s.category])} />
-                  <span className="min-w-0 flex-1 truncate">{s.subcategory}</span>
+                  <span className="min-w-0 flex-1 break-words">{s.subcategory}</span>
                   <span className="tabular">{rub(s.amount)}</span>
                 </div>
                 <div className="ml-4 mt-1 h-1.5 overflow-hidden rounded-full bg-foreground/10">
@@ -577,7 +577,7 @@ function ExpectedCard({ expected }: { expected: NonNullable<FundAnalyticsData["e
             <ul className="mt-2 divide-y border-t border-border/60">
               {expected.by_source.map((s) => (
                 <li key={`${s.kind}-${s.title}`} className="flex items-baseline justify-between gap-3 py-1.5 text-sm">
-                  <span className="min-w-0 truncate text-muted-foreground">{s.title}</span>
+                  <span className="min-w-0 break-words text-muted-foreground">{s.title}</span>
                   <span className="tabular">{rub(s.amount)}</span>
                 </li>
               ))}

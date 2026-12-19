@@ -716,7 +716,7 @@ function RaspredSection({ version, onEdit }: { version: number; onEdit: EditFn }
         </button>
       ))}
       <label className={cn(tab(other), "grid cursor-pointer place-items-center")}>
-        <span className="pointer-events-none truncate px-2">{other ? `📅 ${dayMonth(day)}` : "📅 Дата"}</span>
+        <span className="pointer-events-none flex items-center gap-1.5 px-2"><CalendarDays className="size-4 shrink-0" />{other ? dayMonth(day) : "Дата"}</span>
         <input type="date" aria-label="Распред на другую дату" value={day}
                onChange={(e) => { if (e.target.value) { tapHaptic(); setDay(e.target.value); } }}
                className="absolute inset-0 cursor-pointer opacity-0" />
@@ -924,7 +924,7 @@ function UnmarkedPanel({ days, onDone }: { days: readonly [AdminDay, AdminDay] |
   if (t.unmarked.length === 0 && m.unmarked.length === 0) {
     return (
       <div className="space-y-1 rounded-3xl bg-card px-5 py-4 text-sm text-muted-foreground shadow-lift">
-        <p>✅ Сегодня и завтра все, кто работает, отметили день — смену или выходной.</p>
+        <p className="flex items-start gap-2"><Check className="mt-0.5 size-4 shrink-0 text-go" /> Сегодня и завтра все, кто работает, отметили день — смену или выходной.</p>
         {m.deadline && <Countdown deadline={m.deadline} day={m.date} />}
       </div>
     );
@@ -1032,7 +1032,7 @@ function UnmarkedList({ data, onDone, bare }: { data: AdminDay; onDone: () => vo
     }
   };
   if (people.length === 0) {
-    return <p className="rounded-xl bg-card p-3 text-sm text-muted-foreground">✅ {dayMonth(day)}: все отметили день.</p>;
+    return <p className="flex items-center gap-2 rounded-xl bg-card p-3 text-sm text-muted-foreground"><Check className="size-4 shrink-0 text-go" /> {dayMonth(day)}: все отметили день.</p>;
   }
   return (
     <div className={cn("min-w-0", !bare && "rounded-2xl bg-wait-soft p-3 sm:p-4")}>
@@ -1040,7 +1040,7 @@ function UnmarkedList({ data, onDone, bare }: { data: AdminDay; onDone: () => vo
         <p className="min-w-0 font-semibold break-words text-wait">Не отметили {dayMonth(day)}: {people.length}</p>
         {data.can_remind && (
           <Button size="sm" variant="secondary" className="press h-9 rounded-lg" disabled={!!busy} onClick={() => remind("all")}>
-            {busy === "remind-all" && <LoaderCircle className="animate-spin" />} 📣 Напомнить всем
+            {busy === "remind-all" ? <LoaderCircle className="animate-spin" /> : <Megaphone className="size-4" />} Напомнить всем
           </Button>
         )}
       </div>

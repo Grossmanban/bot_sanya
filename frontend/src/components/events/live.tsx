@@ -172,7 +172,7 @@ export function EventsScreen() {
               <span className="min-w-0 flex-1 space-y-1">
                 <span className="block font-semibold">{e.title}</span>
                 <span className="block text-sm text-muted-foreground">{e.rule}</span>
-                {prizeText(e) && <span className="block truncate text-sm">🏆 {prizeText(e)}</span>}
+                {prizeText(e) && <span className="flex items-center gap-1.5 text-sm"><Trophy className="size-4 shrink-0 text-wait" /><span className="line-clamp-2">{prizeText(e)}</span></span>}
                 {/* 10.12: how it ended — how many took part and who won */}
                 {e.summary && e.phase === "finished" && (
                   <span className="block text-sm text-muted-foreground">

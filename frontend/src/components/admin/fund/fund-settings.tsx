@@ -249,7 +249,7 @@ export function FundSettings({ summary, onChanged }: { summary: { reserve_progre
           {live.map((x) => (
             <li key={x.id} className="flex items-center gap-2 py-2.5">
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">{x.title}</span>
+                <span className="block break-words text-sm font-medium">{x.title}</span>
                 <span className="block text-xs text-muted-foreground">{KIND_TITLE[x.kind]}</span>
               </span>
               <button aria-label="Переименовать" className="press grid size-9 place-items-center rounded-xl text-muted-foreground hover:bg-muted/60"

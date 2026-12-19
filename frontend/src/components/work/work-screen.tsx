@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ArrowRight, Check, ChevronLeft, ChevronRight, LoaderCircle, Play, QrCode, RotateCcw, Search, Send, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Ban, Check, ChevronLeft, ChevronRight, LoaderCircle, Play, QrCode, RotateCcw, Search, Send, Sparkles, X } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
@@ -367,12 +367,12 @@ function TaskFlow({ task, product, busy, act, onClose }: {
 
       <Button variant="ghost" className="press h-11 w-full rounded-2xl font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
               disabled={!!busy} onClick={() => setConfirmStop(true)}>
-        ⛔ Прервать выполнение
+        <Ban className="size-4" /> Прервать выполнение
       </Button>
       <AlertDialog open={confirmStop} onOpenChange={setConfirmStop}>
         <AlertDialogContent className="max-h-[90dvh] overflow-y-auto rounded-3xl">
           <AlertDialogHeader>
-            <AlertDialogTitle className="font-display">⛔ Прервать выполнение задания?</AlertDialogTitle>
+            <AlertDialogTitle className="flex items-center gap-2 font-display"><Ban className="size-5 shrink-0 text-cancel" /> Прервать выполнение задания?</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2 text-left text-sm">
                 <p>При прерывании все прикреплённые фотографии будут удалены, а задание не попадёт в статистику выполненных заданий.</p>
@@ -393,10 +393,10 @@ function TaskFlow({ task, product, busy, act, onClose }: {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="gap-2">
-            <AlertDialogCancel className="h-11 rounded-xl">↩️ Продолжить выполнение</AlertDialogCancel>
+            <AlertDialogCancel className="h-11 rounded-xl"><RotateCcw className="size-4" /> Продолжить выполнение</AlertDialogCancel>
             <AlertDialogAction variant="destructive" className="h-11 rounded-xl" disabled={!!busy}
                                onClick={() => act("abandon", () => api.aliceAbandon(task.id, product), "Выполнение прервано")}>
-              ⛔ Да, прервать
+              <Ban className="size-4" /> Да, прервать
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

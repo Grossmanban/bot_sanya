@@ -287,7 +287,7 @@ function CheckDialog({ task, onClose, onDone }: { task: FundTask | null; onClose
                        onChange={(e) => setPicked((cur) => (e.target.checked ? [...cur, t.id] : cur.filter((x) => x !== t.id)))} />
                 <span className="min-w-0 flex-1 text-sm">
                   Задача №{t.id}
-                  <span className="block truncate text-xs text-muted-foreground">{detailText(t)}</span>
+                  <span className="block line-clamp-2 text-xs text-muted-foreground">{detailText(t)}</span>
                 </span>
                 <span className="text-sm font-semibold tabular">{rub(t.amount)}</span>
               </label>

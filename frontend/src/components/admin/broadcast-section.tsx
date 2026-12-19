@@ -412,8 +412,8 @@ function Recipients({ people, networks, trainerNetwork, value, onChange, unmarke
                   {on && <Check className="size-3" strokeWidth={3} />}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{p.name}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
+                  <span className="block break-words font-medium">{p.name}</span>
+                  <span className="block line-clamp-2 text-xs text-muted-foreground">
                     {[p.working ? "работает" : "не работает", p.shift_today && "смена сегодня", p.shift_tomorrow && "смена завтра",
                       p.network, p.marked_tomorrow ? null : "не отметил завтра"].filter(Boolean).join(" · ")}
                   </span>
@@ -630,7 +630,7 @@ function SentManage({ b, onChanged }: { b: Broadcast; onChanged: () => Promise<u
         <ul className="space-y-0.5">
           {items.map((r) => (
             <li key={r.user_id} className="flex items-center justify-between gap-2 text-sm">
-              <span className="min-w-0 truncate">{r.name}</span>
+              <span className="min-w-0 break-words">{r.name}</span>
               <span className={cn("shrink-0 text-xs", !r.delivered ? "text-cancel" : r.read_at ? "text-go" : "text-muted-foreground")}>
                 {statusOf(r)}
               </span>
@@ -812,7 +812,7 @@ function Receipts({ id, ack, replies }: { id: number; ack: boolean; replies: boo
           <ul className="space-y-1">
             {unread.map((r) => (
               <li key={r.user_id} className="flex items-center justify-between gap-2 text-sm">
-                <span className="min-w-0 truncate">
+                <span className="min-w-0 break-words">
                   {r.name}
                   {!r.delivered && <span className="text-cancel"> · не доставлено</span>}
                   {r.fined_at && <span className="text-cancel"> · оштрафован(а)</span>}

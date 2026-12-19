@@ -1217,9 +1217,10 @@ function BatchView({ id, onBack }: { id: number; onBack: () => void }) {
           )}
         </div>
         {annulled && (
-          <p className="mt-3 rounded-2xl bg-white/10 px-4 py-3 text-sm">
-            ⛔ Аннулирована {b.annulled_at ? dayMonth(b.annulled_at.slice(0, 10)) : ""}{b.annulled_by_name ? ` · ${b.annulled_by_name}` : ""}
-            {b.annul_reason ? ` · ${b.annul_reason}` : ""}{b.money_sent ? " · деньги были переведены — начислены вычеты «Переплата»" : ""}
+          <p className="mt-3 flex items-start gap-2 rounded-2xl bg-white/10 px-4 py-3 text-sm">
+            <Ban className="mt-0.5 size-4 shrink-0" />
+            <span>Аннулирована {b.annulled_at ? dayMonth(b.annulled_at.slice(0, 10)) : ""}{b.annulled_by_name ? ` · ${b.annulled_by_name}` : ""}
+            {b.annul_reason ? ` · ${b.annul_reason}` : ""}{b.money_sent ? " · деньги были переведены — начислены вычеты «Переплата»" : ""}</span>
           </p>
         )}
         {(b.versions?.length ?? 0) > 0 && (

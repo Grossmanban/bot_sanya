@@ -4,7 +4,7 @@ import { DateInput } from "@/components/ui/date-input";
 import { WeekPicker } from "@/components/ui/week-picker";
 
 import { useEffect, useState } from "react";
-import { Hourglass, LoaderCircle } from "lucide-react";
+import { Check, Hourglass, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -77,7 +77,7 @@ export function LadderSection({ isOwner, onChanged }: { isOwner: boolean; onChan
         {manual && <p className="mt-2 text-xs text-wait">Назначайте статус и общий баланс LP напрямую, без уведомлений сотруднику. Записи сохраняются в журнале.</p>}
       </div>
 
-      {recs.length === 0 && <p className="rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift">✅ Новых рекомендаций нет.</p>}
+      {recs.length === 0 && <p className="flex items-center gap-2 rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift"><Check className="size-4 shrink-0 text-go" /> Новых рекомендаций нет.</p>}
       {recs.map((r) => (
         <div key={r.id} className="row-in space-y-3 rounded-2xl bg-card p-4 shadow-lift">
           <div className="flex items-start justify-between gap-3">

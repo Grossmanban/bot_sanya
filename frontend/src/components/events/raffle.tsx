@@ -5,7 +5,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Disc3, LoaderCircle, Megaphone, PartyPopper, RotateCcw, Volume2, VolumeX } from "lucide-react";
+import { Disc3, LoaderCircle, Megaphone, PartyPopper, RotateCcw, Trophy, Volume2, VolumeX } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { api, type LiveEvent, type RaffleState } from "@/lib/api";
@@ -310,7 +310,7 @@ function Raffle({ event, r, onChanged }: { event: LiveEvent; r: RaffleState; onC
           <Avatar user={{ name: r.winner!.name }} className="mx-auto mt-3 size-16 rounded-full text-xl" />
           <p className="mt-3 font-display text-2xl font-semibold break-words">{r.winner!.short_name}</p>
           {mine && <p className="mt-1 text-sm font-semibold text-go">Это вы! 🎉</p>}
-          {prize && <p className="mt-2 flex items-center justify-center gap-1.5 text-[15px] font-medium">🏆 {prize}</p>}
+          {prize && <p className="mt-2 flex items-center justify-center gap-1.5 text-[15px] font-medium"><Trophy className="size-4 shrink-0 text-wait" />{prize}</p>}
           <p className="mt-1 text-xs text-muted-foreground">Прокрут №{r.spins}</p>
           <Button variant="ghost" size="sm" className="press mt-2 rounded-xl text-muted-foreground"
                   onClick={() => { tapHaptic(); setPlay({ start: performance.now() }); }}>

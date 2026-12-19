@@ -3,7 +3,7 @@
 import { DateInput } from "@/components/ui/date-input";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, LoaderCircle, Plus, X } from "lucide-react";
+import { Check, Crown, LoaderCircle, Plus, Swords, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -152,7 +152,9 @@ function DuelCard({ duel, moneyMan, onDone }: { duel: Duel; moneyMan: boolean; o
         {duel.photo_url ? (
           <SafeThumb src={duel.photo_url} className="size-14 shrink-0 rounded-2xl bg-muted object-cover" />
         ) : (
-          <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-2xl bg-muted text-2xl">⚔️</span>
+          <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-2xl bg-muted">
+            <Swords className="size-6 text-muted-foreground" />
+          </span>
         )}
       </div>
 
@@ -162,7 +164,7 @@ function DuelCard({ duel, moneyMan, onDone }: { duel: Duel; moneyMan: boolean; o
             <div key={s.user_id} className={tile}>
               <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <span className="min-w-0 truncate">{s.name}</span>
-                {s.won && <span title="Победитель">👑</span>}
+                {s.won && <Crown className="size-3.5 shrink-0 text-go" aria-label="Победитель" />}
               </p>
               <p className={cn("mt-1 font-display text-2xl font-semibold tabular", s.won && "text-go")}>
                 {s.score} <span className="text-sm font-normal text-muted-foreground">шт.</span>

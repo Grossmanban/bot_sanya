@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Eye, EyeOff, LoaderCircle, Pencil, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Gift, LoaderCircle, Pencil, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,12 +28,14 @@ export const CHANGE_LABELS: Record<string, string> = {
   max_winners: "число победителей", max_attempts: "попытки", prize: "приз", prize_type: "тип приза",
 };
 
-/** The prize on the right of a card: a photo or a video that opens full screen, or a grey square with 🎁. */
+/** The prize on the right of a card: a photo or a video that opens full screen, or a grey square with a gift icon. */
 export function PrizeThumb({ url, kind, className }: { url: string | null | undefined; kind?: "photo" | "video" | null; className?: string }) {
   if (url && kind === "video") return <VideoThumb src={url} label="приз" className={cn("size-16 rounded-2xl", className)} />;
   if (url) return <PhotoThumb src={url} label="приз" className={cn("size-16 rounded-2xl", className)} />;
   return (
-    <span aria-hidden className={cn("grid size-16 shrink-0 place-items-center rounded-2xl bg-muted text-2xl", className)}>🎁</span>
+    <span aria-hidden className={cn("grid size-16 shrink-0 place-items-center rounded-2xl bg-muted", className)}>
+      <Gift className="size-7 text-muted-foreground" />
+    </span>
   );
 }
 

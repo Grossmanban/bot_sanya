@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { CalendarPlus, Check, Clock, Coins, MapPin, Moon, Pencil, RefreshCw, Send } from "lucide-react";
+import { CalendarDays, CalendarPlus, Check, Clock, Coins, MapPin, Moon, Pencil, RefreshCw, Send } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -140,7 +140,7 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
           </button>
         ))}
         <label className={cn(tab(other), "grid cursor-pointer place-items-center")}>
-          <span className="pointer-events-none truncate px-2">{other ? `📅 ${dayMonth(day)}` : "📅 Дата"}</span>
+          <span className="pointer-events-none flex items-center gap-1.5 px-2"><CalendarDays className="size-4 shrink-0" />{other ? dayMonth(day) : "Дата"}</span>
           <input type="date" aria-label="Распределение на другую дату" value={day}
                  onChange={(e) => { if (e.target.value) { tapHaptic(); setDay(e.target.value); } }}
                  className="absolute inset-0 cursor-pointer opacity-0" />

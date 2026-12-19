@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Ban, Check, ChevronRight, Coins, EyeOff, LoaderCircle, MessageCircle, Pause, Play, Wallet, X } from "lucide-react";
+import { Ban, Check, ChevronRight, Coins, EyeOff, LoaderCircle, Megaphone, MessageCircle, Pause, Play, Wallet, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -981,7 +981,7 @@ function Reminder() {
     <>
       <Button variant="secondary" className="press h-11 w-full rounded-2xl font-semibold" disabled={!!busy}
               onClick={async () => setPreview(await api.admin.reminderPreview())}>
-        📢 Напомнить о заполнении
+        {busy ? <LoaderCircle className="animate-spin" /> : <Megaphone className="size-4" />} Напомнить о заполнении
       </Button>
       <AlertDialog open={!!preview} onOpenChange={(o) => !o && setPreview(null)}>
         <AlertDialogContent className="rounded-3xl">

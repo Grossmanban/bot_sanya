@@ -160,7 +160,7 @@ function Home({ s, go, onChanged, sources }: {
                       <span className="min-w-0 flex-1 text-sm">
                         Задача №{t.id}
                         {t.status === "check" && <span className="font-semibold text-wait"> · требует проверки</span>}
-                        <span className="block truncate text-xs text-muted-foreground">{(t.detail ?? []).map((d) => d.title).join(" · ")}</span>
+                        <span className="block line-clamp-2 text-xs text-muted-foreground">{(t.detail ?? []).map((d) => d.title).join(" · ")}</span>
                       </span>
                       <span className="text-sm font-semibold tabular">{rub(t.left)}</span>
                     </button>
@@ -176,8 +176,8 @@ function Home({ s, go, onChanged, sources }: {
                 <li key={op.id} className="flex items-center gap-3 px-5 py-2.5 md:px-6">
                   <span className={cn("size-2 shrink-0 rounded-full", CATEGORY_DOT[op.category])} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm">{opLine(op).title}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{opLine(op).note}</span>
+                    <span className="block break-words text-sm">{opLine(op).title}</span>
+                    <span className="block line-clamp-2 text-xs text-muted-foreground">{opLine(op).note}</span>
                   </span>
                   <span className={cn("text-sm font-semibold tabular", op.delta > 0 ? "text-go" : "text-cancel")}>
                     {op.delta > 0 ? "+" : "−"}{rub(Math.abs(op.delta))}

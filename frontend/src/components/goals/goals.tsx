@@ -3,7 +3,7 @@
 import { DateInput } from "@/components/ui/date-input";
 
 import { useState } from "react";
-import { Ban, CircleCheck, LoaderCircle, Plus, Target, TrendingUp, Users } from "lucide-react";
+import { Ban, CircleCheck, LoaderCircle, Plus, Target, TrendingUp, Trophy, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -85,7 +85,7 @@ export function MyGoals() {
                   {g.kind === "point" ? ` · сегодня на точке ${g.participants.length}`
                     : g.mode === "shared" && g.kind !== "personal" ? ` · общая норма, ${g.participants.length} ${plural(g.participants.length, "участник", "участника", "участников")}` : ""}
                 </p>
-                {prizeText(g) && <p className="mt-1 text-sm">🏆 {prizeText(g)}</p>}
+                {prizeText(g) && <p className="mt-1 flex items-center gap-1.5 text-sm"><Trophy className="size-4 shrink-0 text-wait" />{prizeText(g)}</p>}
               </div>
               {(g.prize || g.prize_type || g.prize_photo_url) && <PrizeThumb url={g.prize_photo_url} className="size-14" />}
               {!g.joined && !g.my_annulled && g.status === "active" && (g.kind === "team" || g.kind === "network") && (
@@ -176,8 +176,8 @@ function GoalCard({ goal: g, me, types, days, onDone }: { goal: Goal; me: User; 
             {g.kind !== "personal" && g.kind !== "point" ? ` · ${g.mode === "shared" ? "общая норма" : "норма каждому"}` : ""}
           </p>
           {(prize || note) && (
-            <p className="mt-1 text-xs font-semibold text-muted-foreground">
-              {prize && `🏆 ${prize}`}{prize && note ? " · " : ""}{note && <span className="text-wait">{note}</span>}
+            <p className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+              {prize && <><Trophy className="size-3.5 shrink-0 text-wait" />{prize}</>}{prize && note ? " · " : ""}{note && <span className="text-wait">{note}</span>}
             </p>
           )}
         </div>

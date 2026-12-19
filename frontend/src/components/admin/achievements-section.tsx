@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, LoaderCircle, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronRight, LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -57,7 +57,7 @@ export function AchievementsSection({ isOwner, onChanged }: { isOwner: boolean; 
         </p>
       </div>
 
-      {pending.length === 0 && <p className="rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift">✅ Новых заявок нет.</p>}
+      {pending.length === 0 && <p className="flex items-center gap-2 rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift"><Check className="size-4 shrink-0 text-go" /> Новых заявок нет.</p>}
       {pending.map((c) => (
         <div key={c.id} className="row-in space-y-3 rounded-2xl bg-card p-4 shadow-lift">
           <div className="flex items-start justify-between gap-3">

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, CircleCheck, Crown, Flag, Target } from "lucide-react";
+import { ChevronDown, CircleCheck, Crown, Flag, Target, Trophy } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Goal, type LiveEvent } from "@/lib/api";
 import { dayMonth } from "@/lib/format";
@@ -62,7 +62,7 @@ function ArchivedEvent({ event: e }: { event: LiveEvent }) {
       </button>
       {open && (
         <div className="row-in space-y-3 border-t px-5 pt-4 pb-5">
-          {prizeText(e) && <p className="text-sm">🏆 {prizeText(e)}</p>}
+          {prizeText(e) && <p className="flex items-center gap-1.5 text-sm"><Trophy className="size-4 shrink-0 text-wait" />{prizeText(e)}</p>}
           {e.leaderboard.length ? <Leaderboard event={e} /> : <p className="text-sm text-muted-foreground">Заявок не было.</p>}
         </div>
       )}
@@ -81,7 +81,7 @@ function ArchivedGoal({ goal: g }: { goal: Goal }) {
           <p className="text-xs text-muted-foreground">
             {dayMonth(g.date_from)} – {dayMonth(g.date_to)} · {g.done ? `выполнена${g.completed_at ? ` ${ddmm(g.completed_at)}` : ""}` : "не выполнена"}
           </p>
-          {prizeText(g) && <p className="mt-1 text-sm">🏆 {prizeText(g)}</p>}
+          {prizeText(g) && <p className="mt-1 flex items-center gap-1.5 text-sm"><Trophy className="size-4 shrink-0 text-wait" />{prizeText(g)}</p>}
         </div>
         {(g.prize || g.prize_type || g.prize_photo_url) && <PrizeThumb url={g.prize_photo_url} className="size-12" />}
       </div>

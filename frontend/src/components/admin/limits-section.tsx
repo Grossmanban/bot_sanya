@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, LoaderCircle } from "lucide-react";
+import { Check, ChevronRight, LoaderCircle, MessageSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { api, type AdminLimitRequest } from "@/lib/api";
@@ -54,7 +54,7 @@ export function LimitsSection({ onChanged }: { onChanged: () => void }) {
       </div>
 
       {pending.length === 0 && (
-        <p className="rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift">✅ Новых запросов нет.</p>
+        <p className="flex items-center gap-2 rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-lift"><Check className="size-4 shrink-0 text-go" /> Новых запросов нет.</p>
       )}
 
       {pending.map((r) => (
@@ -75,7 +75,7 @@ export function LimitsSection({ onChanged }: { onChanged: () => void }) {
             <div><p className="text-xs text-muted-foreground">Запрошено</p><p className="font-semibold tabular">{num(r.reserved)}</p></div>
             <div><p className="text-xs text-muted-foreground">Доступно</p><p className="font-semibold tabular">{num(r.available)}</p></div>
           </div>
-          {r.comment && <p className="rounded-xl bg-muted/60 px-3 py-2 text-sm">💬 {r.comment}</p>}
+          {r.comment && <p className="flex items-start gap-2 rounded-xl bg-muted/60 px-3 py-2 text-sm"><MessageSquare className="mt-0.5 size-4 shrink-0 text-muted-foreground" />{r.comment}</p>}
           <div className="flex gap-2">
             <Button className="press h-11 flex-1 rounded-xl font-semibold" disabled={!!busy}
                     onClick={() => decide(r, true, null)}>
@@ -112,7 +112,7 @@ export function LimitsSection({ onChanged }: { onChanged: () => void }) {
                     {r.decided_by_name ? ` · решил(а): ${r.decided_by_name}` : ""}
                     {r.decided_at ? ` · ${r.decided_at.slice(0, 16).replace("T", " ")}` : ""}
                   </p>
-                  {r.comment && <p className="text-muted-foreground">💬 {r.comment}</p>}
+                  {r.comment && <p className="flex items-start gap-1.5 text-muted-foreground"><MessageSquare className="mt-0.5 size-3.5 shrink-0" />{r.comment}</p>}
                   {r.decision_reason && <p className="text-cancel">Причина: {r.decision_reason}</p>}
                 </li>
               ))}

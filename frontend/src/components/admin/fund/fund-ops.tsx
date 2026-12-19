@@ -236,8 +236,8 @@ export function FundOps({ enabled, onChanged, onExport }: { enabled: boolean; on
                 <button onClick={() => setPicked(op)} className="press flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-muted/50 md:px-6">
                   <span className={cn("size-2.5 shrink-0 rounded-full", CATEGORY_DOT[op.category])} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{opLine(op).title}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{opLine(op).note}</span>
+                    <span className="block break-words text-sm font-medium">{opLine(op).title}</span>
+                    <span className="block line-clamp-2 text-xs text-muted-foreground">{opLine(op).note}</span>
                   </span>
                   <Money n={op.delta} className="text-sm font-semibold" />
                 </button>
