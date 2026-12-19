@@ -62,11 +62,10 @@ export function usePending(enabled: boolean): ReportCounts | null {
 export const SECTION_COUNTS: Record<string, (keyof ReportCounts)[]> = {
   reports: ["review", "no_show"],
   discipline: ["violations"],
-  actual: ["actual_missing", "actual_overdue"],
-  penalties: ["fines_pending", "fines_draft"],
   onboarding: ["onboarding_new", "internship_review", "training_requests"],
   team: ["registrations", "profile_changes", "contact_changes", "payment_changes"],
-  day: ["urgent", "unmarked"],
+  // 19.12 (объединение E): «Факт дня» вошёл в «День» — счётчик общий
+  day: ["urgent", "unmarked", "actual_missing", "actual_overdue"],
   limits: ["limit_requests"],
   ladder: ["ladder_promotions", "ladder_demotions"],
   achievements: ["achievement_claims"],
@@ -74,6 +73,8 @@ export const SECTION_COUNTS: Record<string, (keyof ReportCounts)[]> = {
   events: ["events_pending"],
   duels: ["duels_pending"],
   networks: ["no_network"],
+  // 19.12 (объединение F): «Финансы» (журнал штрафов) вошли в раздел «Финансы» (payouts) — счётчик общий
+  payouts: ["fines_pending", "fines_draft"],
   // 19.12 (объединение C): «Алиса» и «Яндекс Плюс» — один раздел «Продукты», счётчик общий
   products: ["alice_moderation", "alice_failed", "plus_moderation", "plus_failed"],
 };

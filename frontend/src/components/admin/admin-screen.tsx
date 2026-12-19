@@ -5,7 +5,7 @@ import { DateInput } from "@/components/ui/date-input";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import {
-  CalendarCheck, CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
+  CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
   Lock, MapPin, Megaphone, PhoneCall, PiggyBank, RefreshCw, Search, Settings, Swords, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
@@ -73,31 +73,28 @@ const CollectionsSection = dynamic(() => import("./collections/collections-secti
 const SubscriptionsSection = dynamic(() => import("./subscriptions/subscriptions-section").then((m) => m.SubscriptionsSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 const SubscriptionDeliverySection = dynamic(() => import("./subscriptions/subscription-delivery").then((m) => m.SubscriptionDeliverySection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
-type Section = "calllist" | "decisions" | "manuals" | "products" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "collections" | "subscriptions" | "subscription-delivery" | "networks" | "raspred" | "assign" | "limits" | "ladder" | "lp" | "achievements" | "instructors" | "reports" | "analytics" | "actual" | "day" | "stats" | "penalties" | "team" | "points" | "broadcast" | "settings";
+type Section = "calllist" | "decisions" | "manuals" | "products" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "collections" | "subscriptions" | "subscription-delivery" | "networks" | "assign" | "limits" | "ladder" | "achievements" | "instructors" | "reports" | "analytics" | "day" | "team" | "broadcast" | "settings";
 // need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
 const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   { id: "decisions", label: "Решения", need: "review" },
-  { id: "raspred", label: "Распред", need: "raspred" },
-  // 19.11: «Распределение по точкам» — managers for their people, the grant holder for everyone
-  { id: "assign", label: "Распределение", need: "assign_points" },
+  // 19.12 (ТЗ улучшения §2, объединение A): «Распред» + «Распределение по точкам» + «Точки» → «Распределение» с вкладками
+  { id: "assign", label: "Распределение", need: "raspred" },
   // 01.12: team daily limits — the exception requests; 19.12: решают владелец/админ и руководитель сети (schedule)
   { id: "limits", label: "Лимиты", need: "schedule" },
-  // 01.12 LADDER: career statuses (owners/admins) and the LP ledger (owners/admins/trainers + the lp_manage grant)
+  // 01.12 LADDER; 19.12 (объединение B): «LADDER» (статусы) + «LP» (журнал) → «LADDER» с вкладками по правам
   { id: "ladder", label: "LADDER", need: "ladder" },
-  { id: "lp", label: "LP", need: "lp" },
   { id: "achievements", label: "Достижения", need: "achievement_confirm" },
   // 16.12 (ТЗ заказчика): заявки на инструкторство решает только владелец (право roles)
   { id: "instructors", label: "Заявки на инструкторство", need: "roles" },
   { id: "onboarding", label: "Онбординг", need: "registrations" },
   { id: "reports", label: "Отчёты", need: "review" },
+  // 19.12 (объединение D): «Аналитика» + «Статистика» → «Аналитика» с вкладками
   { id: "analytics", label: "Аналитика", need: "analytics" },
   { id: "discipline", label: "Дисциплина", need: "review" },
-  { id: "actual", label: "Факт дня", need: "global_actual" },
+  // 19.12 (объединение E): «День» + «Факт дня» → «День» с вкладками (факт — у владельца, право global_actual)
   { id: "day", label: "День", need: "schedule" },
-  // 10.12: «Статистика» instead of «Отчёт» — beside «Отчёты» (the shift reports) the two pills read as one
-  { id: "stats", label: "Статистика", need: "review" },
-  { id: "penalties", label: "Финансы", need: "review" },
-  { id: "payouts", label: "Выплаты", need: "money" },
+  // 19.12 (объединение F): «Выплаты» + «Финансы» (журнал штрафов) → «Финансы» с вкладками (выплаты — у владельца)
+  { id: "payouts", label: "Финансы", need: "money" },
   // 11.12 (ТЗ финансовой системы): «Фонд» — the owner's closed finance section; only the owner holds «finance»
   { id: "fund", label: "Фонд", need: "finance" },
   // 11.12 (этап 3 фонда): «Сборы» — командные сборы и платные мероприятия, только владелец
@@ -114,7 +111,6 @@ const SECTIONS: { id: Section; label: string; need: Capability }[] = [
   // 10.12: «Дуэли» — one employee against another by consent; managers for their people, employees by the toggles
   { id: "duels", label: "Дуэли", need: "duels" },
   { id: "networks", label: "Сети", need: "registrations" },
-  { id: "points", label: "Точки", need: "points" },
   // 19.12 (ТЗ улучшения §2): «Алиса» и «Яндекс Плюс» объединены в один раздел «Продукты» с переключателем товара
   { id: "products", label: "Продукты", need: "alice" },
   { id: "manuals", label: "Методички", need: "manuals" },
@@ -129,11 +125,11 @@ type Group = "decisions" | "people" | "shifts" | "money" | "career" | "products"
 const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
   { id: "decisions", label: "Решения", sections: ["decisions"] },
   { id: "people", label: "Люди", sections: ["team", "calllist", "onboarding", "groups", "access", "instructors"] },
-  { id: "shifts", label: "Смены", sections: ["raspred", "assign", "limits", "day", "reports", "discipline", "actual", "stats", "analytics"] },
-  { id: "money", label: "Деньги", sections: ["penalties", "payouts", "fund", "collections", "subscriptions", "subscription-delivery"] },
-  { id: "career", label: "Карьера", sections: ["ladder", "lp", "achievements"] },
+  { id: "shifts", label: "Смены", sections: ["assign", "limits", "day", "reports", "discipline", "analytics"] },
+  { id: "money", label: "Деньги", sections: ["payouts", "fund", "collections", "subscriptions", "subscription-delivery"] },
+  { id: "career", label: "Карьера", sections: ["ladder", "achievements"] },
   { id: "products", label: "Продукты", sections: ["products", "manuals", "goals", "events", "duels"] },
-  { id: "comms", label: "Связь и настройки", sections: ["broadcast", "points", "networks", "settings"] },
+  { id: "comms", label: "Связь и настройки", sections: ["broadcast", "networks", "settings"] },
 ];
 // 18.12 (ТЗ онбординга §16): any of the five onboarding rights opens «Онбординг» (what is inside depends on the right)
 const ONBOARDING: Capability[] = ["registrations", "candidates_view", "training_assign", "training_waves", "training_confirm"];
@@ -166,6 +162,113 @@ function ProductsSection() {
   );
 }
 
+/** 19.12 (ТЗ улучшения §2): единая полоса вкладок объединённого раздела — один стиль с переключателем «Продукты». */
+function TabStrip<T extends string>({ tabs, active, onPick }: {
+  tabs: readonly (readonly [T, string])[]; active: T; onPick: (t: T) => void;
+}) {
+  if (tabs.length <= 1) return null;
+  return (
+    <div className="flex flex-wrap gap-1 rounded-2xl bg-muted p-1">
+      {tabs.map(([id, label]) => (
+        <button key={id} type="button" onClick={() => { tapHaptic(); onPick(id); }} aria-pressed={active === id}
+                className={cn("press h-9 flex-1 rounded-xl px-3 text-sm font-semibold transition-colors duration-200",
+                  active === id ? "bg-card text-foreground shadow-lift" : "text-muted-foreground hover:text-foreground")}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Объединение A: «Распред» + «Распределение по точкам» + «Точки» → «Распределение» с вкладками по правам. */
+function DistributionSection({ version, me, onEdit, caps }: { version: number; me: User; onEdit: EditFn; caps: Capability[] }) {
+  const tabs = [
+    ...(caps.includes("raspred") ? [["days", "По дням"] as const] : []),
+    ...(caps.includes("assign_points") ? [["assign", "По точкам"] as const] : []),
+    ...(caps.includes("points") ? [["catalog", "Точки"] as const] : []),
+  ];
+  const [tab, setTab] = useState<string>("days");
+  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "days");
+  return (
+    <div className="space-y-4">
+      <TabStrip tabs={tabs} active={active} onPick={setTab} />
+      {active === "days" && <RaspredSection version={version} onEdit={onEdit} />}
+      {active === "assign" && <AssignSection version={version} me={me} onEdit={onEdit} />}
+      {active === "catalog" && <PointsSection />}
+    </div>
+  );
+}
+
+/** Объединение B: «LADDER» (статусы) + «LP» (журнал) → «LADDER» с вкладками по правам (тренер видит только LP). */
+function CareerSection({ me, caps, onChanged }: { me: User; caps: Capability[]; onChanged: () => void }) {
+  const canLadder = caps.includes("ladder");
+  const canLp = caps.includes("lp") || !!me.grants?.includes("lp_manage");
+  const tabs = [
+    ...(canLadder ? [["status", "Статусы"] as const] : []),
+    ...(canLp ? [["lp", "LP"] as const] : []),
+  ];
+  const [tab, setTab] = useState<string>(canLadder ? "status" : "lp");
+  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "status");
+  return (
+    <div className="space-y-4">
+      <TabStrip tabs={tabs} active={active} onPick={setTab} />
+      {active === "status" && <LadderSection isOwner={!!me.is_owner} onChanged={onChanged} />}
+      {active === "lp" && <LpSection me={me} isOwner={!!me.is_owner} onChanged={onChanged} />}
+    </div>
+  );
+}
+
+/** Объединение D: «Аналитика» + «Статистика» → «Аналитика» с вкладками (обе — у персонала). */
+function AnalyticsTabs({ version, onEdit, caps }: { version: number; onEdit: EditFn; caps: Capability[] }) {
+  const tabs = [
+    ...(caps.includes("analytics") ? [["analytics", "Аналитика"] as const] : []),
+    ...(caps.includes("review") ? [["stats", "Статистика"] as const] : []),
+  ];
+  const [tab, setTab] = useState<string>("analytics");
+  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "analytics");
+  return (
+    <div className="space-y-4">
+      <TabStrip tabs={tabs} active={active} onPick={setTab} />
+      {active === "analytics" && <AnalyticsSection />}
+      {active === "stats" && <StatsSection version={version} onEdit={onEdit} />}
+    </div>
+  );
+}
+
+/** Объединение E: «День» + «Факт дня» → «День» с вкладками План/Факт (факт — у владельца, право global_actual). */
+function DayTabs({ version, onEdit, caps, onChanged }: { version: number; onEdit: EditFn; caps: Capability[]; onChanged: () => void }) {
+  const tabs = [
+    ["day", "День"] as const,
+    ...(caps.includes("global_actual") ? [["actual", "Факт дня"] as const] : []),
+  ];
+  const [tab, setTab] = useState<string>("day");
+  const active = tabs.some((t) => t[0] === tab) ? tab : "day";
+  return (
+    <div className="space-y-4">
+      <TabStrip tabs={tabs} active={active} onPick={setTab} />
+      {active === "day" && <DaySection version={version} onEdit={onEdit} />}
+      {active === "actual" && <DayActualSection onChanged={onChanged} />}
+    </div>
+  );
+}
+
+/** Объединение F: «Выплаты» + «Финансы» (журнал штрафов) → «Финансы» с вкладками (выплаты — у владельца, право money). */
+function MoneyTabs({ caps, onChanged }: { caps: Capability[]; onChanged: () => void }) {
+  const tabs = [
+    ...(caps.includes("money") ? [["payouts", "Выплаты"] as const] : []),
+    ...(caps.includes("review") ? [["penalties", "Штрафы"] as const] : []),
+  ];
+  const [tab, setTab] = useState<string>(caps.includes("money") ? "payouts" : "penalties");
+  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "penalties");
+  return (
+    <div className="space-y-4">
+      <TabStrip tabs={tabs} active={active} onPick={setTab} />
+      {active === "payouts" && <PayoutsSection />}
+      {active === "penalties" && <FinanceSection onChanged={onChanged} />}
+    </div>
+  );
+}
+
 export function AdminScreen({ me, caps, network, manageable = [], productsEnabled = false, home = 0, tabLabel = "Админ" }: {
   me: User; caps: Capability[]; network?: string | null; manageable?: Product[]; productsEnabled?: boolean;
   /** 10.12: counts the second taps on the open staff tab; `tabLabel` — its name in the bottom menu («Админ», «Тренер») */
@@ -175,7 +278,11 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   const sections = SECTIONS.filter((s) => (s.id === "products" && !productsEnabled) ? false
     : (s.id === "decisions" ? DECIDES.some((c) => caps.includes(c))
       : s.id === "onboarding" ? ONBOARDING.some((c) => caps.includes(c))
-      : s.id === "lp" ? (caps.includes("lp") || !!me.grants?.includes("lp_manage"))
+      // 19.12 (объединения A/B/D/F): раздел виден, если есть право хотя бы одной вкладки
+      : s.id === "ladder" ? (caps.includes("ladder") || caps.includes("lp") || !!me.grants?.includes("lp_manage"))
+      : s.id === "assign" ? (caps.includes("raspred") || caps.includes("assign_points") || caps.includes("points"))
+      : s.id === "analytics" ? (caps.includes("analytics") || caps.includes("review"))
+      : s.id === "payouts" ? (caps.includes("money") || caps.includes("review"))
       : caps.includes(s.need)));
   const visible = new Set(sections.map((s) => s.id));
   const groups = GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => visible.has(s)) }))
@@ -253,25 +360,20 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
     switch (id) {
       case "decisions": return <DecisionsSection counts={counts} visible={visible} onOpen={setSection} tabLabel={tabLabel}
                                                  me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
-      case "raspred": return <RaspredSection version={version} onEdit={setEditing} />;
-      case "assign": return <AssignSection version={version} me={me} onEdit={setEditing} />;
+      case "assign": return <DistributionSection version={version} me={me} onEdit={setEditing} caps={caps} />;
       case "limits": return <LimitsSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "ladder": return <LadderSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
-      case "lp": return <LpSection me={me} isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
+      case "ladder": return <CareerSection me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
       case "achievements": return <AchievementsSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
       case "instructors": return <InstructorRequestsSection onChanged={() => setVersion((v) => v + 1)} />;
       case "onboarding": return <OnboardingSection me={me} />;
       case "reports": return <ReportsSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "analytics": return <AnalyticsSection />;
+      case "analytics": return <AnalyticsTabs version={version} onEdit={setEditing} caps={caps} />;
       case "discipline": return <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "actual": return <DayActualSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "day": return <DaySection version={version} onEdit={setEditing} />;
-      case "stats": return <StatsSection version={version} onEdit={setEditing} />;
-      case "penalties": return <FinanceSection onChanged={() => setVersion((v) => v + 1)} />;
+      case "day": return <DayTabs version={version} onEdit={setEditing} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
       case "team": return <TeamSection me={me} caps={caps} network={network} />;
       case "calllist": return <CallListSection me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
       case "networks": return <NetworksSection />;
-      case "payouts": return <PayoutsSection />;
+      case "payouts": return <MoneyTabs caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
       case "fund": return <FundSection />;
       case "collections": return <CollectionsSection onOpenFund={() => setSection("fund")} />;
       case "subscriptions": return <SubscriptionsSection productsEnabled={productsEnabled} />;
@@ -279,7 +381,6 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "goals": return <GoalsSection me={me} />;
       case "events": return <EventsAdmin me={me} />;
       case "duels": return <DuelsAdmin me={me} />;
-      case "points": return <PointsSection />;
       case "access": return <AccessSection />;
       case "groups": return <GroupsSection />;
       case "products": return <ProductsSection />;
@@ -390,10 +491,10 @@ function Count({ n, active, red }: { n: number; active: boolean; red: boolean })
 // 09.12: the icons of the sections on the manager's home — the waiting decisions and the short way to the main ones
 const SECTION_ICON: Partial<Record<Section, LucideIcon>> = {
   team: Users, calllist: PhoneCall, onboarding: GraduationCap, reports: FileText, discipline: TriangleAlert, day: CalendarDays,
-  actual: CalendarCheck, limits: Lock, payouts: Wallet, penalties: Wallet, events: Trophy, goals: Target, duels: Swords,
+  limits: Lock, payouts: Wallet, events: Trophy, goals: Target, duels: Swords,
   assign: MapPin, analytics: TrendingUp, broadcast: Megaphone, settings: Settings, fund: PiggyBank,
 };
-const SHORT: Partial<Record<Section, string>> = { assign: "Точки", analytics: "Аналитика", broadcast: "Рассылка", settings: "Настройки" };
+const SHORT: Partial<Record<Section, string>> = { assign: "Распред", analytics: "Аналитика", broadcast: "Рассылка", settings: "Настройки" };
 /** 11.12: «Фонд» — the owner's money; the tile shows only to the owner (the section is closed to the rest) */
 const HOME: Section[] = ["team", "calllist", "assign", "day", "reports", "payouts", "fund", "analytics", "broadcast", "settings"];
 const EMOJI = /^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+\s*/u;

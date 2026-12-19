@@ -30,7 +30,7 @@ import {
 export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
   onOpenFund?: () => void;
   /** 19.12 (ТЗ редизайна): быстрые переходы в смежные разделы из описаний настроек */
-  onNavigate?: (section: "points" | "limits" | "ladder" | "assign") => void;
+  onNavigate?: (section: "limits" | "ladder" | "assign") => void;
   /** реальная роль зрителя для предпросмотра шапки (не захардкоженный «Администратор») */
   roleTitle?: string;
 }) {
@@ -339,7 +339,7 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
                         : "Оценки точкам по дням недели ставите вы в «Точки» — статистика подсказывает. С тумблером их ставит система сама, а ваши ждут."}
                       onChange={(v) => set({ points_auto_rating: v })} />
             </Rows>
-            <NavButton label="Открыть «Точки»" onClick={onNavigate && (() => onNavigate("points"))} />
+            <NavButton label="Открыть «Точки» в «Распределении»" onClick={onNavigate && (() => onNavigate("assign"))} />
           </Block>
           <Extra open={isExtra("work")} onToggle={() => toggleExtra("work")}>
             <A k="analytics_tolerance_hours">
