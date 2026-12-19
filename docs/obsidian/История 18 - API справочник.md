@@ -6,6 +6,8 @@
 
 ## История изменений
 
+- 2026-12-19 — ТЗ 19.12: `volume_summary` в `GET /api/admin/day`, `/api/admin/raspred*`, `/api/admin/assign` (`limits.summary_for_ids`, сфера тренера + `team_requested/team_done`); pct-поля и `pending_fact`/`people` в днях недели, `week.pct_done`; руководитель получает цифры дней и при `team_limits_enabled=0`.
+
 - 2026-12-19 — аудит 18.12: `POST /api/admin/day-actuals/since` (граница факта дня, раньше маршрута `{day}`), поле `since` в `GET /api/admin/day-actuals`; `manager_tg` в карточке онбординга (`training._placement`) — «Руководитель» открывает профиль в Telegram.
 
 - 2026-12-18 — слияние финансов ТЗ 11.12 (этапы 2–7): добавлены маршруты модулей/режимов фонда, `POST /api/admin/finance/tasks/{id}/check`, `GET /api/admin/finance/analytics` и `export` (`report`), сборы (`/api/admin/finance/collections`, `/api/collections`), подписки (`/api/admin/finance/subscriptions`, `/api/subscriptions`, `/api/admin/subscription-delivery`).

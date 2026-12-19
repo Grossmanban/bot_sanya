@@ -35,6 +35,7 @@ import { readSession, rememberScroll, scrollTop, useScrollMemory, writeSession }
 import { Pane, usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
 import { DayLanes, DayTrack, type Lane } from "../day-line";
+import { DayVolumeCard } from "../schedule/limits-hero";
 import { AdminShiftSheet, type EditableShift } from "./admin-shift-sheet";
 import { TeamSection, MemberSheet } from "./team-section";
 import { Avatar } from "../avatar";
@@ -623,6 +624,12 @@ function RaspredSection({ version, onEdit }: { version: number; onEdit: EditFn }
             <RefreshCw className={cn("size-4", loading && "animate-spin")} />
           </button>
         </div>
+        {/* 19.12 (ТЗ индикации): единая карточка объёма дня; у тренера — его сферы с командным лимитом */}
+        {data.volume_summary && (
+          <DayVolumeCard v={data.volume_summary} dateIso={data.date} className="mt-4"
+                         mode={data.date < today ? "past" : data.date === today ? "today" : "future"}
+                         scope={data.volume_summary.team_requested != null ? "network" : "team"} />
+        )}
         {data.rows.length > 0 && (
           <div className="mt-5">
             <DayLanes lanes={lanesFrom(data.rows)} />
@@ -730,6 +737,12 @@ function DaySection({ version, onEdit }: { version: number; onEdit: EditFn }) {
         <p className="mt-1 text-[15px] text-muted-foreground">
           {data ? `Выходят ${data.total_count} ${plural(data.total_count, "человек", "человека", "человек")}, ${data.total_volume} шт.` : " "}
         </p>
+        {/* 19.12 (ТЗ индикации): единая карточка объёма дня под заголовком даты */}
+        {data?.volume_summary && data.date === day && (
+          <DayVolumeCard v={data.volume_summary} dateIso={day} className="mt-4"
+                         mode={day < serverToday ? "past" : day === serverToday ? "today" : "future"}
+                         scope={data.volume_summary.team_requested != null ? "network" : "team"} />
+        )}
         {/* today and tomorrow are in the panel above; any other day — its own list here */}
         {data && data.date === day && !isNear && data.unmarked.length > 0 && (
           <div className="mt-5"><UnmarkedList data={data} onDone={refresh} /></div>

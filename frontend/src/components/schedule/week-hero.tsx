@@ -184,6 +184,14 @@ export function WeekHero({ week, offset, setOffset, selected, onPick, due, onRep
               <span className="size-2 shrink-0 rounded-full" style={{ background: LIMITS.mint }} />
               Сделано <b className="font-semibold text-hero-foreground tabular">{done == null ? "скрыто" : num(done)}</b>
             </span>
+            {/* 19.12 (ТЗ индикации, §5.3): процент выполнения недели рядом с лимитом, тем же цветовым правилом */}
+            {info?.week?.pct_done != null && (
+              <span className="flex items-center gap-1 font-semibold tabular"
+                    style={{ color: info.week.pct_done >= 95 ? LIMITS.mint : info.week.pct_done >= 80 ? LIMITS.amber : undefined }}>
+                {info.week.pct_done >= 95 && <Check className="size-3.5" strokeWidth={3} />}
+                Выполнено {info.week.pct_done}%
+              </span>
+            )}
             {limit != null && limit > 0 && (done ?? 0) >= limit && (
               <span className="pop ml-auto flex items-center gap-1 font-semibold" style={{ color: LIMITS.mint }}>
                 <Check className="size-3.5" strokeWidth={3} /> Неделя выполнена

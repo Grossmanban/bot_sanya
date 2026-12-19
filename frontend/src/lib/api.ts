@@ -1333,6 +1333,8 @@ export interface UnmarkedPerson {
 export interface AdminDay {
   date: string; items: AdminShift[]; total_count: number; total_volume: number; unmarked: UnmarkedPerson[];
   can_mark: boolean;
+  /** 19.12 (ТЗ индикации): единая сводка объёма дня (у тренера — его сферы + командный лимит) */
+  volume_summary?: DayVolumeSummary | null;
   /** ТЗ 29.10 §5.3: the project's today / tomorrow (its time zone) */
   today?: string; tomorrow?: string;
   /** ТЗ 29.10 §6: «Оштрафовать» allowed for this day (today — at once, tomorrow — after the deadline) */
@@ -1544,6 +1546,8 @@ export interface LocationBonus {
 export interface AssignDay {
   date: string;
   weekday: number;
+  /** 19.12 (ТЗ индикации): единая сводка объёма дня */
+  volume_summary?: DayVolumeSummary | null;
   /** 11.12: capacity_today — the limit of this very weekday; rating — the one in force on it; auto_rating — the system rates */
   points: (Point & { bonus_today: (PointBonus & { weekday_ok: boolean }) | null; taken: number;
                     /** 16.12 (ТЗ, уточнение владельца): сумма запрошенных объёмов людей точки за дату (план) */
@@ -1636,6 +1640,23 @@ export interface LimitRequest {
   used: boolean;
 }
 
+/** 19.12 (ТЗ индикации объёма дня): единая сводка дня — «Запрошено / Сделано / Лимит / %».
+ *  У тренера/инструктора в админке requested/done/pct_done — его сферы, limit — командный,
+ *  team_requested/team_done — справка «вся команда». */
+export interface DayVolumeSummary {
+  requested: number;
+  done: number;
+  pending_fact: number;
+  people: number;
+  limit: number | null;
+  available: number | null;
+  over: number;
+  pct_done: number | null;
+  pct_fill: number | null;
+  team_requested?: number;
+  team_done?: number;
+}
+
 export interface LimitDay {
   date: string;
   weekday: number;
@@ -1646,6 +1667,11 @@ export interface LimitDay {
   done: number | null;
   /** staff only: reserved over the limit after it was lowered */
   over: number | null;
+  /** 19.12: проценты и факт на проверке считает сервер, клиент не пересчитывает */
+  pct_done?: number | null;
+  pct_fill?: number | null;
+  pending_fact?: number | null;
+  people?: number | null;
   state: "open" | "low" | "full" | "done" | "requested" | "allowed" | "rejected";
   my_request: LimitRequest | null;
 }
@@ -1656,7 +1682,7 @@ export interface LimitsInfo {
   is_staff?: boolean;
   /** 11.12: the personal «показывать объём прошлых дней» toggle of the viewing user */
   show_history?: boolean;
-  week?: { done: number | null; requested: number | null; limit: number | null };
+  week?: { done: number | null; requested: number | null; limit: number | null; pct_done?: number | null };
   days?: LimitDay[];
 }
 
@@ -1795,6 +1821,8 @@ export interface Raspred {
     /** a trainee's training shift */ trainee?: boolean }[];
   total_count: number;
   total_volume: number;
+  /** 19.12 (ТЗ индикации): единая сводка объёма дня */
+  volume_summary?: DayVolumeSummary | null;
   text: string;
 }
 

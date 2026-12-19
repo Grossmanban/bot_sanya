@@ -15,13 +15,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
-import { api, type Day, type LastShift, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
+import { api, isStaff, type Day, type LastShift, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
 import { STATUS_META, WEEKDAYS, bonusText, dayMonth, dayState, parseDay, rub, timeRange, weekdaysText } from "@/lib/format";
 import { readLocal, useAction, writeLocal } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { DayLanes, type Lane } from "../day-line";
 import { initialForm, prefillFrom, ShiftForm, validateForm, type FormState } from "./shift-form";
-import { LimitLine } from "./limits-hero";
+import { DayVolumeCard, summaryOfDay } from "./limits-hero";
 import { RequestSheet } from "./request-sheet";
 import { ReportBlock } from "../report/report-block";
 
@@ -237,7 +237,12 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
         </div>
       )}
 
-      {limit && !shift && !gate && <LimitLine limit={limit} going={day.colleagues.length} />}
+      {/* 19.12 (ТЗ индикации): карточка объёма дня — ВСЕГДА, в том числе когда зритель сам записан на день
+          и когда день заполнен; сотруднику с выключенными цифрами — компактный статус ниже (gate) */}
+      {limit && (isStaff(user) || limit.reserved != null || limit.done != null || limit.limit != null) && (
+        <DayVolumeCard v={summaryOfDay(limit)} dateIso={day.date} compact
+                       mode={day.is_past ? "past" : day.is_today ? "today" : "future"} />
+      )}
       {limit?.state === "allowed" && !shift && (
         <Notice tone="go">
           <b>Разрешено выйти.</b> Администратор одобрил ваш запрос — запишитесь на этот день сверх лимита.

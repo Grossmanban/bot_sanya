@@ -165,12 +165,17 @@ def day(conn, actor: dict, day: date) -> dict:
     actor = _fresh_actor(conn, actor)
     if not perms.can(actor, "assign_points"):
         raise ServiceError("Распределение — для руководителей или с личным разрешением", 403, "forbidden")
-    items = [_item(u, svc.get_user_shift_on(conn, u["id"], day)) for u in _pool(conn, actor)]
+    pool = _pool(conn, actor)
+    items = [_item(u, svc.get_user_shift_on(conn, u["id"], day)) for u in pool]
     points = svc.list_points(conn)
     bonuses = {p["name"].casefold(): svc.parse_point_bonus(p["bonus"]) for p in points}
     auto, ratings = point_stats.ratings_on(conn, points, day)
+    # 19.12 (ТЗ индикации): сводка объёма дня — вся команда у владельца/админа/гранта, сфера у тренера/инструктора
+    from . import limits  # local: limits builds on services
+    whole = perms.has_grant(actor, "assign_points") or perms.role_of(actor) in (perms.OWNER, perms.ADMIN)
     return {
         "date": day.isoformat(), "weekday": day.weekday(),
+        "volume_summary": limits.summary_for_ids(conn, day, None if whole else {u["id"] for u in pool}),
         "points": [{**svc.public_point(p),
                     # 19.11: whether THIS weekday counts for the point's allowance, and the load of the day
                     "bonus_today": (lambda b: {**b, "weekday_ok": day.weekday() in b["days"]})(bonuses[p["name"].casefold()])

@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
 import { Check, Clock3, Lock, Target } from "lucide-react";
-import type { LimitDay } from "@/lib/api";
+import type { DayVolumeSummary, LimitDay } from "@/lib/api";
+import { addDays, dayMonth, plural } from "@/lib/format";
+import { moscowToday } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
+
+const LOW_SHARE = 0.15  // «мало остатка» — янтарь (как LOW_SHARE в backend/app/limits.py)
 
 /** 01.12: the reference palette of the limits system — the accent colours of its data. The surfaces take the app
  * theme (09.12): before, the limit cards stayed light on the dark screen. */
@@ -17,16 +20,6 @@ export const LIMITS = {
   track: "#E4E6F2",
 };
 
-/** 09.12: the reserved volume on the day bar — by the day state. */
-const FILL: Record<LimitDay["state"], string> = {
-  open: LIMITS.accent,
-  low: LIMITS.amber,
-  full: LIMITS.danger,
-  done: LIMITS.mint,
-  allowed: LIMITS.mint,
-  requested: LIMITS.accent,
-  rejected: LIMITS.danger,
-};
 
 /** The chip colours in both themes: on the dark screen the accents themselves are the text. */
 const CHIP = {
@@ -37,28 +30,6 @@ const CHIP = {
 };
 
 const num = (n: number) => n.toLocaleString("ru-RU");
-
-/** count-up: the numbers spring to their new value on every reload */
-function useCountUp(target: number | null | undefined, ms = 450): number | null {
-  const [v, setV] = useState(target ?? 0);
-  const last = useRef(target ?? 0);
-  useEffect(() => {
-    if (target == null) return;
-    const from = last.current;
-    last.current = target;
-    if (from === target) { setV(target); return; }
-    let raf = 0;
-    const t0 = performance.now();
-    const tick = (t: number) => {
-      const p = Math.min(1, (t - t0) / ms);
-      setV(Math.round(from + (target - from) * (1 - Math.pow(1 - p, 3))));
-      if (p < 1) raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [target, ms]);
-  return target == null ? null : v;
-}
 
 /** The day-card chip of the limits system (the day sheet). */
 export function LimitChip({ state }: { state: LimitDay["state"] }) {
@@ -93,115 +64,198 @@ export function LimitChip({ state }: { state: LimitDay["state"] }) {
   return null;
 }
 
-/** 09.12: the thin remainder bar of the week list — the reserved volume against the day limit, right under the
- * day line. Numbers appear only when they matter: «Осталось …» when the day is nearly full, a lock with the
- * request's state when it is full. Past days carry no limit block unless the personal «объём прошлых дней»
- * toggle (11.12) is on for the viewer — then they show the accepted fact against the ceiling («Сделано 430 из 400»). */
-export function LimitBar({ limit, past, history }: { limit: LimitDay; past: boolean; history?: boolean }) {
-  const available = useCountUp(limit.available);
-  const done = useCountUp(limit.done);
-  if (past && !history) return null;
-  const figures = limit.limit != null && limit.done != null;
-  if (past) {
-    if (!figures) return null;
-    const pct = Math.min(100, ((limit.done ?? 0) / Math.max(limit.limit ?? 1, 1)) * 100);
-    const reached = (limit.done ?? 0) >= (limit.limit ?? 0);
-    return (
-      <span className="mt-1.5 flex items-center gap-2">
-        <span className="h-[3px] flex-1 overflow-hidden rounded-full bg-foreground/[0.08]">
+/** 19.12 (ТЗ индикации объёма дня): единая шкала цвета «Сделано» и бейджа % (§4.2 ТЗ) — одна для обеих тем. */
+type Tone = "go" | "wait" | "cancel" | "neutral";
+function doneTone(pct: number | null, past: boolean): Tone {
+  if (pct == null) return "neutral";
+  if (pct >= 95) return "go";
+  if (pct >= 80) return "wait";
+  return past ? "cancel" : "neutral";
+}
+const TONE_BAR: Record<Tone, string> = { go: LIMITS.mint, wait: LIMITS.amber, cancel: LIMITS.danger, neutral: LIMITS.accent };
+const TONE_CHIP: Record<Tone, string> = {
+  go: "bg-go-soft text-go", wait: "bg-wait-soft text-wait", cancel: "bg-cancel-soft text-cancel",
+  neutral: "bg-foreground/[0.07] text-muted-foreground",
+};
+
+/** The two-layer day bar (§5.1 ТЗ): bottom — requested (accent, translucent), top — done (scale colour);
+ * a vertical notch marks the team limit when the day is over it. Future days: one layer requested/limit. */
+function VolumeBar({ requested, done, limit, past, today, future }: {
+  requested: number; done: number; limit: number | null; past: boolean; today: boolean; future: boolean;
+}) {
+  const track = Math.max(requested, limit ?? 0, 1);
+  const over = limit != null && requested > limit;
+  const tone = doneTone(requested > 0 ? Math.round((done * 100) / requested) : null, past);
+  const fillPct = limit ? Math.min(100, (requested / Math.max(limit, 1)) * 100) : 0;
+  const fillColor = over ? LIMITS.danger : (limit && limit - requested <= limit * LOW_SHARE) ? LIMITS.amber : LIMITS.accent;
+  return (
+    <span className="relative block h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/[0.08]">
+      {future ? (
+        limit != null && (
           <span className="block h-full rounded-full transition-[width] duration-700 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)]"
-                style={{ width: `${Math.max(pct, 4)}%`, background: reached ? LIMITS.mint : LIMITS.accent }} />
-        </span>
-        <span className={cn("flex shrink-0 items-center gap-1 text-xs tabular", reached ? "font-semibold text-go" : "text-muted-foreground")}>
-          {reached && <Check className="size-3" strokeWidth={3} />}
-          Сделано {num(done ?? 0)} из {num(limit.limit!)}
-        </span>
-      </span>
-    );
-  }
-  const numbers = limit.limit != null && limit.reserved != null;
-  const pct = numbers ? Math.min(100, ((limit.reserved ?? 0) / Math.max(limit.limit ?? 1, 1)) * 100) : 0;
+                style={{ width: `${Math.max(fillPct, requested > 0 ? 4 : 0)}%`, background: fillColor }} />
+        )
+      ) : (
+        <>
+          <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${(requested / track) * 100}%`, background: LIMITS.accent, opacity: 0.45 }} />
+          <span className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-700 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)]"
+                style={{ width: `${Math.min(100, (done / track) * 100)}%`, background: TONE_BAR[tone] }} />
+        </>
+      )}
+      {over && (
+        <span aria-hidden className="absolute inset-y-0 w-[2px] bg-foreground/70" style={{ left: `${((limit ?? 0) / track) * 100}%` }} />
+      )}
+    </span>
+  );
+}
+
+/** 19.12 (ТЗ индикации): the day line of the week list — one visual language everywhere: «Запрошено / Сделано /
+ * Лимит / %». Staff always see the figures (even with the limits system off); an employee sees them with the
+ * visibility toggle or the personal history toggle, otherwise the compact statuses stay. No blind locks. */
+export function DayVolumeBar({ limit, past, today, staff, enabled = true }: {
+  limit: LimitDay; past: boolean; today: boolean; staff?: boolean; enabled?: boolean;
+}) {
+  const figures = !!staff || limit.reserved != null || limit.done != null || limit.limit != null;
   const state = limit.state;
-  const reached = figures && (limit.done ?? 0) >= (limit.limit ?? 0);
-  // 11.12: у заполненного/выполненного дня личный тумблер показывает факт отдельной строкой НАД полоской —
-  // «Сделано 430 из 400», чтобы цифры не терялись за замком «Лимит заполнен».
-  const doneAbove = history && figures && (state === "full" || state === "done");
-  const note = state === "full"
-    ? { text: limit.my_request ? "Запрос отправлен" : "Лимит заполнен", cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
-    : state === "low" && available != null
-      ? { text: `Осталось ${num(available)}`, cls: "text-wait font-semibold", icon: null }
+  if (!figures) {
+    // цифры скрыты настройкой — компактные статусы без цифр, как раньше
+    const note = state === "full"
+      ? { text: limit.my_request ? "Запрос отправлен" : "Лимит заполнен", cls: "text-muted-foreground", icon: <Lock className="size-3" /> }
+      : state === "low" ? { text: "Мало мест", cls: "text-wait font-semibold", icon: null }
       : state === "allowed" ? { text: "Разрешено выйти", cls: "text-go", icon: null }
       : state === "done" ? { text: "Выполнено", cls: "text-go", icon: <Check className="size-3" strokeWidth={3} /> }
       : state === "rejected" ? { text: "Запрос отклонён", cls: "text-cancel", icon: null }
       : state === "requested" ? { text: "Запрос отправлен", cls: "text-foreground", icon: null }
       : null;
-  const bar = (
-    <span className="flex items-center gap-2">
-      {numbers ? (
-        <span className="h-[3px] flex-1 overflow-hidden rounded-full bg-foreground/[0.08]">
-          <span
-            className={cn("block h-full rounded-full transition-[width] duration-700 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)]",
-                          state === "requested" && "animate-pulse")}
-            style={{ width: `${Math.max(pct, 4)}%`, background: FILL[state] }}
-          />
-        </span>
-      ) : <span className="flex-1" />}
-      {note && (
-        <span className={cn("flex shrink-0 items-center gap-1 text-xs tabular", note.cls)}>
-          {note.icon}
-          {note.text}
-        </span>
-      )}
-    </span>
-  );
-  if (!doneAbove) return <span className="mt-1.5 block">{bar}</span>;
-  return (
-    <span className="mt-1.5 block space-y-1">
-      <span className={cn("flex items-center gap-1 text-xs font-semibold tabular", reached ? "text-go" : "text-muted-foreground")}>
-        {reached && <Check className="size-3" strokeWidth={3} />}
-        Сделано {num(done ?? 0)} из {num(limit.limit!)}
+    if (!note || (past && !today)) return null;
+    return (
+      <span className="mt-1.5 flex items-center gap-2">
+        <span className="flex-1" />
+        <span className={cn("flex shrink-0 items-center gap-1 text-xs tabular", note.cls)}>{note.icon}{note.text}</span>
       </span>
-      {bar}
+    );
+  }
+  const requested = limit.reserved ?? 0;
+  const done = limit.done ?? 0;
+  const lim = limit.limit;
+  const over = limit.over ?? (lim != null ? Math.max(0, requested - lim) : 0);
+  const available = limit.available ?? (lim != null ? Math.max(0, lim - requested) : null);
+  const pct = limit.pct_done ?? (requested > 0 ? Math.round((done * 100) / requested) : null);
+  const future = !past && !today;
+  const tone = doneTone(pct, past);
+
+  if (future) {
+    return (
+      <span className="mt-1.5 flex items-center gap-2">
+        {lim != null ? <VolumeBar requested={requested} done={done} limit={lim} past={past} today={today} future /> : <span className="flex-1" />}
+        <span className="flex shrink-0 items-center gap-1.5 text-xs tabular text-muted-foreground">
+          <span>Запрошено <b className="text-foreground">{num(requested)}</b>{lim != null && <> / {num(lim)}</>}</span>
+          {lim != null && (over > 0
+            ? <b className="text-cancel">+{num(over)} сверх</b>
+            : available != null && <span className={cn(available <= lim * LOW_SHARE && "font-semibold text-wait")}>ост. {num(available)}</span>)}
+        </span>
+      </span>
+    );
+  }
+  if (requested === 0 && done === 0) {
+    return <span className="mt-1.5 block text-xs text-muted-foreground tabular">Запрошено 0 шт.</span>;
+  }
+  return (
+    <span className="mt-1.5 flex items-center gap-2">
+      <VolumeBar requested={requested} done={done} limit={lim} past={past} today={today} future={false} />
+      <span className="flex shrink-0 items-center gap-1.5 text-xs tabular text-muted-foreground">
+        <span>Сделано <b className="text-foreground">{num(done)}</b> / {num(requested)}</span>
+        {pct != null && (
+          <span className={cn("flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold", TONE_CHIP[tone])}>
+            {pct >= 95 && <Check className="size-2.5" strokeWidth={3} />}{pct}%
+          </span>
+        )}
+        {lim != null && (over > 0
+          ? <b className="text-cancel">+{num(over)} сверх лим.</b>
+          : state === "full" ? <span>Полон · {num(requested)}/{num(lim)}</span>
+          : <span>лим. {num(lim)}</span>)}
+        {(state === "requested" || state === "rejected" || state === "allowed") && <LimitChip state={state} />}
+      </span>
     </span>
   );
 }
 
-/** The limit card of the day sheet: goal, reserve bar, «Доступно», who goes out. */
-export function LimitLine({ limit, going }: { limit: LimitDay; going: number }) {
-  const numbers = limit.limit != null;
-  const low = limit.state === "low";
-  const available = useCountUp(limit.available);
-  const reserved = limit.reserved ?? 0;
+/** 19.12: LimitDay of the week → the card's summary (the day sheet has no admin volume_summary). */
+export function summaryOfDay(d: LimitDay): DayVolumeSummary {
+  return {
+    requested: d.reserved ?? 0, done: d.done ?? 0, pending_fact: d.pending_fact ?? 0, people: d.people ?? 0,
+    limit: d.limit, available: d.available, over: d.over ?? 0,
+    pct_done: d.pct_done ?? null, pct_fill: d.pct_fill ?? null,
+  };
+}
+
+/** 19.12 (ТЗ индикации, §5.2): the single day-volume card — the day sheet (ALWAYS, even when the viewer is
+ * booked on the day or the day is full) and the admin «День / Распред / Распределение». Three cells, a % badge,
+ * the two-layer bar with the limit notch. `scope="network"` — a trainer's sphere with the team limit for reference. */
+export function DayVolumeCard({ v, mode, dateIso, scope = "team", compact, className }: {
+  v: DayVolumeSummary; mode: "past" | "today" | "future"; dateIso: string;
+  scope?: "team" | "network"; compact?: boolean; className?: string;
+}) {
+  const future = mode === "future";
+  const tone = doneTone(v.pct_done, mode === "past");
+  const badge = v.over > 0
+    ? { text: `+${num(v.over)} сверх лим.`, cls: TONE_CHIP.cancel }
+    : future
+      ? (v.pct_fill != null ? { text: `Заполнен ${v.pct_fill}%`, cls: TONE_CHIP.neutral } : null)
+      : v.pct_done != null
+        ? { text: `${v.pct_done}% выполнено`, cls: TONE_CHIP[tone] }
+        : null;
+  const cell = "min-w-0 rounded-xl bg-muted/60 px-2.5 py-2";
+  const label = "text-[11px] text-muted-foreground";
+  const value = cn("font-display font-semibold tabular", compact ? "text-base" : "text-lg");
+  const sub = "mt-0.5 block text-[11px] text-muted-foreground";
+  const dayLabel = dateIso === moscowToday() ? "сегодня" : dateIso === addDays(moscowToday(), 1) ? "завтра" : null;
   return (
-    <span className={cn("mt-1 block space-y-1.5 rounded-2xl bg-muted px-3.5 py-3", limit.state === "full" && "opacity-80")}>
+    <section className={cn("rounded-2xl bg-muted/50", compact ? "space-y-2 p-3" : "space-y-3 p-3.5", className)}>
       <span className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
-          <Target className="size-3.5" style={{ color: LIMITS.accent }} />
-          {numbers ? <>Цель на день: <b className="tabular">{num(limit.limit!)}</b></> : "Лимит команды на день"}
+        <span className={cn("flex min-w-0 items-center gap-1.5 font-medium text-foreground", compact ? "text-[13px]" : "text-sm")}>
+          <Target className="size-3.5 shrink-0" style={{ color: LIMITS.accent }} />
+          <span className="truncate">
+            {scope === "network" ? "Объём вашей сети" : "Объём дня"} · {dayMonth(dateIso)}
+            {dayLabel && <span className="text-muted-foreground"> ({dayLabel})</span>}
+          </span>
         </span>
-        <LimitChip state={limit.state} />
+        {badge && (
+          <span className={cn("flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold tabular", badge.cls)}>
+            {!future && v.over === 0 && (v.pct_done ?? 0) >= 95 && <Check className="size-3" strokeWidth={3} />}
+            {badge.text}
+          </span>
+        )}
       </span>
-      {numbers && (
-        <>
-          <span className="flex items-center gap-2">
-            <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/[0.08]">
-              <span className="block h-full rounded-full transition-[width] duration-700 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)]"
-                    style={{ width: `${Math.min(100, (reserved / Math.max(limit.limit!, 1)) * 100)}%`,
-                             background: low ? LIMITS.amber : LIMITS.accent }} />
-            </span>
-            <span className="text-xs font-semibold text-muted-foreground tabular">{num(reserved)} / {num(limit.limit!)}</span>
+      <span className="grid grid-cols-3 gap-2">
+        <span className={cell}>
+          <span className={label}>Запрошено</span>
+          <span className={cn(value, "block")}>{num(v.requested)} <span className="text-xs font-normal text-muted-foreground">шт.</span></span>
+          <span className={sub}>{v.people} {plural(v.people, "человек", "человека", "человек")}</span>
+        </span>
+        <span className={cell}>
+          <span className={label}>{future ? "Доступно" : "Сделано"}</span>
+          <span className={cn(value, "block", !future && v.pct_done != null && (v.pct_done >= 95 ? "text-go" : v.pct_done < 80 && mode === "past" ? "text-cancel" : ""))}>
+            {num(future ? (v.available ?? 0) : v.done)} <span className="text-xs font-normal text-muted-foreground">шт.</span>
           </span>
-          <span className="flex items-center justify-between gap-2 text-[13px]">
-            <span className={cn("font-semibold", low ? "text-wait" : "text-foreground")}>
-              {limit.state === "full" ? "Свободного объёма нет" : <>Доступно: <span className="tabular">{available == null ? "—" : num(available)}</span></>}
-            </span>
-            <span className="text-muted-foreground">Выходят: {going}</span>
+          <span className={sub}>
+            {future
+              ? (v.over > 0 ? `перебор +${num(v.over)} шт.` : "свободный остаток")
+              : v.pending_fact > 0 ? `ещё ${num(v.pending_fact)} на пров.` : "принято по отчётам"}
           </span>
-        </>
-      )}
-      {!numbers && going > 0 && (
-        <span className="block text-[13px] text-muted-foreground">Выходят: {going}</span>
-      )}
-    </span>
+        </span>
+        <span className={cell}>
+          <span className={label}>Лимит команды</span>
+          <span className={cn(value, "block")}>{v.limit != null ? num(v.limit) : "—"} {v.limit != null && <span className="text-xs font-normal text-muted-foreground">шт.</span>}</span>
+          <span className={sub}>
+            {v.limit == null ? "выключен"
+              : v.over > 0 ? `перебор +${num(v.over)} шт.`
+              : scope === "network" && v.team_requested != null ? `вся команда: ${num(v.team_requested)} / ${num(v.limit)}`
+              : v.available != null ? `ост. ${num(v.available)} шт.` : "для всей команды"}
+          </span>
+        </span>
+      </span>
+      <VolumeBar requested={v.requested} done={v.done} limit={v.limit} past={mode === "past"} today={mode === "today"} future={future} />
+    </section>
   );
 }

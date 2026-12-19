@@ -76,7 +76,7 @@ def test_demo_week(conn, monkeypatch):
 
     info = week["limits"]
     assert info["enabled"] and info["show_numbers"] and not info["is_staff"]
-    assert info["week"] == {"done": 39, "requested": 590, "limit": 840}
+    assert info["week"] == {"done": 39, "requested": 590, "limit": 840, "pct_done": 7}
     assert [(d["state"], d["available"]) for d in info["days"]] == [
         ("full", 0), ("low", 5), ("low", 5), ("open", 70), ("open", 95), ("requested", 0), ("open", 90)]
     assert all(d["over"] is None for d in info["days"])
@@ -98,7 +98,7 @@ def test_demo_week(conn, monkeypatch):
     nxt = svc.week_view(conn, people["employee"], 1)
     assert [(d["date"], d["my_shift"]["volume"]) for d in nxt["days"] if d["my_shift"]] == [
         ((monday + 9 * DAY).isoformat(), 15), ((monday + 11 * DAY).isoformat(), 20)]
-    assert nxt["limits"]["week"] == {"done": 0, "requested": 35, "limit": 840}
+    assert nxt["limits"]["week"] == {"done": 0, "requested": 35, "limit": 840, "pct_done": 0}
 
 
 @pytest.mark.parametrize("weekday", range(7), ids=["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
@@ -126,10 +126,13 @@ def test_demo_week_on_any_weekday(conn, monkeypatch, weekday):
     for offset in (-1, 0, 1):
         start = monday_of(today) + offset * WEEK
         inside = [n for n in DAYS if start <= today + n * DAY < start + WEEK]
+        wk_done = sum(DAYS[n][2] for n in inside)
+        wk_req = sum(DAYS[n][0] for n in inside)
         assert svc.week_view(conn, artem, offset)["limits"]["week"] == {
-            "done": sum(DAYS[n][2] for n in inside),
-            "requested": sum(DAYS[n][0] for n in inside),
+            "done": wk_done,
+            "requested": wk_req,
             "limit": 7 * LIMIT,
+            "pct_done": round(wk_done * 100 / wk_req) if wk_req else None,
         }
     week = svc.week_view(conn, artem, 0)
     assert [d["date"] for d in week["days"] if d["is_today"]] == [today.isoformat()]

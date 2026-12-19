@@ -3215,6 +3215,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                     for u in pending.unmarked(conn, admin, d, with_violations=True)]
         can_fine, fine_note = violations.fine_window(d, today)
         return {"date": d.isoformat(), "items": items, "total_count": count, "total_volume": volume,
+                # 19.12 (ТЗ индикации): единая сводка объёма дня — у тренера/инструктора по его сфере,
+                # лимит командный с team_requested/team_done для справки
+                "volume_summary": limits.summary_for_ids(conn, d, only),
                 "unmarked": unmarked, "can_mark": d >= today,
                 # ТЗ 29.10 §5.3: the project's own today / tomorrow (TIMEZONE), not the phone's clock
                 "today": today.isoformat(), "tomorrow": (today + timedelta(days=1)).isoformat(),

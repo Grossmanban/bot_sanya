@@ -64,6 +64,74 @@ def done_on(conn, day: date) -> int:
     ).fetchone()[0]
 
 
+def pending_fact_on(conn, day: date) -> int:
+    """19.12 (ТЗ индикации): the fact of reports still waiting for review — shown apart («ещё N на проверке»),
+    never added to «Сделано» (that stays the accepted fact)."""
+    return conn.execute(
+        "SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE shift_date = ? AND training = 0 "
+        "AND report_state = 'pending_review'", (day.isoformat(),)
+    ).fetchone()[0]
+
+
+def people_on(conn, day: date) -> int:
+    return conn.execute(
+        f"SELECT COUNT(*) FROM shifts WHERE shift_date = ? AND status IN {BUSY}", (day.isoformat(),)
+    ).fetchone()[0]
+
+
+def day_summary(conn, day: date, *, requested: int | None = None, done: int | None = None,
+                pending_fact: int | None = None, people: int | None = None) -> dict:
+    """19.12 (ТЗ индикации объёма дня): the single source of the day's figures for every screen —
+    «Запрошено / Сделано / Лимит / %». requested/done/pending_fact/people may be passed for a trainer's
+    sphere; the limit is always the team's. pct_done may exceed 100 (done over requested) — the text shows
+    it as is, only the bar width is capped."""
+    req = reserved_on(conn, day) if requested is None else requested
+    dn = done_on(conn, day) if done is None else done
+    pf = pending_fact_on(conn, day) if pending_fact is None else pending_fact
+    ppl = people_on(conn, day) if people is None else people
+    limit = limit_for(conn, day)
+    return {
+        "requested": req, "done": dn, "pending_fact": pf, "people": ppl,
+        "limit": limit,
+        "available": max(0, limit - req) if limit is not None else None,
+        "over": max(0, req - limit) if limit is not None else 0,
+        "pct_done": round(dn * 100 / req) if req > 0 else None,
+        "pct_fill": round(req * 100 / limit) if limit else None,
+    }
+
+
+def summary_for_ids(conn, day: date, ids: set[int] | None) -> dict:
+    """volume_summary of the admin day screens («День», «Распред», «Распределение»). None — the whole team;
+    a set — the viewer's sphere: requested/done/pending_fact/pct_done are the sphere's, limit/available/over
+    stay the team's, plus team_requested/team_done for reference («вся команда: 420 / 500»)."""
+    if ids is None:
+        return day_summary(conn, day)
+    if not ids:
+        s = day_summary(conn, day, requested=0, done=0, pending_fact=0, people=0)
+    else:
+        ph = ",".join("?" * len(ids))
+        args = (day.isoformat(), *sorted(ids))
+        req = conn.execute(
+            f"SELECT COALESCE(SUM(volume), 0) FROM shifts WHERE shift_date = ? AND status IN {BUSY} AND user_id IN ({ph})",
+            args).fetchone()[0]
+        req += conn.execute(
+            f"SELECT COALESCE(SUM(volume), 0) FROM limit_requests WHERE shift_date = ? AND status = 'pending' AND user_id IN ({ph})",
+            args).fetchone()[0]
+        dn = conn.execute(
+            f"SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE shift_date = ? AND training = 0 "
+            f"AND report_state IN {ACCEPTED} AND user_id IN ({ph})", args).fetchone()[0]
+        pf = conn.execute(
+            "SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE shift_date = ? AND training = 0 "
+            f"AND report_state = 'pending_review' AND user_id IN ({ph})", args).fetchone()[0]
+        ppl = conn.execute(
+            f"SELECT COUNT(*) FROM shifts WHERE shift_date = ? AND status IN {BUSY} AND user_id IN ({ph})",
+            args).fetchone()[0]
+        s = day_summary(conn, day, requested=req, done=dn, pending_fact=pf, people=ppl)
+    s["team_requested"] = reserved_on(conn, day)
+    s["team_done"] = done_on(conn, day)
+    return s
+
+
 def approved_exception(conn, user_id: int, day: date) -> dict | None:
     row = conn.execute(
         "SELECT * FROM limit_requests WHERE user_id = ? AND shift_date = ? AND status = 'approved' "
@@ -137,9 +205,12 @@ def week_limits(conn, user: dict, days: list[date]) -> dict:
     day's limit and accepted fact even when the global visibility is off — the schedule draws past days as
     «Сделано X из Y». The reserve/available numbers stay governed by the global toggle; booking is untouched."""
     s = app_settings.get_all(conn)
-    if not s["team_limits_enabled"]:
-        return {"enabled": False}
     staff = perms.is_staff(user)
+    enabled = bool(s["team_limits_enabled"])
+    # 19.12 (ТЗ индикации): staff see the day's figures even with the limits system off — «Сделано / Запрошено · %»
+    # without the limit line; a plain employee with the system off sees nothing, as before
+    if not enabled and not staff:
+        return {"enabled": False}
     show = bool(s["team_limits_show_remaining"]) or staff
     history = bool(user.get("limits_history"))
     figures = show or history  # limit + done are visible to a history person regardless of the global toggle
@@ -165,23 +236,33 @@ def week_limits(conn, user: dict, days: list[date]) -> dict:
     out = []
     for d in days:
         iso = d.isoformat()
-        limit = limit_for(conn, d) or 0
+        limit = (limit_for(conn, d) or 0) if enabled else 0
         reserved = reserved_on(conn, d)
         fact = done_on(conn, d)
+        pf = pending_fact_on(conn, d)
         req = mine.get(iso)
         out.append({
             "date": iso, "weekday": d.weekday(),
-            "limit": limit if figures else None,
-            "reserved": reserved if show else None,
-            "available": max(0, limit - reserved) if show else None,
+            "limit": limit if (figures and enabled) else None,
+            # 19.12 (ТЗ индикации): the history toggle gives the FULL indication (requested included),
+            # like a manager's — acceptance §4 of the TZ
+            "reserved": reserved if figures else None,
+            "available": max(0, limit - reserved) if (figures and enabled) else None,
             "done": fact if figures else None,
-            "over": max(0, reserved - limit) if staff else None,
-            "state": _state(limit, reserved, fact, req),
+            "over": max(0, reserved - limit) if (staff and enabled) else None,
+            # 19.12 (ТЗ индикации): the percentages and the waiting fact come from the server — the client
+            # does not recalculate them; visibility follows the same rules as the figures themselves
+            "pct_done": round(fact * 100 / reserved) if (figures and reserved > 0) else None,
+            "pct_fill": round(reserved * 100 / limit) if (figures and enabled and limit > 0) else None,
+            "pending_fact": pf if figures else None,
+            "people": people_on(conn, d) if figures else None,
+            "state": _state(limit, reserved, fact, req) if enabled else "open",
             "my_request": public_request(req),
         })
-    return {"enabled": True, "show_numbers": show, "is_staff": staff, "show_history": history,
+    return {"enabled": enabled, "show_numbers": show, "is_staff": staff, "show_history": history,
             "week": {"done": done if show else None, "requested": requested if show else None,
-                     "limit": week_limit if show else None},
+                     "limit": week_limit if (show and enabled) else None,
+                     "pct_done": round(done * 100 / requested) if (show and requested > 0) else None},
             "days": out}
 
 

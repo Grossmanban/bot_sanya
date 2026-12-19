@@ -1793,6 +1793,18 @@ def raspred(conn, day: date, viewer: dict | None = None) -> dict:
         )
     else:
         text = f"Распред на {day.strftime('%d.%m.%y')}{title}\n\nВ этот день нет сотрудников в графике."
+    # 19.12 (ТЗ индикации): сводка объёма дня — у тренера/инструктора по его сфере, лимит командный
+    from . import limits  # local: limits builds on services
+    ids = None
+    if viewer is not None and not perms.sees_everyone(viewer) and not perms.has_grant(viewer, "raspred"):
+        mine = viewer.get("network_id")
+        if mine is None:
+            ids = set()
+        elif perms.role_of(viewer) == perms.INSTRUCTOR:
+            ids = {r[0] for r in conn.execute("SELECT id FROM users WHERE network_id = ? AND instructor_id = ?",
+                                              (mine, viewer["id"]))}
+        else:
+            ids = {r[0] for r in conn.execute("SELECT id FROM users WHERE network_id = ?", (mine,))}
     return {
         "date": day.isoformat(),
         "rows": [
@@ -1810,6 +1822,7 @@ def raspred(conn, day: date, viewer: dict | None = None) -> dict:
         ],
         "total_count": len(shifts),
         "total_volume": total_volume,
+        "volume_summary": limits.summary_for_ids(conn, day, ids),
         "text": text,
     }
 

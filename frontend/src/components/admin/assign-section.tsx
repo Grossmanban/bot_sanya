@@ -21,6 +21,7 @@ import { WEEKDAYS, addDays, bonusText, dayMonth, parseDay, planText, plural, tim
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { tapHaptic } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
+import { DayVolumeCard } from "../schedule/limits-hero";
 import type { EditableShift } from "./admin-shift-sheet";
 import { Templates } from "./broadcast-section";
 import { RichEditor, type RichEditorHandle } from "./rich-editor";
@@ -170,6 +171,13 @@ export function AssignSection({ version, me, onEdit }: { version: number; me: Us
                 <RefreshCw className={cn("size-4", loading && "animate-spin")} />
               </button>
             </div>
+
+            {/* 19.12 (ТЗ индикации): единая карточка объёма дня; у тренера/инструктора — его сферы */}
+            {data.volume_summary && (
+              <DayVolumeCard v={data.volume_summary} dateIso={day} className="mt-4"
+                             mode={past ? "past" : day === today ? "today" : "future"}
+                             scope={data.volume_summary.team_requested != null ? "network" : "team"} />
+            )}
 
             {/* who is where on the day */}
             {groups.length > 0 && (

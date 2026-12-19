@@ -83,13 +83,14 @@ def test_past_day_fact_and_visibility(conn, make_user):
     d = day_of(info, past)
     assert d["done"] == 430 and d["limit"] == 400 and d["state"] == "done"
 
-    # общая видимость выключена, но личный тумблер открывает лимит и факт (резерв/остаток скрыты)
+    # общая видимость выключена, но личный тумблер открывает полную индикацию (19.12, ТЗ индикации §4:
+    # «видит ту же полную индикацию, что и руководитель» — запрошено/остаток тоже)
     app_settings.update(conn, {"team_limits_show_remaining": False})
     info = limits.week_limits(conn, u, days)
     assert info["show_numbers"] is False and info["show_history"] is True
     d = day_of(info, past)
     assert d["limit"] == 400 and d["done"] == 430
-    assert d["reserved"] is None and d["available"] is None
+    assert d["reserved"] is not None and d["available"] is not None
 
     # без тумблера обычный сотрудник не видит цифр
     u = svc.set_limits_history(conn, owner, u["id"], False, key())
