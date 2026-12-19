@@ -71,7 +71,7 @@ export const GROUPS: Group[] = [
   { id: "work", title: "График и работа", hint: "Что видят сотрудники в «Графике», точки",
     keys: ["show_colleague_names", "hide_colleague_times", "hide_colleague_locations", "shift_point_locked",
            "points_auto_rating", "analytics_tolerance_hours"] },
-  { id: "limits", title: "Лимиты и карьера", hint: "Потолок объёма на день, LADDER и LP",
+  { id: "limits", title: "Лимиты и карьера", hint: "Потолок дня, LADDER и LP",
     keys: ["team_limits_enabled", "team_daily_limit", "team_limit_days", "team_limits_show_remaining", "ladder_enabled",
            "ladder_block_profiles", "ladder_hide_names", "ladder_group_tags", "ladder_instructor_from"] },
   { id: "training", title: "Обучение и группы", hint: "Стажировка, второй этап, группы состава",
@@ -81,7 +81,7 @@ export const GROUPS: Group[] = [
   { id: "money", title: "Ставки и расчёты", hint: "За штуку, комиссии, налог на лень", owner: true,
     keys: ["rate_base", "rate_lazy", "lazy_threshold", "lazy_day_tolerance", "trainer_commission", "instructor_commission",
            "piece_cap", "revenue_per_piece", "alice_rate", "plus_rate"] },
-  { id: "texts", title: "Тексты и шаблоны", hint: "Тексты сообщений бота, шаблоны причин", keys: [] },
+  { id: "texts", title: "Тексты и шаблоны", hint: "Тексты бота и шаблоны причин", keys: [] },
   { id: "fund", title: "Финансовая система", hint: "Учёт денег компании — в разделе «Фонд»", owner: true, keys: [] },
 ];
 

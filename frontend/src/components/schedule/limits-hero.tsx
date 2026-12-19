@@ -80,8 +80,8 @@ const TONE_CHIP: Record<Tone, string> = {
 
 /** The two-layer day bar (§5.1 ТЗ): bottom — requested (accent, translucent), top — done (scale colour);
  * a vertical notch marks the team limit when the day is over it. Future days: one layer requested/limit. */
-function VolumeBar({ requested, done, limit, past, today, future }: {
-  requested: number; done: number; limit: number | null; past: boolean; today: boolean; future: boolean;
+function VolumeBar({ requested, done, limit, past, future }: {
+  requested: number; done: number; limit: number | null; past: boolean; future: boolean;
 }) {
   const track = Math.max(requested, limit ?? 0, 1);
   const over = limit != null && requested > limit;
@@ -112,8 +112,8 @@ function VolumeBar({ requested, done, limit, past, today, future }: {
 /** 19.12 (ТЗ индикации): the day line of the week list — one visual language everywhere: «Запрошено / Сделано /
  * Лимит / %». Staff always see the figures (even with the limits system off); an employee sees them with the
  * visibility toggle or the personal history toggle, otherwise the compact statuses stay. No blind locks. */
-export function DayVolumeBar({ limit, past, today, staff, enabled = true }: {
-  limit: LimitDay; past: boolean; today: boolean; staff?: boolean; enabled?: boolean;
+export function DayVolumeBar({ limit, past, today, staff }: {
+  limit: LimitDay; past: boolean; today: boolean; staff?: boolean;
 }) {
   const figures = !!staff || limit.reserved != null || limit.done != null || limit.limit != null;
   const state = limit.state;
@@ -147,7 +147,7 @@ export function DayVolumeBar({ limit, past, today, staff, enabled = true }: {
   if (future) {
     return (
       <span className="mt-1.5 flex items-center gap-2">
-        {lim != null ? <VolumeBar requested={requested} done={done} limit={lim} past={past} today={today} future /> : <span className="flex-1" />}
+        {lim != null ? <VolumeBar requested={requested} done={done} limit={lim} past={past} future /> : <span className="flex-1" />}
         <span className="flex shrink-0 items-center gap-1.5 text-xs tabular text-muted-foreground">
           <span>Запрошено <b className="text-foreground">{num(requested)}</b>{lim != null && <> / {num(lim)}</>}</span>
           {lim != null && (over > 0
@@ -162,7 +162,7 @@ export function DayVolumeBar({ limit, past, today, staff, enabled = true }: {
   }
   return (
     <span className="mt-1.5 flex items-center gap-2">
-      <VolumeBar requested={requested} done={done} limit={lim} past={past} today={today} future={false} />
+      <VolumeBar requested={requested} done={done} limit={lim} past={past} future={false} />
       <span className="flex shrink-0 items-center gap-1.5 text-xs tabular text-muted-foreground">
         <span>Сделано <b className="text-foreground">{num(done)}</b> / {num(requested)}</span>
         {pct != null && (
@@ -255,7 +255,7 @@ export function DayVolumeCard({ v, mode, dateIso, scope = "team", compact, class
           </span>
         </span>
       </span>
-      <VolumeBar requested={v.requested} done={v.done} limit={v.limit} past={mode === "past"} today={mode === "today"} future={future} />
+      <VolumeBar requested={v.requested} done={v.done} limit={v.limit} past={mode === "past"} future={future} />
     </section>
   );
 }

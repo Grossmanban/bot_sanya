@@ -1,11 +1,98 @@
 "use client";
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, Search, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock3, Search, X } from "lucide-react";
 import { readLocal, writeLocal } from "@/lib/hooks";
 import { GROUPS, parseList, type GroupId, type Hit } from "@/lib/settings-groups";
 import { cn } from "@/lib/utils";
 import { Switch } from "@/components/ui/switch";
+
+/** 19.12 (ТЗ редизайна настроек): единые примитивы контролов — одна высота h-11, один focus-ring,
+ * одна стрелка у селектов, время всегда 24 ч (никаких AM/PM в русской локали WebView). */
+export const FIELD = "h-11 w-full rounded-xl border-0 bg-muted px-3.5 text-[15px] tabular outline-none focus:ring-2 focus:ring-ring/25";
+
+/** 24-hour time: the visible label is the server's «ЧЧ:ММ», the native picker sits on top transparent. */
+export function TimeField({ value, onChange, ariaLabel, className }: {
+  value: string; onChange: (v: string) => void; ariaLabel?: string; className?: string;
+}) {
+  return (
+    <span className={cn("relative block min-w-0", className)}>
+      <span aria-hidden className={cn(FIELD, "pointer-events-none flex items-center gap-2")}>
+        <Clock3 className="size-4 shrink-0 text-muted-foreground" />
+        <span className="truncate">{value || "—"}</span>
+      </span>
+      <input type="time" aria-label={ariaLabel} value={value}
+             onChange={(e) => e.target.value && onChange(e.target.value)}
+             className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />
+    </span>
+  );
+}
+
+/** A select with the single chevron and focus ring. */
+export function SelectField({ value, onChange, ariaLabel, className, children }: {
+  value: string | number; onChange: (v: string) => void; ariaLabel?: string; className?: string; children: ReactNode;
+}) {
+  return (
+    <span className={cn("relative block min-w-0", className)}>
+      <select aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)}
+              className={cn(FIELD, "appearance-none pr-9")}>
+        {children}
+      </select>
+      <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground" />
+    </span>
+  );
+}
+
+/** A number with its unit inside the field, on the right. */
+export function NumberUnit({ value, onChange, unit, ariaLabel, max = 100000, className }: {
+  value: number | string; onChange: (v: number) => void; unit: string; ariaLabel?: string; max?: number; className?: string;
+}) {
+  return (
+    <span className={cn("relative block min-w-0", className)}>
+      <input inputMode="numeric" aria-label={ariaLabel} value={String(value)}
+             onChange={(e) => onChange(Math.min(max, Number(e.target.value.replace(/\D/g, "") || 0)))}
+             className={cn(FIELD, "pr-14 text-right")} />
+      <span aria-hidden className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2 text-sm text-muted-foreground">{unit}</span>
+    </span>
+  );
+}
+
+/** The calm chip of the cards that save by themselves — not by the bottom «Сохранить». */
+export function AutoSaveBadge() {
+  return <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">сохраняется сразу</span>;
+}
+
+/** A nested surface inside a group: a self-saving card or a sub-block with its own heading. */
+export function SettingsSubcard({ title, badge, children, className }: {
+  title?: ReactNode; badge?: boolean; children: ReactNode; className?: string;
+}) {
+  return (
+    <div className={cn("rounded-2xl bg-muted/35 p-4", className)}>
+      {(title || badge) && (
+        <div className="mb-3 flex items-center justify-between gap-2">
+          {title && <h3 className="text-[15px] font-semibold text-foreground">{title}</h3>}
+          {badge && <AutoSaveBadge />}
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/** Rows of a block separated by hairlines, with an even rhythm. */
+export function Rows({ children }: { children: ReactNode }) {
+  return <div className="divide-y divide-border/60 [&>*]:py-3.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">{children}</div>;
+}
+
+/** A full-width card button that leads to a neighbour section. */
+export function NavButton({ label, onClick }: { label: string; onClick?: () => void }) {
+  return (
+    <button type="button" onClick={onClick} disabled={!onClick}
+            className="press flex h-11 w-full items-center justify-between gap-2 rounded-2xl bg-muted/50 px-4 text-sm font-semibold text-foreground hover:bg-muted disabled:opacity-60">
+      {label} <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+    </button>
+  );
+}
 
 /** 11.12 (ТЗ финансовой системы, §18): the parts the settings are folded with — a group that opens and closes,
  * a nested «Дополнительно», the search line and the anchor a found setting is lit up by. */
@@ -47,26 +134,28 @@ export function SettingsGroup({ id, title, hint, changed, open, onToggle, childr
   );
 }
 
-/** One theme inside a group: a subtitle with what the switches below are for. */
+/** One theme inside a group: a subtitle with what the switches below are for.
+ * 19.12: one heading style in all nine groups — h3 15px semibold. */
 export function Block({ title, children }: { title?: ReactNode; children: ReactNode }) {
   return (
     <div className="space-y-4">
-      {title && <h3 className="font-medium">{title}</h3>}
+      {title && <h3 className="text-[15px] font-semibold text-foreground">{title}</h3>}
       {children}
     </div>
   );
 }
 
-/** The rarely changed part of a group — folded until the person opens it. */
+/** The rarely changed part of a group — folded until the person opens it.
+ * 19.12: a calm solid surface instead of the only dashed block in the app; the chevron stands on the right. */
 export function Extra({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
-    <div className="rounded-2xl border border-dashed border-border p-4">
+    <div className="rounded-2xl bg-muted/35 px-4 py-2.5">
       <button type="button" aria-expanded={open} onClick={onToggle}
-              className="press flex min-h-9 w-full items-center gap-2 text-sm font-semibold text-muted-foreground">
-        <ChevronDown className={cn("size-4 transition-transform duration-200", open && "rotate-180")} />
+              className="press flex min-h-9 w-full items-center justify-between gap-2 text-sm font-medium text-foreground">
         Дополнительно
+        <ChevronDown className={cn("size-4 text-muted-foreground transition-transform duration-200", open && "rotate-180")} />
       </button>
-      {open && <div className="mt-4 space-y-4">{children}</div>}
+      {open && <div className="mt-3 space-y-4 pb-2">{children}</div>}
     </div>
   );
 }

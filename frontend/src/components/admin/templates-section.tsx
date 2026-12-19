@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, ChevronDown, LoaderCircle, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type HeaderTitleState, type MessageText, type ReasonKind } from "@/lib/api";
@@ -11,15 +12,17 @@ import { useAction, useLoad } from "@/lib/hooks";
 import { setReasons } from "@/lib/reasons";
 import { cn } from "@/lib/utils";
 import { Wordmark } from "../wordmark";
+import { AutoSaveBadge } from "./settings-ui";
 
 const input = "w-full rounded-xl border-0 bg-muted px-3 py-2.5 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
 
-/** 11.12: inside a group of «Настройки» a card has no chrome of its own (`bare`) — the group is the card; the list
- * stretches to its edges, the rows keep the padding of the group's body. */
-const bareCard = "-mx-5 md:-mx-6";
+/** 11.12: inside a group of «Настройки» a card has no chrome of its own (`bare`).
+ * 19.12 (ТЗ редизайна): the lists stay INSIDE the group's padding on a nested surface — the old -mx-5
+ * stretched them to the edges and cut the search's FLASH outline; the card says it saves by itself. */
+const bareCard = "rounded-2xl bg-muted/30";
 
 /** ТЗ 28.10 §2 (В2): the reason templates by kind of action — offered in every form, edited before sending. */
-export function ReasonsCard({ bare = false }: { bare?: boolean } = {}) {
+export function ReasonsCard({ bare = false, filter = "" }: { bare?: boolean; filter?: string } = {}) {
   const { data, setData } = useLoad(() => api.admin.reasons(), []);
   const [open, setOpen] = useState<string | null>(null);
   if (!data) return <Skeleton className="h-40 rounded-3xl" />;
@@ -27,18 +30,26 @@ export function ReasonsCard({ bare = false }: { bare?: boolean } = {}) {
     setData({ kinds });
     setReasons(kinds);
   };
+  const q = filter.trim().toLowerCase();
+  const kinds = q
+    ? data.kinds.filter((k) => k.title.toLowerCase().includes(q) || k.items.some((i) => i.text.toLowerCase().includes(q)))
+    : data.kinds;
+  const px = bare ? "px-4" : "px-5 md:px-6";
   return (
     <section className={cn("overflow-hidden", bare ? bareCard : "rounded-3xl bg-card shadow-lift")}>
-      <div className={bare ? "pb-2" : "px-5 pt-5 pb-2 md:px-6"}>
-        <h2 className="font-semibold">Шаблоны причин</h2>
+      <div className={cn(bare ? "px-4 pt-4 pb-2" : "px-5 pt-5 pb-2 md:px-6")}>
+        <span className="flex items-center justify-between gap-2">
+          <h2 className="font-semibold">Шаблоны причин</h2>
+          {bare && <AutoSaveBadge />}
+        </span>
         <p className="text-sm text-muted-foreground">
           Появляются кнопками там, где нужно указать причину: штраф, блокировка, отказ, отмена и другие. Текст можно поправить перед отправкой.
         </p>
       </div>
-      <ul className="divide-y">
-        {data.kinds.map((k) => (
+      <ul className="divide-y divide-border/60">
+        {kinds.map((k) => (
           <li key={k.kind}>
-            <button className="press flex w-full items-center gap-3 px-5 py-3.5 text-left md:px-6" onClick={() => setOpen(open === k.kind ? null : k.kind)}>
+            <button className={cn("press flex w-full items-center gap-3 py-3.5 text-left", px)} onClick={() => setOpen(open === k.kind ? null : k.kind)}>
               <span className="min-w-0 flex-1">
                 <span className="block font-medium">{k.title}</span>
                 {/* 10.12: two lines — on one, the list of templates broke off with «…» after the second word */}
@@ -48,15 +59,16 @@ export function ReasonsCard({ bare = false }: { bare?: boolean } = {}) {
               </span>
               <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open === k.kind && "rotate-180")} />
             </button>
-            {open === k.kind && <ReasonKindEditor kind={k} onChange={update} />}
+            {open === k.kind && <ReasonKindEditor kind={k} onChange={update} bare={bare} />}
           </li>
         ))}
+        {kinds.length === 0 && <li className={cn("py-3 text-sm text-muted-foreground", px)}>Ничего не нашлось.</li>}
       </ul>
     </section>
   );
 }
 
-function ReasonKindEditor({ kind, onChange }: { kind: ReasonKind; onChange: (k: ReasonKind[]) => void }) {
+function ReasonKindEditor({ kind, onChange, bare }: { kind: ReasonKind; onChange: (k: ReasonKind[]) => void; bare?: boolean }) {
   const [text, setText] = useState("");
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
   const { busy, run } = useAction();
@@ -70,7 +82,7 @@ function ReasonKindEditor({ kind, onChange }: { kind: ReasonKind; onChange: (k: 
     }
   };
   return (
-    <div className="space-y-2 px-5 pb-4 md:px-6">
+    <div className={cn("space-y-2 pb-4", bare ? "px-4" : "px-5 md:px-6")}>
       {kind.items.map((i) => (
         <div key={i.id} className="flex items-center gap-2 rounded-xl bg-muted/60 p-1.5 pl-3">
           {editing?.id === i.id ? (
@@ -106,35 +118,42 @@ function ReasonKindEditor({ kind, onChange }: { kind: ReasonKind; onChange: (k: 
 }
 
 /** ТЗ 28.10 §2 (В1): the bot's messages an admin may reword; placeholders like {ФИО_тренера} are filled by the bot. */
-export function TextsCard({ bare = false }: { bare?: boolean } = {}) {
+export function TextsCard({ bare = false, filter = "" }: { bare?: boolean; filter?: string } = {}) {
   const { data, setData } = useLoad(() => api.admin.texts(), []);
   const [open, setOpen] = useState<string | null>(null);
   if (!data) return <Skeleton className="h-40 rounded-3xl" />;
+  const q = filter.trim().toLowerCase();
+  const items = q ? data.items.filter((t) => t.title.toLowerCase().includes(q) || t.text.toLowerCase().includes(q)) : data.items;
+  const px = bare ? "px-4" : "px-5 md:px-6";
   return (
     <section className={cn("overflow-hidden", bare ? bareCard : "rounded-3xl bg-card shadow-lift")}>
-      <div className={bare ? "pb-2" : "px-5 pt-5 pb-2 md:px-6"}>
-        <h2 className="font-semibold">Тексты сообщений</h2>
+      <div className={cn(bare ? "px-4 pt-4 pb-2" : "px-5 pt-5 pb-2 md:px-6")}>
+        <span className="flex items-center justify-between gap-2">
+          <h2 className="font-semibold">Тексты сообщений</h2>
+          {bare && <AutoSaveBadge />}
+        </span>
         <p className="text-sm text-muted-foreground">Что бот пишет кандидатам и сотрудникам. Слова в фигурных скобках бот заменит сам — их нужно оставить.</p>
       </div>
-      <ul className="divide-y">
-        {data.items.map((t) => (
+      <ul className="divide-y divide-border/60">
+        {items.map((t) => (
           <li key={t.key}>
-            <button className="press flex w-full items-center gap-3 px-5 py-3.5 text-left md:px-6" onClick={() => setOpen(open === t.key ? null : t.key)}>
+            <button className={cn("press flex w-full items-center gap-3 py-3.5 text-left", px)} onClick={() => setOpen(open === t.key ? null : t.key)}>
               <span className="min-w-0 flex-1">
                 <span className="block font-medium">{t.title}</span>
                 <span className="block text-sm text-muted-foreground">{t.edited ? "изменён" : "исходный текст"}</span>
               </span>
               <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open === t.key && "rotate-180")} />
             </button>
-            {open === t.key && <TextEditor item={t} onSaved={(items) => setData({ items })} />}
+            {open === t.key && <TextEditor item={t} onSaved={(items) => setData({ items })} bare={bare} />}
           </li>
         ))}
+        {items.length === 0 && <li className={cn("py-3 text-sm text-muted-foreground", px)}>Ничего не нашлось.</li>}
       </ul>
     </section>
   );
 }
 
-function TextEditor({ item, onSaved }: { item: MessageText; onSaved: (items: MessageText[]) => void }) {
+function TextEditor({ item, onSaved, bare }: { item: MessageText; onSaved: (items: MessageText[]) => void; bare?: boolean }) {
   const [text, setText] = useState(item.text);
   const { busy, run } = useAction();
   const save = async (value: string | null) => {
@@ -149,11 +168,30 @@ function TextEditor({ item, onSaved }: { item: MessageText; onSaved: (items: Mes
       /* toast shown */
     }
   };
+  const copy = async (p: string) => {
+    try {
+      await navigator.clipboard.writeText(`{${p}}`);
+      toast.success(`Скопировано: {${p}}`);
+    } catch {
+      toast(`Не вышло скопировать — впишите вручную: {${p}}`);
+    }
+  };
   return (
-    <div className="space-y-2 px-5 pb-4 md:px-6">
+    <div className={cn("space-y-2 pb-4", bare ? "px-4" : "px-5 md:px-6")}>
       <textarea rows={8} className={cn(input, "resize-y leading-snug")} value={text} onChange={(e) => setText(e.target.value.slice(0, 3500))} />
       {item.placeholders.length > 0 && (
-        <p className="text-xs text-muted-foreground">Обязательно оставить: {item.placeholders.map((p) => `{${p}}`).join(", ")}</p>
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">Обязательно оставить (нажмите, чтобы скопировать):</p>
+          {/* 19.12 (ТЗ редизайна): подстановки — чипами, а не мелкой серой строкой */}
+          <div className="flex flex-wrap gap-1.5">
+            {item.placeholders.map((p) => (
+              <button key={p} type="button" onClick={() => void copy(p)}
+                      className="press rounded-lg bg-muted px-2 py-1 font-mono text-xs text-foreground hover:bg-muted/70">
+                {`{${p}}`}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       <div className="flex flex-wrap gap-2">
         <Button className="press h-11 rounded-xl" disabled={!!busy || text === item.text || !text.trim()} onClick={() => save(text)}>
@@ -179,7 +217,8 @@ export function GlobalLinkCard({ bare = false }: { bare?: boolean } = {}) {
   if (!data) return <Skeleton className="h-32 rounded-3xl" />;
   const link = data.link;
   const t = title ?? link?.title ?? "";
-  const u = url ?? link?.url ?? "https://t.me/";
+  // 19.12 (ТЗ редизайна): пустое поле пусто — «https://t.me/» только placeholder, не мнимый черновик
+  const u = url ?? link?.url ?? "";
   const save = async (active: boolean, ok: string) => {
     try {
       const res = await run("link", () => api.admin.saveGlobalLink({ title: t.trim(), url: u.trim(), active }), ok);
@@ -199,8 +238,11 @@ export function GlobalLinkCard({ bare = false }: { bare?: boolean } = {}) {
       </div>
       <input className={input} placeholder="Название кнопки" value={t} onChange={(e) => setTitle(e.target.value.slice(0, 40))} />
       <input className={input} placeholder="https://t.me/имя_бота" value={u} inputMode="url" onChange={(e) => setUrl(e.target.value.slice(0, 300))} />
+      {(!t.trim() || !u.trim()) && (
+        <p className="text-xs text-muted-foreground">Укажите название и ссылку — без них кнопка не создаётся.</p>
+      )}
       <div className="flex flex-wrap gap-2">
-        <Button className="press h-11 rounded-xl" disabled={!!busy || !t.trim()} onClick={() => save(link ? link.active : true, link ? "Сохранено" : "Кнопка создана")}>
+        <Button className="press h-11 rounded-xl" disabled={!!busy || !t.trim() || !u.trim()} onClick={() => save(link ? link.active : true, link ? "Сохранено" : "Кнопка создана")}>
           {busy === "link" && <LoaderCircle className="animate-spin" />} {link ? "Сохранить" : "Создать"}
         </Button>
         {link && (
@@ -222,7 +264,7 @@ export function GlobalLinkCard({ bare = false }: { bare?: boolean } = {}) {
 
 /** ТЗ 29.10 §7: the label above the role in the header (the «выход» wordmark): any text, hidden or back to «выход».
  * The preview is the header's own look — the same font, size and colour — with the viewer's role under it. */
-export function HeaderTitleCard({ bare = false }: { bare?: boolean } = {}) {
+export function HeaderTitleCard({ bare = false, roleTitle }: { bare?: boolean; roleTitle?: string } = {}) {
   const { data, setData } = useLoad(() => api.admin.headerTitle(), []);
   const [text, setText] = useState<string | null>(null);
   const [pending, setPending] = useState<{ blob: Blob; url: string } | null>(null);
@@ -280,7 +322,7 @@ export function HeaderTitleCard({ bare = false }: { bare?: boolean } = {}) {
           <Wordmark className="block text-xl leading-tight" text={shownInPreview} />
         )}
         <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-          <span className="size-1.5 shrink-0 rounded-full bg-primary" /> Администратор
+          <span className="size-1.5 shrink-0 rounded-full bg-primary" /> {roleTitle ?? "Администратор"}
         </span>
       </div>
       <input className={input} placeholder={data.fallback} value={t} maxLength={32}

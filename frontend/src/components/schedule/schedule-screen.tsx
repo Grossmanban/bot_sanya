@@ -170,7 +170,6 @@ export function ScheduleScreen({
               : week?.days.map((day, i) => (
                   <DayRow key={`${week.start}-${day.date}`} day={day} index={i} selected={wide && openDate === day.date}
                           limit={limitByDate.get(day.date) ?? null} staff={!!week?.limits?.is_staff}
-                          enabled={!!week?.limits?.enabled}
                           onOpen={() => open(day)} />
                 ))}
           </div>
@@ -266,8 +265,8 @@ const FLAG_TONE = {
   cancel: { text: "text-cancel", dot: "bg-cancel" },
 };
 
-function DayRow({ day, index, selected, limit, staff, enabled, onOpen }: {
-  day: Day; index: number; selected: boolean; limit?: LimitDay | null; staff?: boolean; enabled?: boolean; onOpen: () => void;
+function DayRow({ day, index, selected, limit, staff, onOpen }: {
+  day: Day; index: number; selected: boolean; limit?: LimitDay | null; staff?: boolean; onOpen: () => void;
 }) {
   const state = dayState(day.my_shift);
   const meta = STATUS_META[state];
@@ -327,7 +326,7 @@ function DayRow({ day, index, selected, limit, staff, enabled, onOpen }: {
           others={day.colleagues}
           index={index}
         />
-        {limit && <DayVolumeBar limit={limit} past={day.is_past} today={day.is_today} staff={staff} enabled={enabled} />}
+        {limit && <DayVolumeBar limit={limit} past={day.is_past} today={day.is_today} staff={staff} />}
         <span className="mt-2 flex justify-between gap-3 text-xs text-muted-foreground">
           <span className="truncate">
             {needsReport ? (

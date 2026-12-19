@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChipStrip } from "@/components/ui/chip-strip";
-import { api, type AdminDay, type AdminShift, type Capability, type Product, type ReportCounts, type StatsItem, type UnmarkedPerson, type User } from "@/lib/api";
+import { api, ROLE_TITLES, type AdminDay, type AdminShift, type Capability, type Product, type ReportCounts, type StatsItem, type UnmarkedPerson, type User } from "@/lib/api";
 import { TONE_CHIP } from "@/lib/tone";
 import {
   STATUS_META,
@@ -265,7 +265,8 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
       case "plus": return <AliceAdmin product="plus" />;
       case "manuals": return <ManualsAdmin />;
       case "broadcast": return <BroadcastSection me={me} />;
-      case "settings": return <SettingsSection onOpenFund={() => setSection("fund")} />;
+      case "settings": return <SettingsSection onOpenFund={() => setSection("fund")}
+                                               onNavigate={(s) => setSection(s)} roleTitle={ROLE_TITLES[me.role]} />;
     }
   }
 
