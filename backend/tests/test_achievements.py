@@ -493,3 +493,59 @@ def test_manual_issue_only_active_employees(conn, make_user):
     ok = make_user(first="Работ")
     claim, changed = achievements.create_manual_claim(conn, owner, ach["id"], ok["id"], "тест", key())
     assert changed and claim["id"]
+
+
+def test_icon_replace_changes_url_and_serves_new_bytes(conn, make_user):
+    """25.12 (ТЗ «Пешеходы» №4): замена картинки меняет icon_url (версия от file_id) даже в том же
+    10-минутном окне подписи; эндпоинт отдаёт новые байты, старая версия — 403, ссылка без версии
+    (старые клиенты) работает с коротким кэшем. Выданные достижения видят новую картинку."""
+    from fastapi.testclient import TestClient
+
+    from app import media
+    from app.api import create_app
+
+    from .test_api import headers
+    from .test_features import FakeNotifier
+    owner = setup(conn)
+    u = make_user()
+    ach = mkach(conn, owner)
+    fid1 = media.save_local(b"\x89PNG-old", "png")
+    fid2 = media.save_local(b"\x89PNG-new", "png")
+    a, _ = achievements.update_achievement(conn, owner, ach["id"], {"icon_image": fid1}, key())
+    url1 = a["icon_url"]
+    assert "&v=" in url1
+    client = TestClient(create_app(conn, FakeNotifier(conn)))
+    r1 = client.get(url1)
+    assert r1.status_code == 200 and r1.content == b"\x89PNG-old"
+    assert "immutable" in r1.headers["cache-control"]
+    a, _ = achievements.update_achievement(conn, owner, ach["id"], {"icon_image": fid2}, key())
+    url2 = a["icon_url"]
+    assert url2 != url1                       # то же окно подписи — адрес всё равно другой
+    r2 = client.get(url2)
+    assert r2.status_code == 200 and r2.content == b"\x89PNG-new"
+    assert client.get(url1).status_code == 403  # старая версия больше не отдаётся
+    legacy = url2.split("&v=")[0]
+    r3 = client.get(legacy)
+    assert r3.status_code == 200 and r3.content == b"\x89PNG-new"
+    assert "immutable" not in r3.headers["cache-control"]
+    # очередь заявок и выданные достижения строят тот же версионированный URL
+    conn.execute("UPDATE users SET lp_total = 100 WHERE id = ?", (u["id"],))
+    achievements.detect(conn)
+    claims = achievements.list_claims(conn, owner)
+    assert claims[0]["icon_url"] == url2
+    cid = claims[0]["id"]
+    achievements.decide_claim(conn, owner, cid, True, None, key())
+    assert achievements.user_achievements(conn, u["id"])[0]["icon_url"] == url2
+    assert achievements.top5(conn, u["id"])[0]["icon_url"] == url2
+
+
+def test_long_file_id_not_truncated(conn):
+    """25.12 (ТЗ №4): file_id длиннее 200 символов не обрезается — обрезка ломала ссылку на картинку."""
+    owner = setup(conn)
+    ach = mkach(conn, owner)
+    fid = "AgACAgIAAxkBAAI" + "x" * 300
+    a, changed = achievements.update_achievement(conn, owner, ach["id"], {"icon_image": fid}, key())
+    assert changed and a["icon_image"] == fid
+    a2, _ = achievements.create_achievement(conn, owner, {
+        "title": "Длинный id", "rarity": "common", "condition_type": "manual", "icon_image": fid}, key())
+    assert a2["icon_image"] == fid

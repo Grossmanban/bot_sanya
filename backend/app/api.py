@@ -3523,15 +3523,24 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"violation": violation_out(result.violation), "changed": result.changed}
 
     @api.get("/media/achievement/{ach_id}")
-    async def achievement_photo(ach_id: int, exp: int, sig: str):
-        """10.12: своя картинка достижения — квадратная PNG владельца; кэш как у эмблем LADDER."""
+    async def achievement_photo(ach_id: int, exp: int, sig: str, v: str | None = None):
+        """10.12: своя картинка достижения — квадратная PNG владельца. 25.12 (ТЗ №4): v — версия от file_id;
+        замена картинки меняет URL и браузер не берёт старые байты из кэша. Версионированную ссылку кэшируем
+        надолго (байты по ней не меняются), ссылку без версии (старые клиенты) — по-прежнему на 5 минут."""
         if not media.verify(ach_id, exp, sig, kind="achievement"):
             raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
         row = conn.execute("SELECT icon_image FROM ladder_achievements WHERE id = ?", (ach_id,)).fetchone()
-        found = await notifier.fetch_photo(row["icon_image"]) if row and row["icon_image"] else None
+        fid = row["icon_image"] if row else None
+        if not fid:
+            raise svc.ServiceError("Картинка не найдена", 404, "not_found")
+        versioned = v == hashlib.sha256(fid.encode()).hexdigest()[:8]
+        if v is not None and not versioned:
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        found = await notifier.fetch_photo(fid)
         if found is None:
             raise svc.ServiceError("Картинка не найдена", 404, "not_found")
-        return Response(found[0], media_type=found[1], headers={"Cache-Control": "public, max-age=300"})
+        cache = "public, max-age=31536000, immutable" if versioned else "public, max-age=300"
+        return Response(found[0], media_type=found[1], headers={"Cache-Control": cache})
 
     @api.get("/media/tx/{tx_id}")
     async def tx_photo(tx_id: int, exp: int, sig: str):
@@ -4587,40 +4596,66 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             raise svc.ServiceError("Некорректный номер", 422, "bad_phone")
         clean = name.strip()[:80]
         who = html.escape(clean)
-        initials = html.escape("".join(w[0].upper() for w in clean.split()[:2])) if clean else "📞"
+        initials = html.escape("".join(w[0].upper() for w in clean.split()[:2])) if clean else ""
         # Safari разрешает tel: только по явному нажатию — большая кнопка; автопереход пробуем для других браузеров.
-        # Оформление — в стиле Telegram: синяя кнопка, карточка, аватар с инициалами, тёмная тема по системе.
+        # 25.12 (ТЗ «Пешеходы» №16): оформление в дизайн-системе приложения (DESIGN.md) — чернильная база,
+        # один акцент на главную кнопку, Unbounded для имени, табличные цифры номера; номер — обычная
+        # кликабельная строка, не синяя ссылка. Тема — по системе (страница живёт во внешнем браузере).
+        phone_svg = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+                     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+                     '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 '
+                     '19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 '
+                     '2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 '
+                     '2.81.7A2 2 0 0 1 22 16.92z"/></svg>')
+        avatar_inner = initials or phone_svg
         style = (
+            "@font-face{font-family:'Unbounded Variable';font-style:normal;font-weight:200 900;font-display:swap;"
+            "src:url('/fonts/unbounded-cyrillic.woff2') format('woff2-variations');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}"
+            "@font-face{font-family:'Unbounded Variable';font-style:normal;font-weight:200 900;font-display:swap;"
+            "src:url('/fonts/unbounded-latin.woff2') format('woff2-variations');unicode-range:U+0000-00FF,U+20BD}"
             "*{box-sizing:border-box;margin:0}"
-            "body{font-family:-apple-system,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;min-height:100vh;"
-            "display:flex;align-items:center;justify-content:center;background:#f4f4f5;padding:1.5rem}"
-            ".card{width:100%;max-width:22rem;background:#fff;border-radius:1.25rem;padding:2rem 1.5rem;"
-            "text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}"
-            ".avatar{width:5rem;height:5rem;margin:0 auto 1rem;border-radius:50%;"
-            "background:linear-gradient(135deg,#2aabee,#229ed9);color:#fff;display:flex;align-items:center;"
-            "justify-content:center;font-size:1.9rem;font-weight:600}"
-            ".name{font-size:1.25rem;font-weight:700;color:#0f1419;word-break:break-word}"
-            ".number{margin-top:.3rem;color:#707579;font-size:1.05rem;font-variant-numeric:tabular-nums}"
-            ".hint{margin-top:.6rem;color:#707579;font-size:.9rem}"
-            ".call{display:block;margin-top:1.4rem;background:linear-gradient(135deg,#2aabee,#229ed9);color:#fff;"
-            "text-decoration:none;font-size:1.1rem;font-weight:600;padding:1rem;border-radius:.9rem;"
-            "box-shadow:0 4px 14px rgba(42,171,238,.35)}"
+            "body{font-family:'Onest Variable',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;"
+            "min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F2F3F7;padding:1rem;"
+            "color:#161A33;-webkit-font-smoothing:antialiased}"
+            ".card{width:100%;max-width:22rem;background:#fff;border-radius:1rem;padding:2rem 1.5rem;text-align:center;"
+            "box-shadow:0 1px 2px rgba(22,26,51,.05),0 8px 24px rgba(22,26,51,.08)}"
+            ".avatar{width:5rem;height:5rem;margin:0 auto 1rem;border-radius:50%;background:rgba(22,26,51,.07);"
+            "color:#161A33;display:flex;align-items:center;justify-content:center;"
+            "font-family:'Unbounded Variable',sans-serif;font-size:1.6rem;font-weight:600;letter-spacing:-.02em}"
+            ".avatar svg{width:2rem;height:2rem}"
+            ".name{font-family:'Unbounded Variable',sans-serif;font-size:1.25rem;font-weight:600;line-height:1.25;"
+            "letter-spacing:-.02em;word-break:break-word}"
+            ".number{display:inline-block;margin-top:.5rem;color:#161A33;font-size:1.35rem;font-weight:600;"
+            "font-variant-numeric:tabular-nums;letter-spacing:.01em;text-decoration:none}"
+            ".hint{margin-top:.75rem;color:#6B7090;font-size:.85rem;line-height:1.45}"
+            ".call{display:flex;align-items:center;justify-content:center;gap:.5rem;margin-top:1.4rem;min-height:3.25rem;"
+            "background:#161A33;color:#fff;text-decoration:none;font-size:.95rem;font-weight:600;padding:.75rem 1rem;"
+            "border-radius:.875rem;transition:transform 150ms cubic-bezier(0.2,0.8,0.2,1)}"
+            ".call svg{width:1.1rem;height:1.1rem}"
             ".call:active{transform:scale(.98)}"
-            ".back{display:inline-block;margin-top:1.3rem;color:#229ed9;text-decoration:none;font-size:.95rem;font-weight:600}"
-            "@media (prefers-color-scheme:dark){body{background:#0e1621}.card{background:#17212b;box-shadow:none}"
-            ".name{color:#f5f5f5}.number,.hint{color:#7d8b99}.back{color:#6ab3f3}}"
+            ".back{display:inline-flex;align-items:center;gap:.4rem;margin-top:1.3rem;color:#6B7090;text-decoration:none;"
+            "font-size:.9rem;font-weight:600;min-height:2.75rem}"
+            ".back svg{width:1rem;height:1rem}"
+            "@media (prefers-color-scheme:dark){body{background:#0D1024;color:#ECEEF8}"
+            ".card{background:#161A33;box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 8px 24px rgba(0,0,0,.35)}"
+            ".avatar{background:rgba(236,238,248,.09);color:#ECEEF8}.number{color:#ECEEF8}"
+            ".hint,.back{color:#A6ABC8}.call{background:#ECEEF8;color:#161A33}}"
+            "@media (prefers-reduced-motion:reduce){.call{transition:none}}"
         )
+        back_svg = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+                    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+                    '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>')
         page = (
             '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta http-equiv="refresh" content="1;url=tel:+{digits}"><title>Звонок</title>'
             f'<style>{style}</style></head><body><div class="card">'
-            f'<div class="avatar">{initials}</div>'
+            f'<div class="avatar">{avatar_inner}</div>'
             f'<p class="name">{who or "Звонок"}</p>'
-            f'<p class="number">+{digits}</p>'
+            f'<a class="number" href="tel:+{digits}">+{digits}</a>'
             '<p class="hint">Нажмите кнопку — телефон предложит звонок</p>'
-            f'<a class="call" href="tel:+{digits}">📞 Позвонить</a>'
-            '<a class="back" href="tg://">← Вернуться в Telegram</a>'
+            f'<a class="call" href="tel:+{digits}">{phone_svg} Позвонить</a>'
+            f'<a class="back" href="tg://">{back_svg} Вернуться в Telegram</a>'
             '</div>'
             f'<script>setTimeout(function(){{location.replace("tel:+{digits}")}},300)</script>'
             '</body></html>'

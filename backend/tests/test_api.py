@@ -537,11 +537,16 @@ def test_header_image(client, conn):
 
 def test_call_page_redirects_to_the_dialer(client):
     """10.12: запасной путь звонка — https-страница переводит в набор; номер строго проверяется.
-    11.12: имя человека (экранируется), аватар с инициалами и кнопка возврата в Telegram."""
+    11.12: имя человека (экранируется), аватар с инициалами и кнопка возврата в Telegram.
+    25.12 (ТЗ «Пешеходы» №16): номер — обычная кликабельная строка, не синяя ссылка; иконки SVG, без эмодзи."""
     r = client.get("/api/call?tel=%2B79001234567")
     assert r.status_code == 200 and 'location.replace("tel:+79001234567")' in r.text
     assert r.headers["cache-control"] == "no-store"
     assert 'href="tg://"' in r.text
+    assert 'class="number" href="tel:+79001234567"' in r.text
+    assert 'class="call" href="tel:+79001234567"' in r.text
+    assert "📞" not in r.text and "#2aabee" not in r.text
+    assert '<div class="avatar"><svg' in r.text          # без имени — иконка телефона, не эмодзи
     assert client.get("/api/call?tel=javascript:alert(1)").status_code == 422
     assert client.get("/api/call?tel=123").status_code == 422
     r = client.get("/api/call", params={"tel": "+79001234567", "name": "Боксовая Екатерина"})

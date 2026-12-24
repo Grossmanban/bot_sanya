@@ -1,6 +1,6 @@
 # LADDER — статусы, LP, лидерборд, достижения
 
-**Обновлено:** 2026-12-19 · **Исходники:** `backend/app/ladder.py`, `backend/app/lp.py`, `backend/app/permissions.py`,
+**Обновлено:** 2026-12-25 · **Исходники:** `backend/app/ladder.py`, `backend/app/lp.py`, `backend/app/permissions.py`,
 `backend/app/api.py`, `backend/app/jobs.py`, `backend/app/notify.py`, `backend/app/bot.py`, миграции 58, 64 (`db.py`)
 **ТЗ:** `docs/tz-ladder.md` (утверждено владельцем 01.12).
 
@@ -277,7 +277,10 @@ Callback `ladder:` в `bot.py` (право `ladder`). Тексты inline (па�
   Кнопки бота `ach:ok|no:<claim>`.
 - **10.12, картинки и отзыв:** `ladder_achievements.icon_image` (миграция 66) — file_id своей картинки владельца
   (квадратная PNG, загрузка через `/admin/media`); в ответах каталога/заявок/топ-5 — `icon_url`
-  (`GET /api/media/achievement/{id}`, кэш 5 мин). `revoke_claim` (миграция 67, статус `revoked`): отзыв выданного
+  (`GET /api/media/achievement/{id}?exp&sig&v`): `v` — версия от file_id (`_icon_url`, паттерн картинки шапки),
+  замена картинки меняет URL и браузер не показывает старую из кэша; версионированная ссылка кэшируется
+  `immutable`, ссылка без `v` (старые клиенты) — 5 мин; `v` не от текущей картинки — 403 `bad_link`.
+  file_id хранится до 512 символов (обрезка до 200 ломала длинные id). `revoke_claim` (миграция 67, статус `revoked`): отзыв выданного
   достижения, право `achievement_confirm`; награда LP списывается из бонусных операцией «Отзыв достижения»
   (защищённые не трогаются, не больше фактических бонусных), выполненное условие снова детектится. Сотруднику уходит уведомление `achievement_revoked` (название, «выдача отменена руководителем»,
   фактически списанная сумма −N LP); редкость в уведомлениях о выдаче — по-русски (`RARITY_RU`), не английский код. `user_achievements` — подтверждённые

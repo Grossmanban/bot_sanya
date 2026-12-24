@@ -5,6 +5,7 @@ earned ones are kept forever even if conditions change or the status is lost. Se
 title/condition/progress until earned.
 """
 
+import hashlib
 import json
 import sqlite3
 from datetime import date
@@ -47,9 +48,18 @@ def _obj(v):
     return v if isinstance(v, (dict, list)) else json.loads(v)
 
 
+def _icon_url(ach_id: int, icon_image: str | None) -> str | None:
+    """25.12 (ТЗ «Пешеходы» №4): версия от file_id в URL — замена картинки меняет адрес, и браузер/WebView
+    не показывает старую картинку из кэша (паттерн картинки шапки). Без версии URL совпадал в пределах
+    10-минутного окна подписи, и Cache-Control отдавал старые байты."""
+    if not icon_image:
+        return None
+    return media.photo_url(ach_id, kind="achievement") + "&v=" + hashlib.sha256(icon_image.encode()).hexdigest()[:8]
+
+
 def _art(row: dict) -> dict:
     """10.12: подписанный URL своей картинки достижения; без картинки — None (фронт покажет значок)."""
-    row["icon_url"] = media.photo_url(row["id"], kind="achievement") if row.get("icon_image") else None
+    row["icon_url"] = _icon_url(row["id"], row.get("icon_image"))
     return row
 
 
@@ -95,7 +105,8 @@ def create_achievement(conn: sqlite3.Connection, actor: dict, data: dict, key: s
             (title, (data.get("description") or "")[:500], rarity, (data.get("icon") or "star")[:40],
              1 if data.get("secret") else 0, ctype, json.dumps(data.get("condition_params") or {}, ensure_ascii=False),
              json.dumps(data.get("reward") or {}, ensure_ascii=False),
-             str(data["icon_image"])[:200] if data.get("icon_image") else None, actor["telegram_id"], now_iso(),
+             # file_id Telegram бывает длиннее 200 символов — обрезка ломала ссылку на картинку
+             str(data["icon_image"])[:512] if data.get("icon_image") else None, actor["telegram_id"], now_iso(),
              1 if data.get("unique") else 0))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACHIEVEMENT_CREATED", key=key,
                   new={"achievement": cur.lastrowid, "title": title})
@@ -142,7 +153,7 @@ def update_achievement(conn: sqlite3.Connection, actor: dict, ach_id: int, data:
              (data.get("icon") or ach["icon"])[:40], 1 if data.get("secret", ach["secret"]) else 0,
              ctype, json.dumps(params, ensure_ascii=False),
              json.dumps(new_reward, ensure_ascii=False),
-             (str(icon_image)[:200] or None) if icon_image else None,
+             (str(icon_image)[:512] or None) if icon_image else None,
              1 if data.get("enabled", ach["enabled"]) else 0, version, now_iso(),
              1 if data.get("unique", ach["unique"]) else 0, ach_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="ACHIEVEMENT_CHANGED", key=key,
@@ -294,7 +305,7 @@ def list_claims(conn: sqlite3.Connection, actor: dict, status: str | None = None
             continue
         out.append({"id": r["id"], "achievement_id": r["achievement_id"], "user_id": r["user_id"],
                     "name": svc.full_name(dict(r)), "title": r["title"], "rarity": r["rarity"], "icon": r["icon"],
-                    "icon_url": media.photo_url(r["achievement_id"], kind="achievement") if r["icon_image"] else None,
+                    "icon_url": _icon_url(r["achievement_id"], r["icon_image"]),
                     "status": r["status"], "progress": json.loads(r["progress"]), "detected_at": r["detected_at"],
                     "decided_at": r["decided_at"], "decision_reason": r["decision_reason"]})
     return out
