@@ -22,7 +22,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="ru" suppressHydrationWarning>
       <head>
-        {/* Telegram Mini App SDK: provides window.Telegram.WebApp (initData, theme, haptics, fullscreen) */}
+        {/* Telegram Mini App SDK: provides window.Telegram.WebApp (initData, theme, haptics, fullscreen).
+            Синхронно: стаб стенда и initData должны быть готовы до старта приложения (defer ломает порядок
+            со стабом стенда — отложено до отдельной аккуратной правки). */}
         {/* eslint-disable-next-line @next/next/no-sync-scripts */}
         <script src="https://telegram.org/js/telegram-web-app.js?59" />
         {/* 19.12 (ТЗ улучшения §5): эмблемы LADDER больше не preload-ятся все пять на каждой загрузке (~406 КБ).

@@ -3,6 +3,8 @@
 
 from datetime import date, timedelta
 
+import pytest
+
 from app import app_settings, ladder, limits
 from app import services as svc
 
@@ -38,3 +40,20 @@ def test_week_source_normalizes_to_monday(conn, make_user):
     ladder.set_week_source(conn, owner, wednesday, [{"user_id": u["id"], "published": 100, "quality_dev": 10}], key())
     row = conn.execute("SELECT week_start FROM ladder_weeks WHERE user_id = ?", (u["id"],)).fetchone()
     assert row["week_start"] == "2026-10-05"                     # понедельник той же недели
+
+
+def test_request_allowed_on_nonfull_day_when_volume_exceeds_remaining(conn, make_user):
+    """25.12 хотфикс: 409 limit_full приходит и на НЕполном дне, когда объём записи больше остатка. Запрос
+    индивидуального разрешения должен создаваться и на неполном дне — сервер не требует полноты дня, а фронтенд
+    теперь открывает шторку запроса при limit_full (раньше кнопка была только при state=="full")."""
+    setup(conn, make_user, limit=100)
+    ivan = person(conn, make_user, "Иван")
+    petya = person(conn, make_user, "Петя")
+    today = svc.now_local().date()
+    day = today + timedelta(days=1)
+    book(conn, petya, day, 60)                                   # занято 60 из 100, остаток 40 — день НЕ полон
+    with pytest.raises(svc.ServiceError) as e:                   # обычная запись 50 закрыта: 60+50>100
+        limits.check_team_limit(conn, ivan, day, 50)
+    assert e.value.code == "limit_full"
+    req, changed = limits.create_request(conn, ivan, day, 50, "нужно выйти", key())
+    assert changed and req["status"] == "pending" and req["volume"] == 50

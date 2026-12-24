@@ -1,0 +1,27 @@
+/* 19.12 (ТЗ улучшения §5): субсет Unbounded — только нужные алфавиты (файлы в public/fonts).
+   Полный index.css пакета объявляет 5 subset-файлов (cyrillic-ext, cyrillic, vietnamese, latin-ext, latin);
+   браузер качает каждый, чей unicode-range встречается в тексте. Для русского UI это cyrillic + latin +
+   latin-ext (115 КБ — ради знака ₽ U+20BD и редких расширенных латинских глифов). Оставляем cyrillic + latin
+   (~82 КБ вместо ~196 КБ), а ₽ добавляем в latin-диапазон: если глиф есть в latin-файле — он отрисуется в
+   Unbounded, иначе возьмётся из Onest (следующий в --font-display). Неиспользуемые cyrillic-ext / vietnamese /
+   latin-ext не грузятся. Файлы — копии subset-woff2 из @fontsource-variable/unbounded/files. */
+
+/* unbounded-cyrillic-wght-normal */
+@font-face {
+  font-family: 'Unbounded Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("/fonts/unbounded-cyrillic.woff2") format('woff2-variations');
+  unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+
+/* unbounded-latin-wght-normal (+ ₽ U+20BD) */
+@font-face {
+  font-family: 'Unbounded Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("/fonts/unbounded-latin.woff2") format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+20BD,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}

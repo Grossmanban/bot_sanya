@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
-import { api, isStaff, type Day, type LastShift, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
+import { api, ApiError, isStaff, type Day, type LastShift, type LimitDay, type Point, type Pricing, type Shift, type User } from "@/lib/api";
 import { STATUS_META, WEEKDAYS, bonusText, dayMonth, dayState, parseDay, plural, rub, timeRange, weekdaysText } from "@/lib/format";
 import { readLocal, useAction, writeLocal } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
@@ -180,8 +180,13 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
         await run("restore", (k) => api.restore(shift.id, payload, k), "Смена восстановлена");
       }
       await onChanged();
-    } catch {
-      /* toast shown by useAction */
+    } catch (e) {
+      // 25.12 хотфикс: 409 limit_full приходит и на НЕполном дне, когда объём записи превышает остаток.
+      // Кнопка «Запросить разрешение» раньше была только при state==="full", и сотрудник оставался без действия
+      // («жму Выйду — ничего не происходит»). Открываем запрос индивидуального разрешения с его объёмом.
+      if (e instanceof ApiError && e.code === "limit_full") {
+        setRequesting(true);
+      }
     }
   }
 
@@ -474,7 +479,7 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
       </div>
 
       {limit && (
-        <RequestSheet day={day} limit={limit} open={requesting}
+        <RequestSheet day={day} limit={limit} open={requesting} prefill={form.volume}
                       onClose={() => setRequesting(false)} onDone={onChanged} />
       )}
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
@@ -13,12 +13,14 @@ import { VolumeStepper } from "./volume-stepper";
 const num = (n: number) => n.toLocaleString("ru-RU");
 
 /** 01.12: «Запрос на дополнительный выход» — the individual over-limit exception, bottom-sheet style. */
-export function RequestSheet({ day, limit, open, onClose, onDone }: {
+export function RequestSheet({ day, limit, open, onClose, onDone, prefill }: {
   day: Day;
   limit: LimitDay;
   open: boolean;
   onClose: () => void;
   onDone: () => Promise<void> | void;
+  /** 25.12 хотфикс: объём, который сотрудник пытался записать (при limit_full на неполном дне) — подставляем в степпер */
+  prefill?: string;
 }) {
   const [volume, setVolume] = useState("");
   const [comment, setComment] = useState("");
@@ -26,6 +28,11 @@ export function RequestSheet({ day, limit, open, onClose, onDone }: {
   const { busy, run } = useAction();
   const { weekday } = parseDay(day.date);
   const v = Number(volume) || 0;
+
+  // при открытии подставляем объём из формы (если был) — чтобы не вводить заново после «лимит заполнен»
+  useEffect(() => {
+    if (open) setVolume(prefill ?? "");
+  }, [open, prefill]);
 
   const submit = async () => {
     try {
