@@ -42,8 +42,7 @@ function presets(today: string, firstDate?: string | null) {
 
 const field = "h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none focus:ring-2 focus:ring-ring/25";
 
-export function AnalyticsSection() {
-  const [view, setView] = useState<"person" | "team">("person");
+export function AnalyticsSection({ view, onView }: { view: "person" | "team"; onView: (v: "person" | "team") => void }) {
   const [showBlocked, setShowBlocked] = useState(false);
   const people = useLoad(() => api.admin.analyticsPeople(showBlocked), [showBlocked]);
   const [user, setUser] = useState<AnalyticsPersonRow | null>(null);
@@ -81,7 +80,7 @@ export function AnalyticsSection() {
   const pickPerson = (p: AnalyticsTeamPerson) => {
     tapHaptic();
     setUser({ user_id: p.user_id, name: p.name, username: p.username, telegram_id: p.telegram_id, blocked: p.blocked, network_id: null });
-    setView("person");
+    onView("person");
   };
 
   const periodPicker = (r: { label: string; from: string; to: string }, set: (r: { label: string; from: string; to: string }) => void) => (
@@ -110,14 +109,8 @@ export function AnalyticsSection() {
   return (
     <div className="space-y-4">
       <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
-        <div className="flex gap-1 rounded-xl bg-muted p-0.5">
-          {([["person", "По сотруднику"], ["team", "Вся команда"]] as const).map(([id, label]) => (
-            <button key={id} onClick={() => { tapHaptic(); setView(id); }}
-                    className={cn("press flex-1 rounded-lg px-3 py-1.5 text-sm font-semibold", view === id ? "bg-card shadow-lift" : "text-muted-foreground")}>
-              {label}
-            </button>
-          ))}
-        </div>
+        {/* 25.12 (ТЗ «Меньше кнопок»): «Сотрудник / Команда» moved to the section's tab bar (admin-screen.tsx) —
+            here it was a second switch under the section's own tabs */}
         {view === "person" && (people.data ? (
           <PersonPicker people={people.data.items} value={user} onChange={setUser} />
         ) : <Skeleton className="h-12 rounded-2xl" />)}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Ban, Check, ChevronRight, Coins, EyeOff, LoaderCircle, Megaphone, MessageCircle, Pause, Play, Wallet, X } from "lucide-react";
+import { Ban, Check, ChevronRight, Coins, EyeOff, LoaderCircle, Megaphone, Pause, Play, Wallet, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { SegmentTabs, type SegmentTab } from "@/components/ui/segment-tabs";
 import { api, ROLE_TITLES, type Capability, type GrantCatalogItem, type ProfileStatus, type Role, type User } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { dayMonth, offFor } from "@/lib/format";
@@ -33,6 +34,7 @@ import { PersonForm, StatusPill } from "../profile/person-form";
 import { ReasonForm } from "../training/shared";
 import { TxForm } from "../finance/money";
 import { balanceOf, LpBalanceView, LpForm } from "../ladder/shared";
+import { SelectField } from "./settings-ui";
 
 export function TeamSection({ me, caps, network }: { me: User; caps: Capability[]; network?: string | null }) {
   const { data, reload } = useLoad(() => api.admin.team(), []);
@@ -262,6 +264,9 @@ function Group({
 
 const ROLE_OPTIONS: Exclude<Role, "owner">[] = ["employee", "instructor", "trainer", "admin"];
 
+/** 25.12 (ТЗ «Меньше кнопок», §4): the tabs of the member card. */
+type MemberTab = "status" | "money" | "rights" | "data";
+
 export function MemberSheet({
   user,
   me,
@@ -287,6 +292,9 @@ export function MemberSheet({
   const [blocking, setBlocking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reason, setReason] = useState("");
+  // 25.12: the tab a person left open and the opened «Опасные действия» — kept by the user's id, so another card starts closed
+  const [picked, setPicked] = useState<{ id: number; tab: MemberTab } | null>(null);
+  const [dangerFor, setDangerFor] = useState<number | null>(null);
 
   const isSelf = user?.id === me.id;
   const approved = user?.status === "approved";
@@ -299,6 +307,32 @@ export function MemberSheet({
   const canHide = !!user && approved && !isSelf && caps.includes("block") && (!user.is_owner || me.is_owner);
   const canDelete = !!user && !isSelf && !user.is_owner && caps.includes("delete_accounts");
   const canDecide = caps.includes("registrations");
+
+  // 25.12 (ТЗ «Меньше кнопок», §4): what the four tabs hold. The conditions are the old ones, only gathered here;
+  // a tab with nothing to show is not drawn.
+  const ws = caps.includes("work_status");
+  /** «Работаю» and «Отмечает график» — whoever stands above the person */
+  const canWork = !!user && approved && !isSelf && state !== "blocked" && ws;
+  /** the lists the person takes part in: distribution, rating, analytics, payouts */
+  const rows = !!user && approved && state !== "blocked" && !user.hidden && ws;
+  const canTx = !!user && approved && !isSelf && state !== "blocked" && (caps.includes("bonus") || caps.includes("fine_direct"));
+  const canLp = !!user && approved && state !== "blocked" && (caps.includes("lp") || me.grants?.includes("lp_manage"));
+  const canLpManage = !!user && me.is_owner && approved && !isSelf && !user.is_owner && state !== "blocked";
+  const canGrants = !!user && approved && caps.includes("grants") && !isSelf && !user.is_owner && user.account_state !== "blocked";
+  /** block, delete, hide — behind the disclosure at the bottom of «Статус» */
+  const canDanger = !!user && ((canBlock && state !== "blocked") || canDelete || canHide);
+  /** «Деньги»: the requisites of any approved person, the rest — by a right */
+  const hasMoney = !!user && (approved || canTx || canLp);
+  const hasRights = !!user && (canRole || canLpManage || canGrants
+    || (approved && (caps.includes("manuals") || caps.includes("registrations") || (productsOn && caps.includes("products")))));
+  const tabs: SegmentTab<MemberTab>[] = [
+    ...(user ? [{ id: "status" as const, label: "Статус" }] : []),
+    ...(hasMoney ? [{ id: "money" as const, label: "Деньги" }] : []),
+    ...(hasRights ? [{ id: "rights" as const, label: "Права" }] : []),
+    ...(approved ? [{ id: "data" as const, label: "Данные" }] : []),
+  ];
+  const tab: MemberTab = picked && picked.id === user?.id && tabs.some((t) => t.id === picked.tab) ? picked.tab : "status";
+  const danger = !!user && dangerFor === user.id;
 
   async function act(name: string, fn: (key: string) => Promise<unknown>, success: string) {
     try {
@@ -333,7 +367,7 @@ export function MemberSheet({
     if (!user) return;
     try {
       const res = await run("assign-exempt", (k) => api.admin.setAssignExempt(user.id, on, k),
-        on ? "Убран из распределения" : "Снова в распределении");
+        on ? "Убран из распределения" : "Возвращён в распределение");
       if (res) onUpdated(res.user);
     } catch {
       /* toast shown */
@@ -345,7 +379,7 @@ export function MemberSheet({
     if (!user) return;
     try {
       const res = await run("rating-exempt", (k) => api.admin.setRatingExempt(user.id, on, k),
-        on ? "Убран из рейтинга" : "Снова в рейтинге");
+        on ? "Убран из рейтинга" : "Возвращён в рейтинг");
       if (res) onUpdated(res.user);
     } catch {
       /* toast shown */
@@ -357,7 +391,7 @@ export function MemberSheet({
     if (!user) return;
     try {
       const res = await run("analytics-exempt", (k) => api.admin.setAnalyticsExempt(user.id, on, k),
-        on ? "Убран из аналитики" : "Снова в аналитике");
+        on ? "Убран из аналитики" : "Возвращён в аналитику");
       if (res) onUpdated(res.user);
     } catch {
       /* toast shown */
@@ -369,7 +403,7 @@ export function MemberSheet({
     if (!user) return;
     try {
       const res = await run("payout-exempt", (k) => api.admin.setPayoutExempt(user.id, on, k),
-        on ? "Убран из выплат" : "Снова в выплатах");
+        on ? "Убран из выплат" : "Возвращён в выплаты");
       if (res) onUpdated(res.user);
     } catch {
       /* toast shown */
@@ -418,6 +452,7 @@ export function MemberSheet({
             setMoney(false);
             setDeleting(false);
             setReason("");
+            setDangerFor(null);
             onClose();
           }
         }}
@@ -483,301 +518,285 @@ export function MemberSheet({
                 )}
               </dl>
 
-              {/* 18.11: «Работаю» switches only whoever stands above the person — the employee themself can't */}
-              {approved && !isSelf && state !== "blocked" && caps.includes("work_status") && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Статус работы</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {user.work_status === "working"
-                        ? "Работает — напоминания о сменах включены"
-                        : user.account_state === "paused"
-                          ? "На паузе — «Работаю» включится после снятия паузы"
-                          : "Не работает — напоминания выключены, запись в график закрыта"}
+              {/* 25.12 (ТЗ «Меньше кнопок», §4): one sheet, four tabs — «Статус», «Деньги», «Права», «Данные»; a tab with
+                  nothing to show is not drawn. At the opening only the status is on the screen: «Работаю», the
+                  exceptions one line each, the norm and the pause. The panes are hidden, not unmounted, so an open
+                  form and the loaded data survive a switch. The block, the delete and the hiding stand behind
+                  «Опасные действия» — with the same confirmations as before. */}
+              <SegmentTabs className="mt-5" tabs={tabs} active={tab}
+                           onPick={(t) => setPicked({ id: user.id, tab: t })} />
+
+              <div className={tab === "status" ? undefined : "hidden"}>
+                {/* 18.11: «Работаю» switches only whoever stands above the person — the employee themself can't */}
+                {canWork && (
+                  <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-semibold">Статус работы</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {user.work_status === "working"
+                          ? "Работает — напоминания о сменах включены"
+                          : user.account_state === "paused"
+                            ? "На паузе — «Работаю» включится после снятия паузы"
+                            : "Не работает — напоминания выключены, запись в график закрыта"}
+                      </span>
                     </span>
-                  </span>
-                  {busy === "work-status" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={user.work_status === "working"} disabled={!!busy || user.account_state === "paused"}
-                          onCheckedChange={(v) => setWork(v)} />
-                </label>
-              )}
-
-              {approved && !isSelf && state !== "blocked" && caps.includes("work_status") && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Не требовать график</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Не подсвечивается в «Дне», без напоминаний и штрафов за неотмеченные дни и норму выходов
-                    </span>
-                  </span>
-                  {busy === "exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.schedule_exempt} disabled={!!busy} onCheckedChange={(v) => setExempt(v)} />
-                </label>
-              )}
-
-              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Не показывать в распределении</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Человек исчезает из «Смены → Распределение» — у всех, включая себя. Смены в «Дне» и история остаются.
-                    </span>
-                  </span>
-                  {busy === "assign-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.assign_exempt} disabled={!!busy} onCheckedChange={(v) => setAssignExempt(v)} />
-                </label>
-              )}
-
-              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Не учитывать в рейтинге</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Человек не попадает в рейтинг LADDER («Карьера → Рейтинг»). Статус, LP и история остаются.
-                      Скрытые из команды исключены из рейтинга автоматически.
-                    </span>
-                  </span>
-                  {busy === "rating-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.rating_exempt} disabled={!!busy} onCheckedChange={(v) => setRatingExempt(v)} />
-                </label>
-              )}
-
-              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Не включать в аналитику</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Человек не попадает в аналитику целиком: список людей, командные итоги и экспорт.
-                      Скрытые и заблокированные исключены автоматически.
-                    </span>
-                  </span>
-                  {busy === "analytics-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.analytics_exempt} disabled={!!busy} onCheckedChange={(v) => setAnalyticsExempt(v)} />
-                </label>
-              )}
-
-              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Не учитывать в выплатах</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Человек вообще не появляется в мастере выплат — ни в списке, ни в «Заполнить по фото».
-                      Долги и история выплат остаются. Себе можно поставить самому.
-                    </span>
-                  </span>
-                  {busy === "payout-exempt" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.payout_exempt} disabled={!!busy} onCheckedChange={(v) => setPayoutExempt(v)} />
-                </label>
-              )}
-
-              {approved && state !== "blocked" && !user.hidden && caps.includes("work_status") && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Показывать объём прошлых дней</span>
-                    <span className="block text-xs text-muted-foreground">
-                      В «Графике» у человека видно, сколько сделано за каждый прошедший день («430 из 400»),
-                      а не только «лимит заполнен». Можно включить себе. Запись и лимиты не меняются.
-                    </span>
-                  </span>
-                  {busy === "limits-history" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.limits_history} disabled={!!busy} onCheckedChange={(v) => setLimitsHistory(v)} />
-                </label>
-              )}
-
-              {canHide && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Скрыт из команды</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Не считается в команде, не получает рассылки и напоминания, не показывается в мастере выплат.
-                      Доступ к боту и приложению сохраняется.
-                    </span>
-                  </span>
-                  {(busy === "hide" || busy === "unhide") && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.hidden} disabled={!!busy}
-                          onCheckedChange={(v) => act(v ? "hide" : "unhide", (k) => api.admin.hideUser(user.id, v, k),
-                            v ? "Скрыт из команды" : "Вернул в список")} />
-                </label>
-              )}
-
-              {approved && <PersonData key={`d-${user.id}`} userId={user.id} />}
-              {approved && <Requisites userId={user.id} />}
-              {approved && <ContactsBlock key={`c-${user.id}`} userId={user.id} name={user.name} />}
-
-              {!isSelf && user.username && (
-                <Button variant="secondary" className="press mt-5 h-12 w-full rounded-2xl text-[15px] font-semibold"
-                        onClick={() => openProfile(user.username, user.telegram_id)}>
-                  <MessageCircle /> Написать в Telegram
-                </Button>
-              )}
-
-              {approved && !isSelf && state !== "blocked" && (caps.includes("bonus") || caps.includes("fine_direct")) && (
-                <div className="mt-4">
-                  <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" onClick={() => setMoney((v) => !v)}>
-                    <Wallet /> {money ? "Скрыть" : "Штраф, бонус, вычет"}
-                  </Button>
-                  {money && (
-                    <div className="row-in mt-3 rounded-2xl bg-muted/50 p-4">
-                      <TxForm userId={user.id} onDone={() => setMoney(false)} />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 01.12 LADDER: manual LP operations (right lp or the lp_manage grant) and the owner-only toggle */}
-              {approved && state !== "blocked" && (caps.includes("lp") || me.grants?.includes("lp_manage")) && (
-                <div className="mt-4">
-                  <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" onClick={() => setLp((v) => !v)}>
-                    <Coins /> {lp ? "Скрыть" : "LP — начислить / списать"}
-                  </Button>
-                  {lp && user && (
-                    <div className="row-in mt-3 space-y-3 rounded-2xl bg-muted/50 p-4">
-                      <LpBalanceView lp={balanceOf(user.ladder_status, user.lp_total)} />
-                      <LpForm userId={user.id} onDone={() => { setLp(false); onChanged(); }} />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {me.is_owner && approved && !isSelf && !user.is_owner && state !== "blocked" && (
-                <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold">Управление LP</span>
-                    <span className="block text-xs text-muted-foreground">
-                      Начислять и списывать LP любому сотруднику. Чужие профили и история LP не открываются;
-                      аннулирование — только своих операций. Выдаёт только владелец.
-                    </span>
-                  </span>
-                  {busy === "lp-manage" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-                  <Switch checked={!!user.grants?.includes("lp_manage")} disabled={!!busy}
-                          onCheckedChange={(v) => act("lp-manage", (k) => api.admin.setGrants(user.id, { lp_manage: v }, k),
-                            v ? "Право «Управление LP» выдано" : "Право снято")} />
-                </label>
-              )}
-
-              {approved && !isSelf && !user.is_owner && ["employee", "trainer", "instructor"].includes(user.role) && caps.includes("review") && (
-                <NormPicker user={user} onUpdated={onUpdated} />
-              )}
-              {/* anyone who works shifts may get a personal rate — owners too, including themselves */}
-              {approved && caps.includes("money") && (
-                <PersonalRates key={user.id} user={user} onUpdated={onUpdated} />
-              )}
-              {productsOn && approved && caps.includes("products") && <ProductAccess key={`p-${user.id}`} user={user} />}
-              {approved && caps.includes("manuals") && <ManualAccess key={`m-${user.id}`} userId={user.id} />}
-              {approved && caps.includes("registrations") && <TrainingAccess key={`t-${user.id}`} user={user} onChanged={() => onUpdated(user)} />}
-              {approved && caps.includes("grants") && !isSelf && !user.is_owner && user.account_state !== "blocked"
-                && <Grants key={`g-${user.id}`} user={user} onUpdated={onUpdated} />}
-
-              {canRole && (
-                <div className="mt-6">
-                  <p className="mb-2 text-xs text-muted-foreground">Права</p>
-                  <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1 sm:grid-cols-4">
-                    {ROLE_OPTIONS.map((r) => (
-                      <button
-                        key={r}
-                        disabled={!!busy}
-                        onClick={() => r !== user.role && act(`role-${r}`, (k) => api.admin.setRole(user.id, r, k), `Роль: ${ROLE_TITLES[r]}`)}
-                        className={cn(
-                          "press flex h-11 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold transition-colors",
-                          user.role === r ? "bg-card text-foreground shadow-lift" : "text-muted-foreground",
-                        )}
-                      >
-                        {busy === `role-${r}` && <LoaderCircle className="size-4 animate-spin" />}
-                        {ROLE_TITLES[r]}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                    {user.role === "trainer"
-                      ? "Тренер видит только свою сеть: смены, отчёты, паузы. Штрафы — через администратора."
-                      : user.role === "instructor"
-                        ? "Инструктор видит только закреплённых за ним сотрудников (назначаются в «Сетях»): смены, отчёты, паузы. Штрафы — через администратора."
-                      : user.role === "admin"
-                        ? "Администратор работает со всеми: смены, отчёты, штрафы, рассылки. Без денег и блокировок."
-                        : "Сотрудник видит свой график, отчёты и штрафы."}
-                  </p>
-                </div>
-              )}
-
-              <div className="mt-6 space-y-2.5">
-                {user.status === "pending" && user.candidate && (
-                  <p className="text-center text-sm text-muted-foreground">Кандидат с анкетой — решение в «Онбординге».</p>
+                    {busy === "work-status" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                    <Switch checked={user.work_status === "working"} disabled={!!busy || user.account_state === "paused"}
+                            onCheckedChange={(v) => setWork(v)} />
+                  </label>
                 )}
-                {user.status === "pending" && canDecide && !user.candidate && (
-                  <>
+
+                {/* The exceptions (решение владельца 5): one meaning, one wording — «участвует»; the explanation
+                    opens by «i». Only the switch is turned over: the data and the server are as before. */}
+                {canWork && (
+                  <div className="mt-4">
+                    <ExceptionRow title="Отмечает график" on={!user.schedule_exempt} busy={!!busy} spinning={busy === "exempt"}
+                                  onFlip={(v) => setExempt(!v)}
+                                  text="Отметки в «Графике», напоминания о сменах, штрафы за неотмеченные дни и норму выходов. Выключено — в «Дне» не подсвечивается, напоминаний и штрафов за график нет." />
+                  </div>
+                )}
+                {rows && (
+                  <div className="mt-4 space-y-2.5">
+                    <ExceptionRow title="Участвует в распределении" on={!user.assign_exempt} busy={!!busy} spinning={busy === "assign-exempt"}
+                                  onFlip={(v) => setAssignExempt(!v)}
+                                  text="Виден в «Распределении» — у всех, включая себя. Выключено — пропадает из списков распределения; смены в «Дне» и история остаются." />
+                    <ExceptionRow title="Участвует в рейтинге" on={!user.rating_exempt} busy={!!busy} spinning={busy === "rating-exempt"}
+                                  onFlip={(v) => setRatingExempt(!v)}
+                                  text="Попадает в рейтинг LADDER («Мотивация → LADDER»). Статус, LP и история остаются. Скрытые из команды исключены из рейтинга автоматически." />
+                    <ExceptionRow title="Участвует в аналитике" on={!user.analytics_exempt} busy={!!busy} spinning={busy === "analytics-exempt"}
+                                  onFlip={(v) => setAnalyticsExempt(!v)}
+                                  text="Попадает в аналитику целиком: список людей, командные итоги и экспорт. Скрытые и заблокированные исключены автоматически." />
+                    <ExceptionRow title="Показывать объём прошлых дней" on={!!user.limits_history} busy={!!busy} spinning={busy === "limits-history"}
+                                  onFlip={setLimitsHistory}
+                                  text="В «Графике» у человека видно, сколько сделано за каждый прошедший день («430 из 400»), а не только «лимит заполнен». Запись и лимиты не меняются." />
+                  </div>
+                )}
+
+                {/* ТЗ 12.4: a personal norm of work days a week */}
+                {approved && !isSelf && !user.is_owner && ["employee", "trainer", "instructor"].includes(user.role) && caps.includes("review") && (
+                  <NormPicker user={user} onUpdated={onUpdated} />
+                )}
+
+                <div className="mt-6 space-y-2.5">
+                  {user.status === "pending" && user.candidate && (
+                    <p className="text-center text-sm text-muted-foreground">Кандидат с анкетой — решение в «Онбординге».</p>
+                  )}
+                  {user.status === "pending" && canDecide && !user.candidate && (
+                    <>
+                      <Button className="press h-14 w-full rounded-2xl text-base font-semibold" disabled={!!busy}
+                              onClick={() => act("allow", (k) => api.admin.setAccess(user.id, true, k), "Заявка принята")}>
+                        {busy === "allow" && <LoaderCircle className="animate-spin" />} Открыть доступ
+                      </Button>
+                      <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy}
+                              onClick={() => act("deny", (k) => api.admin.setAccess(user.id, false, k), "Заявка отклонена")}>
+                        Отклонить
+                      </Button>
+                    </>
+                  )}
+                  {user.status === "rejected" && canDecide && (
                     <Button className="press h-14 w-full rounded-2xl text-base font-semibold" disabled={!!busy}
-                            onClick={() => act("allow", (k) => api.admin.setAccess(user.id, true, k), "Заявка принята")}>
-                      {busy === "allow" && <LoaderCircle className="animate-spin" />} Открыть доступ
+                            onClick={() => act("reopen", (k) => api.admin.setAccess(user.id, true, k), "Доступ открыт")}>
+                      {busy === "reopen" && <LoaderCircle className="animate-spin" />} Вернуть доступ
                     </Button>
+                  )}
+
+                  {canPause && state === "paused" && (
+                    <Button className="press h-14 w-full rounded-2xl text-base font-semibold" disabled={!!busy}
+                            onClick={() => act("resume", (k) => api.admin.setState(user.id, "active", null, k), "Пауза снята")}>
+                      {busy === "resume" ? <LoaderCircle className="animate-spin" /> : <Play />} Снять паузу
+                    </Button>
+                  )}
+                  {canPause && state === "active" && !pausing && (
                     <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy}
-                            onClick={() => act("deny", (k) => api.admin.setAccess(user.id, false, k), "Заявка отклонена")}>
-                      Отклонить
+                            onClick={() => setPausing(true)}>
+                      <Pause /> Поставить на паузу
                     </Button>
-                  </>
-                )}
-                {user.status === "rejected" && canDecide && (
-                  <Button className="press h-14 w-full rounded-2xl text-base font-semibold" disabled={!!busy}
-                          onClick={() => act("reopen", (k) => api.admin.setAccess(user.id, true, k), "Доступ открыт")}>
-                    {busy === "reopen" && <LoaderCircle className="animate-spin" />} Вернуть доступ
-                  </Button>
-                )}
-
-                {canPause && state === "paused" && (
-                  <Button className="press h-14 w-full rounded-2xl text-base font-semibold" disabled={!!busy}
-                          onClick={() => act("resume", (k) => api.admin.setState(user.id, "active", null, k), "Пауза снята")}>
-                    {busy === "resume" ? <LoaderCircle className="animate-spin" /> : <Play />} Снять паузу
-                  </Button>
-                )}
-                {canPause && state === "active" && !pausing && (
-                  <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy}
-                          onClick={() => setPausing(true)}>
-                    <Pause /> Поставить на паузу
-                  </Button>
-                )}
-                {pausing && (
-                  <div className="row-in space-y-2.5 rounded-2xl bg-wait-soft p-4">
-                    <p className="text-sm font-semibold text-wait">Пауза: новые смены недоступны, статус — «Не работаю»</p>
-                    <ReasonChips kind="pause" value={reason} onPick={setReason} />
-                    <textarea rows={2} autoFocus value={reason} onChange={(e) => setReason(e.target.value.slice(0, 300))}
-                              placeholder="Причина, например «больничный до 25.10»"
-                              className="w-full resize-none rounded-xl border-0 bg-card px-3 py-2.5 text-[15px] outline-none focus:ring-2 focus:ring-ring/25" />
-                    <div className="flex gap-2">
-                      <Button className="press h-11 flex-1 rounded-xl font-semibold" disabled={!!busy || !reason.trim()}
-                              onClick={() => act("pause", (k) => api.admin.setState(user.id, "paused", reason.trim(), k), "На паузе")}>
-                        {busy === "pause" && <LoaderCircle className="animate-spin" />} Поставить на паузу
-                      </Button>
-                      <Button variant="ghost" className="h-11 rounded-xl" onClick={() => { setPausing(false); setReason(""); }}>
-                        Отмена
-                      </Button>
+                  )}
+                  {pausing && (
+                    <div className="row-in space-y-2.5 rounded-2xl bg-wait-soft p-4">
+                      <p className="text-sm font-semibold text-wait">Пауза: новые смены недоступны, статус — «Не работаю»</p>
+                      <ReasonChips kind="pause" value={reason} onPick={setReason} />
+                      <textarea rows={2} autoFocus value={reason} onChange={(e) => setReason(e.target.value.slice(0, 300))}
+                                placeholder="Причина, например «больничный до 25.10»"
+                                className="w-full resize-none rounded-xl border-0 bg-card px-3 py-2.5 text-[15px] outline-none focus:ring-2 focus:ring-ring/25" />
+                      <div className="flex gap-2">
+                        <Button className="press h-11 flex-1 rounded-xl font-semibold" disabled={!!busy || !reason.trim()}
+                                onClick={() => act("pause", (k) => api.admin.setState(user.id, "paused", reason.trim(), k), "На паузе")}>
+                          {busy === "pause" && <LoaderCircle className="animate-spin" />} Поставить на паузу
+                        </Button>
+                        <Button variant="ghost" className="h-11 rounded-xl" onClick={() => { setPausing(false); setReason(""); }}>
+                          Отмена
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {canBlock && state === "blocked" && (
-                  <Button className="press h-14 w-full rounded-2xl text-base font-semibold" disabled={!!busy}
-                          onClick={() => act("unblock", (k) => api.admin.setState(user.id, "active", null, k), "Разблокирован")}>
-                    {busy === "unblock" && <LoaderCircle className="animate-spin" />} Разблокировать
-                  </Button>
-                )}
-                {canBlock && state !== "blocked" && (
-                  <Button variant="ghost" className="h-12 w-full rounded-2xl text-[15px] font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
-                          disabled={!!busy} onClick={() => { setPausing(false); setReason(""); setBlocking(true); }}>
-                    <Ban /> Заблокировать
-                  </Button>
-                )}
+                  {/* a blocked person is let back by a plain button — it is the way out, not a danger */}
+                  {canBlock && state === "blocked" && (
+                    <Button className="press h-14 w-full rounded-2xl text-base font-semibold" disabled={!!busy}
+                            onClick={() => act("unblock", (k) => api.admin.setState(user.id, "active", null, k), "Разблокирован")}>
+                      {busy === "unblock" && <LoaderCircle className="animate-spin" />} Разблокировать
+                    </Button>
+                  )}
 
-                {canDelete && (
-                  <Button variant="ghost" className="h-12 w-full rounded-2xl text-[15px] font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
-                          disabled={!!busy} onClick={() => setDeleting(true)}>
-                    <X /> Удалить аккаунт навсегда
-                  </Button>
-                )}
+                  {/* 25.12: block, delete and hide — only here, behind the disclosure; the confirmations are the same */}
+                  {canDanger && (
+                    <div className="rounded-2xl bg-cancel-soft/60 p-2">
+                      <button type="button" aria-expanded={danger} onClick={() => setDangerFor(danger ? null : user.id)}
+                              className="press flex h-11 w-full items-center justify-center gap-2 rounded-xl text-[15px] font-semibold text-muted-foreground">
+                        <Ban className="size-4" /> Опасные действия
+                        <ChevronRight className={cn("size-4 transition-transform", danger && "rotate-90")} />
+                      </button>
+                      {danger && (
+                        <div className="row-in space-y-1 pt-1">
+                          {canBlock && state !== "blocked" && (
+                            <Button variant="ghost" className="h-12 w-full rounded-2xl text-[15px] font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
+                                    disabled={!!busy} onClick={() => { setPausing(false); setReason(""); setBlocking(true); }}>
+                              <Ban /> Заблокировать
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button variant="ghost" className="h-12 w-full rounded-2xl text-[15px] font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
+                                    disabled={!!busy} onClick={() => setDeleting(true)}>
+                              <X /> Удалить аккаунт навсегда
+                            </Button>
+                          )}
+                          {/* 01.12: hiding is not blocking — the person leaves the team lists; the access stays */}
+                          {canHide && (
+                            <label className="flex cursor-pointer items-center gap-3 rounded-2xl px-4 py-3">
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-[15px] font-semibold">Скрыт из команды</span>
+                                <span className="block text-xs text-muted-foreground">
+                                  Не считается в команде, не получает рассылки и напоминания, не показывается в мастере выплат.
+                                  Доступ к боту и приложению сохраняется.
+                                </span>
+                              </span>
+                              {(busy === "hide" || busy === "unhide") && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                              <Switch checked={!!user.hidden} disabled={!!busy}
+                                      onCheckedChange={(v) => act(v ? "hide" : "unhide", (k) => api.admin.hideUser(user.id, v, k),
+                                        v ? "Скрыт из команды" : "Вернул в список")} />
+                            </label>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-                {approved && touchable && !caps.includes("roles") && user.role === "employee" && (
-                  <p className="pt-1 text-center text-sm text-muted-foreground">Роли и блокировки — у владельца.</p>
-                )}
-                {isSelf && <p className="pt-1 text-center text-sm text-muted-foreground">Это вы.</p>}
+                  {approved && touchable && !caps.includes("roles") && user.role === "employee" && (
+                    <p className="pt-1 text-center text-sm text-muted-foreground">Роли и блокировки — у владельца.</p>
+                  )}
+                  {isSelf && <p className="pt-1 text-center text-sm text-muted-foreground">Это вы.</p>}
+                </div>
               </div>
+
+              {hasMoney && (
+                <div className={tab === "money" ? undefined : "hidden"}>
+                  {canTx && (
+                    <div className="mt-4">
+                      <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" onClick={() => setMoney((v) => !v)}>
+                        <Wallet /> {money ? "Скрыть" : "Штраф, бонус, вычет"}
+                      </Button>
+                      {money && (
+                        <div className="row-in mt-3 rounded-2xl bg-muted/50 p-4">
+                          <TxForm userId={user.id} onDone={() => setMoney(false)} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 01.12 LADDER: manual LP operations (right lp or the lp_manage grant) */}
+                  {canLp && (
+                    <div className="mt-4">
+                      <Button variant="secondary" className="press h-12 w-full rounded-2xl text-[15px] font-semibold" onClick={() => setLp((v) => !v)}>
+                        <Coins /> {lp ? "Скрыть" : "LP — начислить / списать"}
+                      </Button>
+                      {lp && (
+                        <div className="row-in mt-3 space-y-3 rounded-2xl bg-muted/50 p-4">
+                          <LpBalanceView lp={balanceOf(user.ladder_status, user.lp_total)} />
+                          <LpForm userId={user.id} onDone={() => { setLp(false); onChanged(); }} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* anyone who works shifts may get a personal rate — owners too, including themselves */}
+                  {approved && caps.includes("money") && (
+                    <PersonalRates key={user.id} user={user} onUpdated={onUpdated} />
+                  )}
+                  {rows && (
+                    <div className="mt-4">
+                      <ExceptionRow title="Участвует в выплатах" on={!user.payout_exempt} busy={!!busy} spinning={busy === "payout-exempt"}
+                                    onFlip={(v) => setPayoutExempt(!v)}
+                                    text="Появляется в мастере выплат — в списке и в «Заполнить по фото». Долги и история выплат остаются. Себе можно поставить самому." />
+                    </div>
+                  )}
+                  {approved && <Requisites userId={user.id} />}
+                </div>
+              )}
+
+              {hasRights && (
+                <div className={tab === "rights" ? undefined : "hidden"}>
+                  {canRole && (
+                    <div className="mt-4">
+                      <p className="mb-2 text-xs text-muted-foreground">Роль</p>
+                      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1 sm:grid-cols-4">
+                        {ROLE_OPTIONS.map((r) => (
+                          <button
+                            key={r}
+                            disabled={!!busy}
+                            onClick={() => r !== user.role && act(`role-${r}`, (k) => api.admin.setRole(user.id, r, k), `Роль: ${ROLE_TITLES[r]}`)}
+                            className={cn(
+                              "press flex h-11 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold transition-colors",
+                              user.role === r ? "bg-card text-foreground shadow-lift" : "text-muted-foreground",
+                            )}
+                          >
+                            {busy === `role-${r}` && <LoaderCircle className="size-4 animate-spin" />}
+                            {ROLE_TITLES[r]}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                        {user.role === "trainer"
+                          ? "Тренер видит только свою сеть: смены, отчёты, паузы. Штрафы — через администратора."
+                          : user.role === "instructor"
+                            ? "Инструктор видит только закреплённых за ним сотрудников (назначаются в «Команда → Сети»): смены, отчёты, паузы. Штрафы — через администратора."
+                            : user.role === "admin"
+                              ? "Администратор работает со всеми: смены, отчёты, штрафы, рассылки. Без денег и блокировок."
+                              : "Сотрудник видит свой график, отчёты и штрафы."}
+                      </p>
+                    </div>
+                  )}
+                  {/* 30.11: personal permissions — any admin function except roles/grants */}
+                  {canGrants && <Grants key={`g-${user.id}`} user={user} onUpdated={onUpdated} />}
+                  {/* the owner alone hands out the right to work with other people's LP */}
+                  {canLpManage && (
+                    <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-semibold">Управление LP</span>
+                        <span className="block text-xs text-muted-foreground">
+                          Начислять и списывать LP любому сотруднику. Чужие профили и история LP не открываются;
+                          аннулирование — только своих операций. Выдаёт только владелец.
+                        </span>
+                      </span>
+                      {busy === "lp-manage" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+                      <Switch checked={!!user.grants?.includes("lp_manage")} disabled={!!busy}
+                              onCheckedChange={(v) => act("lp-manage", (k) => api.admin.setGrants(user.id, { lp_manage: v }, k),
+                                v ? "Право «Управление LP» выдано" : "Право снято")} />
+                    </label>
+                  )}
+                  {productsOn && approved && caps.includes("products") && <ProductAccess key={`p-${user.id}`} user={user} />}
+                  {approved && caps.includes("manuals") && <ManualAccess key={`m-${user.id}`} userId={user.id} />}
+                  {approved && caps.includes("registrations") && <TrainingAccess key={`t-${user.id}`} user={user} onChanged={() => onUpdated(user)} />}
+                </div>
+              )}
+
+              {/* «Данные»: the person's questionnaire, the numbers for calls and their journals */}
+              {approved && (
+                <div className={tab === "data" ? undefined : "hidden"}>
+                  <PersonData key={`d-${user.id}`} userId={user.id} />
+                  <ContactsBlock key={`c-${user.id}`} userId={user.id} name={user.name} />
+                </div>
+              )}
             </div>
           )}
         </DrawerContent>
@@ -865,12 +884,12 @@ function NormPicker({ user, onUpdated }: { user: User; onUpdated: (u: User) => v
         <span className="block text-xs text-muted-foreground">Меньше — заявка в «Дисциплину» по понедельникам</span>
       </span>
       {busy && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-      <select
-        aria-label="Норма выходов в неделю"
-        disabled={!!busy}
+      {/* 25.12: the common select of the settings (one chevron, one focus ring) instead of the bare system one */}
+      <SelectField
+        ariaLabel="Норма выходов в неделю"
         value={value}
-        onChange={async (e) => {
-          const v = e.target.value;
+        className="w-32 shrink-0"
+        onChange={async (v) => {
           const norm = v === "common" ? null : Number(v);
           try {
             const res = await run("norm", (k) => api.admin.setNorm(user.id, norm, k),
@@ -880,15 +899,38 @@ function NormPicker({ user, onUpdated }: { user: User; onUpdated: (u: User) => v
             /* toast shown */
           }
         }}
-        className="h-10 shrink-0 rounded-xl border-0 bg-card px-3 text-sm font-semibold outline-none"
       >
         <option value="common">Общая</option>
         <option value="0">Без нормы</option>
         {[1, 2, 3, 4, 5, 6, 7].map((n) => (
           <option key={n} value={n}>{n} {n === 1 ? "день" : n < 5 ? "дня" : "дней"}</option>
         ))}
-      </select>
+      </SelectField>
     </label>
+  );
+}
+
+/** 25.12 (ТЗ «Меньше кнопок», §4): an exception of the member card — one line, the explanation opens by «i».
+ * Before, every such toggle carried two or three lines under it, and the card grew into a long ribbon. */
+function ExceptionRow({ title, text, on, busy, spinning, onFlip }: {
+  title: string; text: string; on: boolean; busy: boolean; spinning: boolean; onFlip: (on: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-2xl bg-muted/50 px-4 py-3">
+      <div className="flex items-center gap-3">
+        <span className="min-w-0 flex-1 text-[15px] font-semibold">{title}</span>
+        <button type="button" aria-label={open ? "Скрыть пояснение" : "Что это"} aria-expanded={open}
+                onClick={() => setOpen((v) => !v)}
+                className={cn("grid size-7 shrink-0 place-items-center rounded-full text-xs font-bold transition-colors",
+                              open ? "bg-foreground/15 text-foreground" : "bg-card text-muted-foreground")}>
+          i
+        </button>
+        {spinning && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
+        <Switch checked={on} disabled={busy} aria-label={title} onCheckedChange={onFlip} />
+      </div>
+      {open && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{text}</p>}
+    </div>
   );
 }
 

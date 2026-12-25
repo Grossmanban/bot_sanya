@@ -2,9 +2,8 @@
 
 import { useEffect, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
-import { Archive, Bell, Gift, ChevronLeft, HandCoins, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, Phone, Repeat, ShieldCheck, Wallet } from "lucide-react";
+import { Archive, Gift, ChevronLeft, HandCoins, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, Phone, Repeat, ShieldCheck, Wallet } from "lucide-react";
 import { toast } from "sonner";
-import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, isStaff, type Pricing, type User } from "@/lib/api";
@@ -113,18 +112,30 @@ export function ProfileScreen({
     }
   }
 
+  // 25.12: one line under the status — what it means for the person (before: the same was written under a toggle
+  // that repeated the status and could not be switched)
+  const statusText = !isStaff(user)
+    ? working ? "Напоминания о сменах и отчётах включены" : "Статус переключает ваш тренер или инструктор"
+    : working
+      ? "Можно записываться на выходы."
+      : `Запись в график закрыта, пока не включёшь «Работаю».${offFor(user.status_days) ? ` Не работаешь: ${offFor(user.status_days)}.` : ""}`;
+  const bank = profile.data ? (profile.data.pending ? "на рассмотрении" : profile.data.rejected ? "отклонены" : profile.data.profile ? profile.data.profile.bank : "не указаны") : undefined;
+
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
       <div className="min-w-0 space-y-4">
-        {/* 19.12: человек и его статус — одна карточка (были две подряд): первый экран профиля короче,
-            а «кто ты» и «работаешь ли» читаются вместе */}
+        {/* 25.12 (ТЗ «Меньше кнопок», §6.1): the profile in three groups — the card of the person themself, then
+            «Деньги» and «Прочее». The first group has no caption: a lone «Я» over the name read as a stray
+            letter. Before — one list of eight rows with cards in between. The status is one line: a trainer, an
+            administrator and the owner still switch it themselves, an employee sees who does it for them. */}
+        <section className="space-y-4">
         <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
           <div className="flex items-center gap-4">
             <Avatar user={user} className="size-16 rounded-2xl text-xl" />
             <div className="min-w-0">
-              <h1 className="truncate font-display text-xl font-semibold">
+              <h3 className="truncate font-display text-xl font-semibold">
                 {user.short_name ?? user.name}
-              </h1>
+              </h3>
               <p className="text-sm text-muted-foreground">
                 {user.username ? `@${user.username}` : "без username"}
                 <span className="text-muted-foreground/60">, ID {user.telegram_id}</span>
@@ -132,41 +143,45 @@ export function ProfileScreen({
             </div>
           </div>
           <div className="mt-4 border-t border-border/60 pt-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-semibold">Статус</h2>
-              {busy === "work" && <LoaderCircle className="size-4 animate-spin text-muted-foreground" />}
-            </div>
-            {/* 18.11: the person themself can't touch the toggle — their superiors switch it */}
-            <div role="radiogroup" aria-disabled={!isStaff(user)}
-                 className={cn("relative mt-3 grid grid-cols-2 rounded-2xl bg-muted p-1", !isStaff(user) && "opacity-75")}>
-              <span
-                aria-hidden
-                className={cn(
-                  "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl shadow-lift transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)]",
-                  working ? "translate-x-0 bg-go" : "translate-x-full bg-card",
-                )}
-              />
-              {(["working", "not_working"] as const).map((s) => (
-                <button
-                  key={s}
-                  role="radio"
-                  aria-checked={user.work_status === s}
-                  disabled={!isStaff(user)}
-                  onClick={() => setStatus(s)}
-                  className={cn(
-                    "relative z-10 h-12 rounded-xl text-[15px] font-semibold transition-colors duration-300",
-                    user.work_status === s ? (s === "working" ? "text-white" : "text-foreground") : "text-muted-foreground",
-                  )}
-                >
-                  {s === "working" ? "Работаю" : "Не работаю"}
-                </button>
-              ))}
-            </div>
-            <p className="mt-3 text-sm text-muted-foreground">
-              {!isStaff(user) ? "Статус переключает ваш тренер или инструктор." : working
-                ? "Можно записываться на выходы."
-                : `Запись в график закрыта, пока не включишь «Работаю».${offFor(user.status_days) ? ` Не работаешь: ${offFor(user.status_days)}.` : ""}`}
+            <p className="flex items-start gap-2.5">
+              <span aria-hidden className={cn("mt-[0.45rem] size-2.5 shrink-0 rounded-full", working ? "bg-go" : "bg-idle")} />
+              <span className="min-w-0">
+                <span className={cn("text-[15px] font-semibold", working && "text-go")}>
+                  {working ? "Работаю" : "Не работаю"}
+                  {busy === "work" && <LoaderCircle className="ml-2 inline size-4 animate-spin text-muted-foreground" />}
+                </span>
+                <span className="block text-sm text-muted-foreground">{statusText}</span>
+              </span>
             </p>
+            {/* 18.11: the person themself can't touch the status — their superiors switch it; the staff can.
+                The switch is the old two-button segment, as it was: the tabs component belongs to the staff
+                panel, and the first load does not carry it for one switch */}
+            {isStaff(user) && (
+              <div role="radiogroup" aria-label="Статус работы" className="relative mt-3 grid grid-cols-2 rounded-2xl bg-muted p-1">
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl shadow-lift transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)]",
+                    working ? "translate-x-0 bg-go" : "translate-x-full bg-card",
+                  )}
+                />
+                {(["working", "not_working"] as const).map((s) => (
+                  <button
+                    key={s}
+                    role="radio"
+                    aria-checked={user.work_status === s}
+                    disabled={busy === "work"}
+                    onClick={() => setStatus(s)}
+                    className={cn(
+                      "relative z-10 h-12 rounded-xl text-[15px] font-semibold transition-colors duration-300",
+                      user.work_status === s ? (s === "working" ? "text-white" : "text-foreground") : "text-muted-foreground",
+                    )}
+                  >
+                    {s === "working" ? "Работаю" : "Не работаю"}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </section>
 
@@ -188,79 +203,70 @@ export function ProfileScreen({
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           </button>
         )}
-      </div>
-
-      <div className="min-w-0 space-y-4">
-        <QuickAccess botUsername={botUsername} onInvite={() => setView("referrals")} />
-
-        <label className="flex cursor-pointer items-center gap-4 rounded-3xl bg-card p-5 shadow-lift md:px-6">
-          <span className="grid size-10 place-items-center rounded-xl bg-muted">
-            <Bell className="size-5" strokeWidth={1.8} />
-          </span>
-          <span className="flex-1">
-            <span className="block font-medium">Напоминания в боте</span>
-            <span className="block text-sm text-muted-foreground">
-              {user.work_status === "working"
-                ? "Пока статус «Работаю», напоминания о сменах и отчётах включены"
-                : "Статус «Не работаю» — бот не присылает напоминания. Включатся сами вместе с «Работаю»"}
-            </span>
-          </span>
-          {/* follows the status: on with «Работаю», off with «Не работаю» */}
-          <Switch checked={user.work_status === "working"} disabled aria-label="Напоминания в боте" />
-        </label>
-
-        <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:px-6">
-          <div className="flex items-center gap-4">
-            <span className="grid size-10 place-items-center rounded-xl bg-muted">
-              <Palette className="size-5" strokeWidth={1.8} />
-            </span>
-            <span className="flex-1">
-              <span className="block font-medium">Тема оформления</span>
-              <span className="block text-sm text-muted-foreground">«Как в Telegram» — следует ночному режиму Telegram</span>
-            </span>
-          </div>
-          <ThemeChoice />
-        </section>
 
         <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
           <MenuRow icon={IdCard} label="Мои данные" value={person.data ? STATUS_TEXT[person.data.state.status].label : undefined}
                    onClick={() => setView("person")} />
           {/* 10.12: the numbers a manager calls by — a mandatory field, confirmed after a call */}
           <MenuRow icon={Phone} label="Контакты для связи" value={contactValue} onClick={() => setView("contacts")} />
-          <MenuRow icon={CreditCard} label="Реквизиты для выплат"
-                   value={profile.data ? (profile.data.pending ? "на рассмотрении" : profile.data.rejected ? "отклонены" : profile.data.profile ? profile.data.profile.bank : "не указаны") : undefined}
-                   onClick={() => setView("requisites")} />
-          <MenuRow icon={Gift} label="Мои рефералы" onClick={() => setView("referrals")} />
-          <MenuRow
-            icon={Wallet}
-            label="Штрафы и бонусы"
-            value={money.data ? (units ? `${units} ед.` : "нет штрафов") : undefined}
-            onClick={() => setView("penalties")}
-          />
-          {/* 11.12 (этап 3–4 фонда): командные сборы и мои подписки */}
-          <MenuRow icon={HandCoins} label="Командные сборы" onClick={() => setView("collections")} />
-          <MenuRow icon={Repeat} label="Мои подписки" onClick={() => setView("subscriptions")} />
-          <MenuRow icon={Archive} label="Архив целей и событий" onClick={() => setView("archive")} />
         </section>
-        {/* заказчик 18.11: история выходов — отдельным блоком, последним */}
-        <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-          <MenuRow icon={History} label="История выходов" onClick={() => setView("history")} />
         </section>
 
-        <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
-          <h2 className="font-semibold">Ставки</h2>
-          <dl className="mt-3 space-y-3 text-[15px]">
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-muted-foreground">Обычная</dt>
-              <dd className="font-display font-semibold">{pricing.base_rate} ₽ за шт.</dd>
+        <section className="space-y-2">
+          <h2 className="px-1 text-sm font-semibold text-muted-foreground">Деньги</h2>
+          <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+            <MenuRow icon={Wallet} label="Штрафы и бонусы"
+                     value={money.data ? (units ? `${units} ед.` : "нет штрафов") : undefined}
+                     onClick={() => setView("penalties")} />
+            <MenuRow icon={CreditCard} label="Реквизиты для выплат" value={bank} onClick={() => setView("requisites")} />
+            {/* 11.12 (этап 3–4 фонда): мои подписки и командные сборы */}
+            <MenuRow icon={Repeat} label="Мои подписки" onClick={() => setView("subscriptions")} />
+            <MenuRow icon={HandCoins} label="Командные сборы" onClick={() => setView("collections")} />
+            <div className="border-t px-5 py-4 md:px-6">
+              <h3 className="font-semibold">Ставки</h3>
+              <dl className="mt-2 space-y-2 text-[15px]">
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-muted-foreground">Обычная</dt>
+                  <dd className="font-display font-semibold">{pricing.base_rate} ₽ за шт.</dd>
+                </div>
+                {pricing.lazy_threshold > 0 && (
+                  <div className="flex items-baseline justify-between gap-4">
+                    <dt className="text-muted-foreground">Меньше {pricing.lazy_threshold} шт. за день или меньше своего запроса</dt>
+                    <dd className="font-display font-semibold">{pricing.lazy_rate} ₽ за шт.</dd>
+                  </div>
+                )}
+              </dl>
             </div>
-            {pricing.lazy_threshold > 0 && (
-              <div className="flex items-baseline justify-between gap-4">
-                <dt className="text-muted-foreground">Меньше {pricing.lazy_threshold} шт. за день или меньше своего запроса</dt>
-                <dd className="font-display font-semibold">{pricing.lazy_rate} ₽ за шт.</dd>
+          </section>
+        </section>
+      </div>
+
+      <div className="min-w-0">
+        <section className="space-y-2">
+          <h2 className="px-1 text-sm font-semibold text-muted-foreground">Прочее</h2>
+          <div className="space-y-4">
+            <QuickAccess botUsername={botUsername} onInvite={() => setView("referrals")} />
+
+            <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+              <MenuRow icon={Gift} label="Мои рефералы" onClick={() => setView("referrals")} />
+              <MenuRow icon={Archive} label="Архив целей и событий" onClick={() => setView("archive")} />
+              {/* заказчик 18.11: история выходов */}
+              <MenuRow icon={History} label="История выходов" onClick={() => setView("history")} />
+            </section>
+
+            <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:px-6">
+              <div className="flex items-center gap-4">
+                <span className="grid size-10 place-items-center rounded-xl bg-muted">
+                  <Palette className="size-5" strokeWidth={1.8} />
+                </span>
+                <span className="flex-1">
+                  <span className="block font-medium">Тема оформления</span>
+                  <span className="block text-sm text-muted-foreground">«Как в Telegram» — следует ночному режиму Telegram</span>
+                </span>
               </div>
-            )}
-          </dl>
+              <ThemeChoice />
+            </section>
+          </div>
         </section>
       </div>
     </div>

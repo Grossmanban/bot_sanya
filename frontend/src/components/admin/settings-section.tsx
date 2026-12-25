@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { Archive, ChevronRight, LoaderCircle, Plus, RotateCcw, Search, X } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -23,14 +24,19 @@ import {
   SettingsGroup, SettingsSearch, SettingsSubcard, TimeField, Toggle, useStoredList,
 } from "./settings-ui";
 
+// 25.12: the fund's settings come from the fund's own lazy piece — the panel's chunk does not carry them for everybody
+const FundSettingsBlock = dynamic(() => import("./fund/fund-settings-block").then((m) => m.FundSettingsBlock),
+  { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
+
 /** «Настройки» руководителя (ТЗ финансовой системы, §18): folding groups by theme and a search line. Everything that
  * is saved as a whole — switches, times, rates — is saved by one «Сохранить»: it appears at the bottom of the screen
  * as soon as something is changed; the cards that save by themselves are the exception. What is open is the person's
  * choice and is kept between visits; a group with unsaved changes says so even when it is folded. */
 export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
   onOpenFund?: () => void;
-  /** 19.12 (ТЗ редизайна): быстрые переходы в смежные разделы из описаний настроек */
-  onNavigate?: (section: "limits" | "ladder" | "assign") => void;
+  /** 19.12 (ТЗ редизайна): быстрые переходы в смежные разделы из описаний настроек; 25.12 — any section id
+   * (the old ones too) and the tab to open, as the panel's own `go` takes them */
+  onNavigate?: (section: string, tab?: string | null) => void;
   /** реальная роль зрителя для предпросмотра шапки (не захардкоженный «Администратор») */
   roleTitle?: string;
 }) {
@@ -339,7 +345,7 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
                         : "Оценки точкам по дням недели ставите вы в «Точки» — статистика подсказывает. С тумблером их ставит система сама, а ваши ждут."}
                       onChange={(v) => set({ points_auto_rating: v })} />
             </Rows>
-            <NavButton label="Открыть «Точки» в «Распределении»" onClick={onNavigate && (() => onNavigate("assign"))} />
+            <NavButton label="Открыть «Точки» в «Распределении»" onClick={onNavigate && (() => onNavigate("assign", "catalog"))} />
           </Block>
           <Extra open={isExtra("work")} onToggle={() => toggleExtra("work")}>
             <A k="analytics_tolerance_hours">
@@ -443,8 +449,9 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
               </A>
             </Rows>
             <div className="space-y-2">
-              <NavButton label="Открыть «Смены → Лимиты»" onClick={onNavigate && (() => onNavigate("limits"))} />
-              <NavButton label="Открыть «Карьера → LADDER»" onClick={onNavigate && (() => onNavigate("ladder"))} />
+              {/* 25.12: «Лимиты» — вкладка «Заявки» в «Дне», LADDER — в группе «Мотивация» */}
+              <NavButton label="Открыть «День → Заявки»" onClick={onNavigate && (() => onNavigate("limits"))} />
+              <NavButton label="Открыть «Мотивация → LADDER»" onClick={onNavigate && (() => onNavigate("ladder"))} />
             </div>
           </Block>
         </SettingsGroup>
@@ -586,16 +593,17 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
 
         {canRates && (
           <SettingsGroup id="fund" open={isOpen("fund")} onToggle={() => toggle("fund")} changed={touched("fund")}
-                         title="Финансовая система" hint="Учёт денег компании — в разделе «Фонд»">
+                         title="Финансовая система" hint="Источники, проценты и выключатель. Учёт денег — в «Фонде»">
             <A k="fund-link">
-              <div className="space-y-3">
-                <p className="text-sm text-muted-foreground">
-                  Учёт денег компании — отдельный закрытый раздел. Источники пополнения, проценты, распределение по бюджетам,
-                  цель резерва и выключатель системы находятся там.
-                </p>
-                <Button variant="secondary" className="press h-11 w-full justify-between rounded-2xl px-4" onClick={onOpenFund}>
-                  Открыть «Фонд» <ChevronRight />
-                </Button>
+              <div className="space-y-4">
+                {/* 25.12 (ТЗ «Меньше кнопок», решение владельца 3): the fund's settings are here; before, the group
+                    held a link to them in «Фонд» */}
+                <FundSettingsBlock />
+                {onOpenFund && (
+                  <Button variant="secondary" className="press h-11 w-full justify-between rounded-2xl px-4" onClick={onOpenFund}>
+                    Открыть «Фонд» <ChevronRight />
+                  </Button>
+                )}
               </div>
             </A>
           </SettingsGroup>

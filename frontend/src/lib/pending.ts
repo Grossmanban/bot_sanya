@@ -58,57 +58,5 @@ export function usePending(enabled: boolean): ReportCounts | null {
   return enabled ? value : null;
 }
 
-/** The section badges: which counts belong to which admin section (one request — one section). */
-export const SECTION_COUNTS: Record<string, (keyof ReportCounts)[]> = {
-  reports: ["review", "no_show"],
-  discipline: ["violations"],
-  onboarding: ["onboarding_new", "internship_review", "training_requests"],
-  team: ["registrations", "profile_changes", "contact_changes", "payment_changes"],
-  // 19.12 (объединение E): «Факт дня» вошёл в «День» — счётчик общий
-  day: ["urgent", "unmarked", "actual_missing", "actual_overdue"],
-  limits: ["limit_requests"],
-  ladder: ["ladder_promotions", "ladder_demotions"],
-  achievements: ["achievement_claims"],
-  instructors: ["instructor_requests"],
-  events: ["events_pending"],
-  duels: ["duels_pending"],
-  networks: ["no_network"],
-  // 19.12 (объединение F): «Финансы» (журнал штрафов) вошли в раздел «Финансы» (payouts) — счётчик общий
-  payouts: ["fines_pending", "fines_draft"],
-  // 19.12 (объединение C): «Алиса» и «Яндекс Плюс» — один раздел «Продукты», счётчик общий
-  products: ["alice_moderation", "alice_failed", "plus_moderation", "plus_failed"],
-};
 
-/** 19.11: what the section tile itself counts, when it is narrower than the section's decisions. «Онбординг» —
- * only the new questionnaires («Ожидают рассмотрения»): a finished internship or a training request is decided
- * quietly and must not nag on the tile; the counts stay in «Решения» and in the section's own lists. */
-const TILE_COUNTS: Partial<Record<string, (keyof ReportCounts)[]>> = { onboarding: ["onboarding_new"] };
 
-export function sectionCount(c: ReportCounts | null, section: string): number {
-  return ((TILE_COUNTS[section] ?? SECTION_COUNTS[section]) ?? []).reduce((n, k) => n + (Number(c?.[k]) || 0), 0);
-}
-
-/** §27 «Решения»: the same words as the bot's /pending (backend pending.LABELS), in the same order. */
-export const PENDING_LABELS: [keyof ReportCounts, string][] = [
-  ["review", "📝 Отчёты на проверке"], ["no_show", "🚫 Неявки без решения"], ["actual_missing", "📊 Дни без общего факта"],
-  ["actual_overdue", "📊 Просрочено без общего факта"], ["fines_pending", "🧾 Штрафы тренеров на согласовании"],
-  ["fines_draft", "💸 Штрафы без суммы"], ["violations", "⚖️ Дисциплина"], ["registrations", "👤 Заявки на доступ"],
-  ["onboarding_new", "🧑‍🎓 Новые анкеты"], ["internship_review", "🎯 Стажировки на проверку"],
-  ["training_requests", "⏳ Обучение: ожидает согласования"], ["profile_changes", "🪪 Изменения профилей"],
-  ["contact_changes", "📞 Изменения контактов"],
-  ["payment_changes", "💳 Изменения реквизитов"], ["urgent", "⚡ Срочные заявки на сегодня"],
-  ["unmarked", "🗓 Не отметили день (сегодня, завтра)"], ["events_pending", "🏁 Заявки в событиях"],
-  ["duels_pending", "⚔️ Заявки в дуэлях"],
-  // 18.12 (аудит): «по сети» неразрывно — на 360 px предлог «по» повисал в конце первой строки плитки
-  ["no_network", "🌐 Не распределены по сети"], ["limit_requests", "🔓 Лимиты: запросы на дополнительный выход"],
-  ["ladder_promotions", "🪜 LADDER: повышения на подтверждение"], ["ladder_demotions", "🪜 LADDER: понижения на пересмотр"],
-  ["achievement_claims", "🏅 LADDER: достижения на выдачу"],
-  ["instructor_requests", "🎓 Заявки на инструкторство"],
-  ["alice_moderation", "📸 «Алиса»: на модерации"], ["alice_failed", "📸 «Алиса»: не отправлено"],
-  ["plus_moderation", "📸 «Яндекс Плюс»: на модерации"], ["plus_failed", "📸 «Яндекс Плюс»: не отправлено"],
-];
-
-/** Which admin section decides a given count. */
-export function sectionOf(key: keyof ReportCounts): string | null {
-  return Object.entries(SECTION_COUNTS).find(([, keys]) => keys.includes(key))?.[0] ?? null;
-}

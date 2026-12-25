@@ -14,25 +14,35 @@ import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { usePaneActive } from "@/lib/panes";
 import { openProfile } from "@/lib/telegram";
 import { cn } from "@/lib/utils";
-import { ChipStrip } from "@/components/ui/chip-strip";
+import { readSession, writeSession } from "@/lib/scroll";
+import { FilterChips } from "@/components/ui/filter-chips";
+import { SegmentTabs } from "@/components/ui/segment-tabs";
 import { AgreementMark, AttemptsHistory, CancelCounter, CancelWarning, ContactTimer, LoadLine, PriorityBadge, ReasonForm, RefreshBadge, StageBadge, Submitted,
   TrainingLine, WaitingBadge, agreedCard, mskShort, overLoad, requestLines, useLoadOn } from "../training/shared";
 import { byRating, byWaited, CandidateFilterRows, filtersOn, fits, noFilters, whyRating, type CandidateFilters } from "../training/candidate-filters";
 import { InvitationsLine, WavesPanel } from "./waves-panel";
 
-type Tab = "new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "day" | "waves";
+/** 25.12 (ТЗ «Меньше кнопок», решение владельца 8): the section's four tabs — the questionnaires (the stages
+ * are the switch inside), the invitations, the trainers of a date and the actualisation. Before — eight in one
+ * strip: the stages and the tools side by side. The bar is the panel's (`tab` / `onTab`). */
+export type OnboardingTab = "forms" | "waves" | "day" | "refresh";
+/** The stage of a questionnaire — the switch inside «Анкеты». */
+type Tab = "new" | "scheduled" | "internship" | "done" | "rejected";
 const TABS: { id: Tab; label: string }[] = [
   { id: "new", label: "Ожидают рассмотрения" },
   { id: "scheduled", label: "На обучении" },
   { id: "internship", label: "Стажировка" },
   { id: "done", label: "Завершённые" },
   { id: "rejected", label: "Отклонённые" },
-  // 18.12 (ТЗ онбординга §8–9): the request to actualize old questionnaires; the pill counts those past the time limit
-  { id: "refresh", label: "Актуализация" },
-  // 18.12 (ТЗ онбординга §4): who is ready to teach on the date and how loaded they are
-  { id: "day", label: "Обучающие" },
+];
+const TOP: { id: OnboardingTab; label: string }[] = [
+  { id: "forms", label: "Анкеты" },
   // 18.12 (ТЗ онбординга §5): the invitations on a date; the pill counts those who said «могу» and are not chosen yet
   { id: "waves", label: "Приглашения" },
+  // 18.12 (ТЗ онбординга §4): who is ready to teach on the date and how loaded they are
+  { id: "day", label: "Обучающие" },
+  // 18.12 (ТЗ онбординга §8–9): the request to actualize old questionnaires; the pill counts those past the time limit
+  { id: "refresh", label: "Актуализация" },
 ];
 const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 const field = "h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
@@ -52,13 +62,18 @@ const byDays = (dir: Dir) => (a: Application, b: Application) => {
 };
 
 /** «Онбординг» (the customer's module 3): candidates from the questionnaire → training → internship → bonuses. */
-export function OnboardingSection({ me }: { me: User }) {
+export function OnboardingSection({ me, tab: top, onTab }: { me: User; tab: OnboardingTab; onTab: (t: OnboardingTab) => void }) {
   const canAssign = useCan("training_assign");
   const canConfirm = useCan("training_confirm");
   const canFull = useCan("registrations");
-  const [tab, setTab] = useState<Tab>("new");
+  // 25.12: the stage inside «Анкеты» — kept for the session
+  const [tab, setTab] = useState<Tab>(() => {
+    const s = readSession("onboarding-stage");
+    return TABS.some((t) => t.id === s) ? (s as Tab) : "new";
+  });
+  const pickStage = (t: Tab) => { setTab(t); writeSession("onboarding-stage", t); };
   // «Актуализация», «Обучающие» and «Приглашения» have their own requests; the tab's data still carries the pills and the trainers
-  const { data, reload } = useLoad(() => api.admin.onboarding(tab === "refresh" || tab === "day" || tab === "waves" ? "new" : tab), [tab]);
+  const { data, reload } = useLoad(() => api.admin.onboarding(top === "forms" ? tab : "new"), [tab, top]);
   const [age, setAge] = useState<[string, string]>(["", ""]);
   const [skill, setSkill] = useState<[number, number]>([1, 10]);
   const [days, setDays] = useState<number[]>([]);
@@ -117,30 +132,26 @@ export function OnboardingSection({ me }: { me: User }) {
   // 18.11: in all the pickers the owners and the trainers/instructors come first (the inviter tops it on the card)
   const trainersSorted = useMemo(() => sortedTrainers(data?.trainers ?? []), [data]);
 
+  // 25.12: the section's bar is the panel's (four tabs); the stages of «Анкеты» are the light switch under it.
+  // The pill of «Анкеты» counts only the new questionnaires (19.11) — as the section's chip does.
+  const counts = data?.counts as Record<string, number> | undefined;
   const tabs = (
-    <ChipStrip active={tab}>
-      <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift">
-        {TABS.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} data-active={tab === t.id || undefined}
-                  className={cn("press inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold whitespace-nowrap",
-                                tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
-            {t.label}
-            {data && t.id !== "day" && (data.counts[t.id] ?? 0) > 0 && (
-              <span className={cn("rounded-full px-1.5 text-xs tabular", tab === t.id ? "bg-white/20" : "bg-muted")}>{data.counts[t.id]}</span>
-            )}
-          </button>
-        ))}
-      </div>
-    </ChipStrip>
+    <>
+      <SegmentTabs tabs={TOP.map((t) => ({ id: t.id, label: t.label, n: t.id === "forms" ? (counts?.new ?? 0) : (counts?.[t.id] ?? 0) }))}
+                   active={top} onPick={onTab} />
+      {top === "forms" && (
+        <FilterChips chips={TABS.map((t) => ({ id: t.id, label: t.label, n: counts?.[t.id] ?? 0 }))} active={tab} onPick={pickStage} />
+      )}
+    </>
   );
   // 18.12 (ТЗ онбординга §8–9): «Актуализация» — its own screen under the same tabs
-  if (tab === "refresh") {
+  if (top === "refresh") {
     return <div className="space-y-4">{tabs}<RefreshPanel onDone={reload} canSend={canFull} /></div>;
   }
-  if (tab === "day") {
+  if (top === "day") {
     return <div className="space-y-4">{tabs}<TrainingDayPanel canAssign={canAssign} /></div>;
   }
-  if (tab === "waves") {
+  if (top === "waves") {
     return <div className="space-y-4">{tabs}<WavesPanel onDone={reload} /></div>;
   }
 

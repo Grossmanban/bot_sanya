@@ -77,7 +77,7 @@ function PhaseBadge({ event, dark }: { event: LiveEvent; dark?: boolean }) {
 
 /** The employee's events: a list, or straight into the only one. Polls the board every 5 s. 10.12: the tab has
  * a second half — «Дуэли» — behind the switch on top. */
-export function EventsScreen() {
+export function EventsScreen({ onBack }: { onBack?: () => void }) {
   const { data, reload, setData } = useLoad(() => api.events(), []);
   // 10.12: opened from the bot («Смотреть розыгрыш», «Колесо удачи выбрало вас») — that very event
   const [openId, setOpenId] = useState<number | null>(() => linkedEvent());
@@ -114,22 +114,32 @@ export function EventsScreen() {
       ))}
     </div>
   );
+  // 25.12 (решение владельца 6): the screen has no tab of its own in the bottom bar — when it is opened from «График»,
+  // the title and the way back stand above the switcher
+  const back = onBack && (
+    <div className="flex items-center gap-2">
+      <button type="button" onClick={onBack} aria-label="Назад в график"
+              className="press -ml-2 grid size-10 place-items-center rounded-full hover:bg-muted"><ChevronLeft className="size-5" /></button>
+      <h1 className="font-display text-xl font-semibold">События</h1>
+    </div>
+  );
   if (part === "duels") {
-    return <div className="mx-auto max-w-2xl space-y-4">{halves}<DuelsScreen onEvents={() => setPart("events")} /></div>;
+    return <div className="mx-auto max-w-2xl space-y-4">{back}{halves}<DuelsScreen onEvents={() => setPart("events")} /></div>;
   }
   if (part === "polls") {
-    return <div className="mx-auto max-w-2xl space-y-4">{halves}<PollsScreen /></div>;
+    return <div className="mx-auto max-w-2xl space-y-4">{back}{halves}<PollsScreen /></div>;
   }
   if (archive) {
     return (
       <div className="mx-auto max-w-2xl space-y-4">
+        {back}
         {halves}
         <Button variant="ghost" size="sm" className="h-9 rounded-xl" onClick={() => setArchive(false)}><ChevronLeft /> События</Button>
         <ArchiveList />
       </div>
     );
   }
-  if (!data) return <div className="mx-auto max-w-2xl space-y-4">{halves}<Skeleton className="h-96 rounded-3xl" /></div>;
+  if (!data) return <div className="mx-auto max-w-2xl space-y-4">{back}{halves}<Skeleton className="h-96 rounded-3xl" /></div>;
   const items = data.items;
   const current = items.find((e) => e.id === openId) ?? (items.length === 1 ? items[0] : null);
   const toArchive = (
@@ -140,6 +150,7 @@ export function EventsScreen() {
   if (current) {
     return (
       <div className="space-y-4">
+        {back}
         {halves}
         <div className="space-y-6">
           <EventView event={current} onBack={items.length > 1 ? () => setOpenId(null) : undefined} onChanged={reload} />
@@ -151,6 +162,7 @@ export function EventsScreen() {
   if (!items.length) {
     return (
       <div className="mx-auto max-w-2xl space-y-4">
+        {back}
         {halves}
         <p className="rounded-3xl bg-card p-6 text-muted-foreground shadow-lift">Сейчас событий нет.</p>
         {toArchive}
@@ -159,6 +171,7 @@ export function EventsScreen() {
   }
   return (
     <div className="mx-auto max-w-2xl space-y-4">
+      {back}
       {halves}
       <ul className="space-y-3">
         {items.map((e) => (

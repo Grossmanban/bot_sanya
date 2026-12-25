@@ -1,45 +1,45 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { Plus, Power, TriangleAlert, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ChipStrip } from "@/components/ui/chip-strip";
+import { FilterChips } from "@/components/ui/filter-chips";
+import { SegmentTabs } from "@/components/ui/segment-tabs";
 import { fund, type FundOp, type FundSummary } from "@/lib/fund-api";
 import { rub } from "@/lib/format";
 import { useLoad } from "@/lib/hooks";
 import { linkedEntry } from "@/lib/link";
-import { readSession, writeSession } from "@/lib/scroll";
+import { readSession } from "@/lib/scroll";
 import { tapHaptic } from "@/lib/telegram";
 import { useCountUp } from "@/lib/use-count-up";
 import { cn } from "@/lib/utils";
 import { FundAudit } from "./fund-audit";
 import { FundExpenses } from "./fund-expenses";
 import { differenceText, ExportDialog, FundOps } from "./fund-ops";
-import { FundSettings } from "./fund-settings";
 import { FundTasks, TopUpDialog } from "./fund-tasks";
 import { Budgets, Card, CATEGORY_DOT, Empty, Line, Loading, opLine, Progress, toTop, when } from "./fund-ui";
 
-/** «Фонд» (11.12, ТЗ финансовой системы): the owner's closed section. The tab strip and the main screen live here,
- * the rest — in the neighbouring files. Only the owner holds the `finance` capability, so the admin panel does
- * not even offer the section to anybody else; the server checks it on every route again. */
+/** «Фонд» (11.12, ТЗ финансовой системы): the owner's closed section. The main screen lives here, the rest — in
+ * the neighbouring files. Only the owner holds the `finance` capability, so the admin panel does not even offer
+ * the section to anybody else; the server checks it on every route again. */
 
 /** 18.12: the analytics of a period — its own lazy piece, so the section's chunk does not grow. */
 const FundAnalytics = dynamic(() => import("./fund-analytics").then((m) => m.FundAnalytics),
   { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
-type Tab = "home" | "tasks" | "expenses" | "analytics" | "ops" | "audit" | "settings";
-const TABS: { id: Tab; label: string }[] = [
+/** 25.12: five tabs; the bar itself is drawn by the panel (`tab` / `onTab`). */
+export type FundTab = "home" | "tasks" | "expenses" | "analytics" | "ops";
+const TABS: { id: FundTab; label: string }[] = [
   { id: "home", label: "Главная" }, { id: "tasks", label: "Пополнения" }, { id: "expenses", label: "Расходы" },
-  { id: "analytics", label: "Аналитика" }, { id: "ops", label: "Журнал" }, { id: "audit", label: "Аудит" },
-  { id: "settings", label: "Настройки" },
+  { id: "analytics", label: "Аналитика" }, { id: "ops", label: "Журнал" },
 ];
 
 /** The main screen: the balance and its three budgets, what is expected, the month, the reserve, the last check. */
-function Home({ s, go, onChanged, sources }: {
-  s: FundSummary; go: (t: Tab, task?: number) => void; onChanged: () => Promise<void>;
-  sources: Parameters<typeof TopUpDialog>[0]["sources"];
+function Home({ s, go, onChanged, onSettings, sources }: {
+  s: FundSummary; go: (t: FundTab, task?: number) => void; onChanged: () => Promise<void>;
+  onSettings: () => void; sources: Parameters<typeof TopUpDialog>[0]["sources"];
 }) {
   const [topUp, setTopUp] = useState(false);
   const totalRef = useCountUp(s.balances.total, rub);
@@ -77,7 +77,7 @@ function Home({ s, go, onChanged, sources }: {
                 ? "Новые операции не принимаются. Включите её — и раздел начнёт работать."
                 : "Новые операции не принимаются. Всё, что записано раньше, сохранено и показано ниже."}
             </p>
-            <button onClick={() => go("settings")} className="press mt-2 text-sm font-semibold text-wait underline underline-offset-4">
+            <button onClick={onSettings} className="press mt-2 text-sm font-semibold text-wait underline underline-offset-4">
               {empty ? "Включить в настройках" : "Настройки"}
             </button>
           </div>
@@ -193,54 +193,54 @@ function Home({ s, go, onChanged, sources }: {
   );
 }
 
-export function FundSection() {
+export function FundSection({ tab, onTab, onOpenSettings }: {
+  tab: FundTab; onTab: (t: FundTab) => void; onOpenSettings: () => void;
+}) {
   const [v, setV] = useState(0);
   const summary = useLoad(() => fund.summary(), [v]);
   const sources = useLoad(() => fund.sources(), [v]);
   // a bot message («Требуется пополнение фонда») opens its task by itself: …?open=fund&entry=<task>
   const [linked] = useState(() => linkedEntry("fund"));
   const [task, setTask] = useState<number | null>(linked);
-  const [tab, setTab] = useState<Tab>(() => {
-    if (linked) return "tasks";
-    const saved = readSession("fund-tab");
-    return TABS.some((t) => t.id === saved) ? (saved as Tab) : "home";
-  });
+  // 25.12 (ТЗ «Меньше кнопок», решение владельца 2.4): the bar is the panel's (`tab` / `onTab`); «Аудит» is the
+  // second view of «Журнал», «Настройки» moved to the common «Настройки» (seven tabs became five). The place
+  // of the old strip is read once, so a person who left the audit comes back to it.
+  const [opsView, setOpsView] = useState<"ops" | "audit">(() => (readSession("fund-tab") === "audit" ? "audit" : "ops"));
   const [exporting, setExporting] = useState(false);
   const s = summary.data;
+  useEffect(() => { if (linked) onTab("tasks"); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
   // anything done in a section changes the sums of the main screen
   const changed = async () => { setV((x) => x + 1); };
-  const go = (t: Tab, openTask?: number) => { tapHaptic(); setTask(openTask ?? null); setTab(t); writeSession("fund-tab", t); toTop(); };
+  const go = (t: FundTab, openTask?: number) => {
+    tapHaptic();
+    setTask(openTask ?? null);
+    if (t === "ops") setOpsView("ops");
+    onTab(t);
+    toTop();
+  };
   // the number on the tab — how many tasks wait for the owner's money
   const waiting = s?.expected.count ?? 0;
   return (
     <div className="space-y-4">
+      <SegmentTabs tabs={TABS.map((t) => ({ id: t.id, label: t.label, n: t.id === "tasks" ? waiting : 0 }))}
+                   active={tab} onPick={go} />
       {!s ? <Loading /> : (
         <>
-          <ChipStrip active={tab}>
-            <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift">
-              {TABS.map((t) => (
-                <button key={t.id} onClick={() => go(t.id)} data-active={tab === t.id || undefined}
-                        className={cn("press h-10 shrink-0 rounded-xl px-3.5 text-sm font-semibold",
-                                      tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
-                  {t.label}
-                  {t.id === "tasks" && waiting > 0 && (
-                    <span className={cn("ml-1.5 rounded-full px-1.5 text-[11px] tabular", tab === t.id ? "bg-white/20" : "bg-wait-soft text-wait")}>
-                      {waiting}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </ChipStrip>
-          {tab === "home" && <Home s={s} go={go} onChanged={changed} sources={sources.data?.items ?? []} />}
+          {tab === "home" && <Home s={s} go={go} onChanged={changed} onSettings={onOpenSettings} sources={sources.data?.items ?? []} />}
           {tab === "tasks" && <FundTasks key={task ?? "list"} entry={task} enabled={s.enabled} onChanged={changed} />}
           {tab === "expenses" && <FundExpenses enabled={s.enabled} big={s.big_expense} onChanged={changed} />}
           {tab === "analytics" && (
-            <FundAnalytics enabled={s.enabled} analyticsOn={s.modules.finance_mod_analytics} onOpenSettings={() => go("settings")} />
+            <FundAnalytics enabled={s.enabled} analyticsOn={s.modules.finance_mod_analytics} onOpenSettings={onOpenSettings} />
           )}
-          {tab === "ops" && <FundOps enabled={s.enabled} onChanged={changed} onExport={() => setExporting(true)} />}
-          {tab === "audit" && <FundAudit />}
-          {tab === "settings" && <FundSettings summary={s} onChanged={changed} />}
+          {tab === "ops" && (
+            <>
+              <FilterChips chips={[{ id: "ops", label: "Операции" }, { id: "audit", label: "Аудит" }]} active={opsView}
+                           onPick={(x) => { tapHaptic(); setOpsView(x); }} />
+              {opsView === "audit"
+                ? <FundAudit />
+                : <FundOps enabled={s.enabled} onChanged={changed} onExport={() => setExporting(true)} />}
+            </>
+          )}
           <ExportDialog open={exporting} onClose={() => setExporting(false)} />
         </>
       )}

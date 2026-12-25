@@ -82,7 +82,7 @@ export const GROUPS: Group[] = [
     keys: ["rate_base", "rate_lazy", "lazy_threshold", "lazy_day_tolerance", "trainer_commission", "instructor_commission",
            "piece_cap", "revenue_per_piece", "alice_rate", "plus_rate"] },
   { id: "texts", title: "Тексты и шаблоны", hint: "Тексты бота и шаблоны причин", keys: [] },
-  { id: "fund", title: "Финансовая система", hint: "Учёт денег компании — в разделе «Фонд»", owner: true, keys: [] },
+  { id: "fund", title: "Финансовая система", hint: "Источники, проценты и выключатель. Учёт денег — в «Фонде»", owner: true, keys: [] },
 ];
 
 /** Open by default; what the person opened or closed is kept between visits. */

@@ -1,5 +1,5 @@
 """Помощники Playwright для снимков стенда (внутри образа bot_sanya-check-shots, каталог /work).
-Свой скрипт начинает с `from standkit import *` — и получает open_stand, snapshot, click_tab, click_label, BASE, OUT.
+Свой скрипт начинает с `from standkit import *` — и получает open_stand, snapshot, click_tab, click_label, open_menu, open_section, BASE, OUT.
 """
 import os
 import re
@@ -7,20 +7,20 @@ import re
 BASE = os.environ.get("SHOTS_BASE", "http://127.0.0.1:8090")    # адрес стенда в его собственной сети (--network container:stand-<тег>)
 OUT = os.environ.get("SHOTS_OUT", "/out")                        # сюда кладутся PNG
 
-TABS = ["Работа", "График", "Обучение", "События", "Карьера", "Профиль", "Админ", "Тренер", "Инструктор"]
+TABS = ["Работа", "График", "Обучение", "Карьера", "Профиль", "Админ", "Тренер", "Инструктор"]
 STAFF = ["Админ", "Тренер", "Инструктор"]
-# Как в components/admin/admin-screen.tsx: группа-чип → её разделы. «События» есть и во вкладках, и в разделах — поэтому
-# вкладки ищутся внизу экрана, а подписи разделов — выше нижнего меню.
+# 25.12 (ТЗ «Меньше кнопок»): «События» ушли из нижнего меню (вход — карточкой в «Графике» и кнопками бота), а в панели
+# над содержимым один ряд — «Решения» и разделы текущей группы; все разделы лежат в меню «Все разделы» (кнопка с этой
+# подписью для скринридера). Группы и разделы — как в frontend/src/lib/admin-nav.ts.
 GROUPS = [
     ("Решения", ["Решения"]),
-    ("Люди", ["Команда", "Обзвон", "Онбординг", "Группы", "Доступ", "Заявки на инструкторство"]),
-    ("Смены", ["Распред", "Распределение", "Лимиты", "День", "Отчёты", "Дисциплина", "Факт дня", "Статистика", "Аналитика"]),
-    ("Деньги", ["Финансы", "Выплаты", "Фонд", "Сборы", "Подписки", "Выдача подписок"]),
-    ("Карьера", ["LADDER", "LP", "Достижения"]),
-    ("Продукты", ["Методички", "Цели", "События", "Дуэли", "Алиса", "Яндекс Плюс"]),   # подпись группы зависит от включённых продуктах: «Материалы и события» или «Продукты»
-    ("Связь и настройки", ["Рассылка", "Точки", "Сети", "Настройки"]),
+    ("Люди", ["Команда", "Онбординг", "Обзвон", "Доступ"]),
+    ("Смены", ["Распределение", "День", "Отчёты", "Дисциплина", "Аналитика"]),
+    ("Деньги", ["Финансы", "Фонд", "Сборы", "Подписки"]),
+    ("Мотивация", ["LADDER", "Достижения", "События"]),
+    ("Общее", ["Рассылка", "Методички", "Настройки", "Продукты"]),
 ]
-GROUP_ALIASES = {"Продукты": ["Продукты", "Материалы и события"]}
+MENU = "Все разделы"
 
 MIN_TAP = 24   # минимальная нажимаемая область по WCAG 2.2 (AA); эмблемы и чипы приложения по проекту 28 px
 
@@ -164,9 +164,58 @@ def sheets(cases, per_sheet=6, cols=3, scale=0.62):
     return made
 
 
+def _menu_dialog(page):
+    return page.get_by_role("dialog").filter(has_text=MENU)
+
+
+def close_menu(page):
+    """Закрывает открытое меню: Escape; если шторка осталась — нажатие мимо неё."""
+    try:
+        page.keyboard.press("Escape")
+        _menu_dialog(page).wait_for(state="detached", timeout=2500)
+        return
+    except Exception:
+        pass
+    try:
+        page.mouse.click(6, 140)
+        _menu_dialog(page).wait_for(state="detached", timeout=2500)
+    except Exception:
+        pass
+
+
+def open_menu(page):
+    """Открывает меню «Все разделы» панели. False, если кнопки нет (не вкладка руководителя)."""
+    try:
+        btn = page.get_by_role("button", name=MENU).first
+        btn.wait_for(timeout=1500)
+        btn.click(timeout=2500)
+        _menu_dialog(page).wait_for(timeout=3000)
+        settle(page, 700)
+        return True
+    except Exception:
+        return False
+
+
+def open_section(page, name):
+    """Открывает раздел панели через меню «Все разделы». False, если такого раздела у этой роли нет."""
+    if not open_menu(page):
+        return False
+    try:
+        pat = re.compile(r"^" + re.escape(name) + r"(\s|\d|$)")
+        btn = _menu_dialog(page).get_by_role("button", name=pat).first
+        btn.wait_for(timeout=1500)
+        btn.click(timeout=2500)
+        _menu_dialog(page).wait_for(state="detached", timeout=4000)
+        settle(page, 700)
+        return True
+    except Exception:
+        close_menu(page)
+        return False
+
+
 def walk_role(browser, who, theme, out, with_sections, want=lambda label: True):
-    """Роль × тема: вкладки; для вкладки руководителя — группы и разделы (если with_sections). want отбирает вкладки
-    и разделы по подписи (--only); вкладка руководителя открывается в любом случае, чтобы добраться до разделов."""
+    """Роль × тема: вкладки; для вкладки руководителя — меню «Все разделы» и разделы (если with_sections). want отбирает
+    вкладки и разделы по подписи (--only); вкладка руководителя открывается в любом случае, чтобы добраться до разделов."""
     ctx, page, errors = open_stand(browser, who, theme)
     opened = []
     for label in TABS:
@@ -176,15 +225,15 @@ def walk_role(browser, who, theme, out, with_sections, want=lambda label: True):
         if want(label):
             snapshot(page, f"{who}-{theme}-{label}", out, errors)
         if label in STAFF and with_sections:
-            for group, sections in GROUPS:
-                if not any(click_label(page, alias) for alias in GROUP_ALIASES.get(group, [group])):
-                    continue
-                settle(page, 500)
+            if open_menu(page):
+                if want(MENU):
+                    snapshot(page, f"{who}-{theme}-{MENU}", out, errors)
+                close_menu(page)
+            for _group, sections in GROUPS:
                 for section in sections:
                     if not want(section):
                         continue
-                    if not click_label(page, section) and not any(click_tab(page, label) and click_label(page, alias) and click_label(page, section) for alias in GROUP_ALIASES.get(group, [group])):
-                        continue
-                    snapshot(page, f"{who}-{theme}-{section}", out, errors)
+                    if open_section(page, section):
+                        snapshot(page, f"{who}-{theme}-{section}", out, errors)
     ctx.close()
     return opened

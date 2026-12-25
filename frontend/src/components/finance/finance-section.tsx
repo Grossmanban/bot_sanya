@@ -19,47 +19,28 @@ import { api, type LazyDay, type MoneyPerson, type Tx, type TxType, type User } 
 import { useCan } from "@/lib/caps";
 import { ddmm, rub } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
-import { openProfile, tapHaptic } from "@/lib/telegram";
+import { openProfile } from "@/lib/telegram";
 import { useWide } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import { Avatar } from "../avatar";
 import { BalanceCard, TxForm, TxRow } from "./money";
 
-type Tab = "people" | "approvals" | "journal";
+export type FinanceTab = "people" | "approvals" | "journal";
 
-/** Money: balances (/finances), trainer fine approvals and fine drafts, the ledger (ТЗ модуль 4). */
-export function FinanceSection({ onChanged }: { onChanged: () => void }) {
-  const [tab, setTab] = useState<Tab>("people");
+/** Money: balances (/finances), trainer fine approvals and fine drafts, the ledger (ТЗ модуль 4).
+ * 25.12 (ТЗ «Меньше кнопок»): the bar is the panel's (`view`) — the payouts, the balances, the
+ * approvals and the ledger stand on one line; before, the ledger hid one level deeper under «Штрафы». */
+export function FinanceSection({ onChanged, view }: { onChanged: () => void; view: FinanceTab }) {
+  const tab = view;
   const [person, setPerson] = useState<{ id: number; name: string; username: string | null; telegram_id: number } | null>(null);
   const summary = useLoad(() => api.admin.financeSummary(), []);
-  const waiting = (summary.data?.pending.length ?? 0) + (summary.data?.drafts.length ?? 0);
   const reload = async () => {
     await summary.reload();
     onChanged();
   };
 
-  const tabs: { id: Tab; label: string; count?: number }[] = [
-    { id: "people", label: "Балансы" },
-    { id: "approvals", label: "Решения", count: waiting },
-    { id: "journal", label: "Журнал" },
-  ];
-
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-2xl bg-card p-1 shadow-lift">
-        {tabs.map((t) => (
-          <button key={t.id} onClick={() => { tapHaptic(); setTab(t.id); }}
-                  className={cn("press flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold",
-                    tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
-            {t.label}
-            {!!t.count && (
-              <span className={cn("inline-grid min-w-5 place-items-center rounded-full px-1.5 text-[11px] leading-5 tabular",
-                tab === t.id ? "bg-white/20" : "bg-wait text-white")}>{t.count}</span>
-            )}
-          </button>
-        ))}
-      </div>
-
       {tab === "people" && (
         <>
           <NewEntry onPick={(u) => setPerson({ id: u.id, name: `${u.first_name} ${u.last_name}`, username: u.username, telegram_id: u.telegram_id })} />

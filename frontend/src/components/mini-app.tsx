@@ -5,7 +5,7 @@ import { Garland } from "./festive/garland";
 
 import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { Briefcase, CalendarDays, Crown, ExternalLink, GraduationCap, ShieldCheck, Trophy, UserRound } from "lucide-react";
+import { Briefcase, CalendarDays, Crown, ExternalLink, GraduationCap, ShieldCheck, UserRound } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, isStaff, onAuthLost, ROLE_TITLES, type Me, type User } from "@/lib/api";
@@ -45,11 +45,13 @@ type Tab = "schedule" | "work" | "training" | "events" | "career" | "profile" | 
 
 // ТЗ 28.10 §8 (В24): Работа, График, (Обучение), События, Профиль, Админ — unavailable ones are hidden
 // 18.12 (аудит): `short` — the compact label of a crowded bar (5–6 tabs): a row of nameless icons was unreadable
+// 25.12 (решение владельца 6): «События» is not in the bar any more — it is opened by the card in «График» and by
+// the bot's buttons (the screen is `Tab` "events"); six tabs fit with their full names, `short` stays for a bar
+// that grows crowded again
 const TABS: { id: Tab; label: string; short: string; icon: typeof CalendarDays }[] = [
   { id: "work", label: "Работа", short: "Работа", icon: Briefcase },
   { id: "schedule", label: "График", short: "График", icon: CalendarDays },
   { id: "training", label: "Обучение", short: "Учёба", icon: GraduationCap },
-  { id: "events", label: "События", short: "Событ.", icon: Trophy },
   { id: "career", label: "Карьера", short: "Карьера", icon: Crown },
   { id: "profile", label: "Профиль", short: "Профиль", icon: UserRound },
   { id: "admin", label: "Админ", short: "Админ", icon: ShieldCheck },
@@ -139,17 +141,11 @@ export function MiniApp() {
   // a button in the bot may open a place: «🏁 Проверить в приложении» → Админ → События (a non-staff falls back below)
   const [shown, setTabState] = useState<Tab>(() => {
     const link = startLink;
-    if (link?.open === "events" || link?.open === "duels" || link?.open === "fund") {
-      // 10.12: «Проверить в приложении» — Админ → Дуэли too; 11.12: «Пополнение фонда» — Админ → Фонд (its task opens by itself)
+    if (link?.open === "events" || link?.open === "duels" || link?.open === "fund" || link?.open === "subscription-delivery") {
+      // 10.12: «Проверить в приложении» — Админ → Дуэли too; 11.12: «Пополнение фонда» — Админ → Фонд (its task opens by
+      // itself); «Открыть очередь выдачи» — Админ → Подписки → Выдача (its period is highlighted). 25.12: the id is
+      // stored as it is — where it lives now (a section, a tab) is decided by the panel's map (lib/admin-nav.ts)
       writeSession("admin-section", link.open);
-      writeSession(`admin-group:${link.open === "fund" ? "money" : "products"}`, link.open);
-      writeSession("tab", "admin");
-      return "admin";
-    }
-    if (link?.open === "subscription-delivery") {
-      // 11.12 (этап 4 фонда): «Открыть очередь выдачи» — Админ → Деньги → Выдача подписок (its period is highlighted)
-      writeSession("admin-section", "subscription-delivery");
-      writeSession("admin-group:money", "subscription-delivery");
       writeSession("tab", "admin");
       return "admin";
     }
@@ -194,7 +190,6 @@ export function MiniApp() {
       setFatal(null);
       if (startLink?.open === "collections" && (loaded.user?.is_owner || loaded.capabilities?.includes("finance"))) {
         writeSession("admin-section", "collections");
-        writeSession("admin-group:money", "collections");
         writeSession("tab", "admin");
         setTabState("admin");
       }
@@ -302,19 +297,23 @@ export function MiniApp() {
   } else {
     const user = me.user;
     const staff = isStaff(user);
-    // the events tab appears while there is an active (or just finished) event for this person — or a duel (10.12)
+    // the events screen stands in the page while there is an active (or just finished) event for this person — or a
+    // duel (10.12), or a poll; it has no tab of its own in the bar (25.12)
     // «Работа» appears with access to at least one product (ТЗ 27.10 §28)
+    const liveEvents = (me.events ?? 0) > 0 || (me.duels ?? 0) > 0 || (me.polls ?? 0) > 0;
     const tabs = TABS.filter((t) => (t.id !== "admin" || staff)
-      && (t.id !== "events" || (me.events ?? 0) > 0 || (me.duels ?? 0) > 0 || (me.polls ?? 0) > 0)
       && (t.id !== "career" || !!me.ladder_enabled)
       && (t.id !== "work" || (me.products?.length ?? 0) > 0) && (t.id !== "training" || !!me.training || (me.manuals ?? 0) > 0))
       .map((t) => (t.id === "admin" ? { ...t, label: STAFF_TAB[user.role], short: STAFF_TAB_SHORT[user.role] } : t));
     const working = user.work_status === "working";
     const badge = (id: Tab) => (id === "admin" ? pendingTotal : 0);
     // a remembered tab that is gone now (no events any more, no admin rights) falls back to the schedule
-    const tab = tabs.some((t) => t.id === shown) ? shown : "schedule";
-    const activeIndex = tabs.findIndex((t) => t.id === tab);
-    const tight = tabs.length >= 5;
+    const tab: Tab = shown === "events" && liveEvents ? "events" : tabs.some((t) => t.id === shown) ? shown : "schedule";
+    // while the events are open «График» stays lit in the bar — a tap on it is the way back
+    const lit = (id: Tab) => tab === id || (tab === "events" && id === "schedule");
+    const screens: Tab[] = liveEvents ? [...tabs.map((t) => t.id), "events"] : tabs.map((t) => t.id);
+    const activeIndex = tabs.findIndex((t) => lit(t.id));
+    const tight = tabs.length >= 6;
     // 10.12: a second tap on the open tab is the way back to its start — the top of the screen, and in the staff
     // tab «Решения» too (the customer: from a far section there was no short way home). What is filled in on
     // the way — a mailing, a master — is not lost: the tabs and the sections stay in the page (lib/panes).
@@ -344,14 +343,14 @@ export function MiniApp() {
                 onClick={() => go(id)}
                 className={cn(
                   "press flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-[15px] font-medium",
-                  tab === id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  lit(id) ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
                 )}
               >
                 <Icon className="size-5" strokeWidth={1.9} />
                 {label}
                 {badge(id) > 0 && (
                   <span className={cn("ml-auto inline-grid min-w-5 place-items-center rounded-full px-1.5 text-[11px] leading-5 tabular",
-                    tab === id ? "bg-white/20" : "bg-cancel text-white")}>{badge(id)}</span>
+                    lit(id) ? "bg-white/20" : "bg-cancel text-white")}>{badge(id)}</span>
                 )}
               </button>
             ))}
@@ -432,13 +431,16 @@ export function MiniApp() {
           {/* 10.12: every tab opened once stays here — the open one shown, the others hidden (lib/panes) */}
           {/* 18.12 (аудит): pb-40 — the floating nav capsule used to touch the last card's edge at the bottom */}
           <main className="mx-auto w-full max-w-2xl flex-1 px-4 pb-40 md:px-6 lg:max-w-6xl lg:px-10 lg:pt-10 lg:pb-12">
-            {tabs.map(({ id }) => (
+            {screens.map((id) => (
               <Pane key={id} active={id === tab}>
                 {id === tab && tab === "schedule" && (
                   <ScheduleScreen user={user} pricing={me.pricing!} onOpenProfile={() => go("profile")} onUserChange={updateUser}
-                                  internship={me.internship} />
+                                  internship={me.internship}
+                                  events={{ events: me.events ?? 0, duels: me.duels ?? 0, polls: me.polls ?? 0 }}
+                                  onOpenEvents={liveEvents ? () => setTab("events") : undefined} />
                 )}
-                {id === tab && tab === "events" && <EventsScreen />}
+                {/* 25.12: the events screen has no tab of its own — its title and the way back to «График» are drawn by it */}
+                {id === tab && tab === "events" && <EventsScreen onBack={() => go("schedule")} />}
                 {id === tab && tab === "career" && <CareerScreen />}
                 {id === tab && tab === "training" && <TrainingScreen trainer={!!me.training} manuals={me.manuals ?? 0} />}
                 {id === tab && tab === "work" && <WorkScreen products={me.products ?? []} working={working} onOpenProfile={() => go("profile")} />}
@@ -467,11 +469,11 @@ export function MiniApp() {
                 aria-label={label}
                 className={cn(
                   "relative z-10 flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold transition-colors duration-300",
-                  tab === id ? "text-primary-foreground" : "text-muted-foreground",
+                  lit(id) ? "text-primary-foreground" : "text-muted-foreground",
                 )}
               >
                 <span className="relative">
-                  <Icon className="size-[22px]" strokeWidth={tab === id ? 2.1 : 1.8} />
+                  <Icon className="size-[22px]" strokeWidth={lit(id) ? 2.1 : 1.8} />
                   {badge(id) > 0 && (
                     /* 18.12 (аудит): in a tight bar the badge sits inside the tab's own left edge — at 360 px
                        «78» on «Админ» used to overlap the neighbouring «Профиль» */

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CircleCheck, Clock3, LoaderCircle, MessageCircle, RotateCcw, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SegmentTabs } from "@/components/ui/segment-tabs";
 import { api, type QueueItem, type QueueKind, type ReportAttempt, type ReportCounts, type ReportState, type TeamDay } from "@/lib/api";
 import { useCan } from "@/lib/caps";
 import { addDays, dayMonth, rub } from "@/lib/format";
@@ -55,28 +56,9 @@ export function ReportsSection({ onChanged }: { onChanged: () => void }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-2xl bg-card p-1 shadow-lift">
-        {TABS.map((t) => {
-          const n = t.id === "missing" ? 0 : counts[t.id];
-          return (
-            <button key={t.id}
-                    onClick={() => {
-                      tapHaptic();
-                      setKind(t.id);
-                    }}
-                    className={cn("press flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-1 text-[13px] font-semibold whitespace-nowrap transition-colors sm:text-sm",
-                      kind === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
-              {t.label}
-              {n > 0 && (
-                <span className={cn("inline-grid min-w-5 place-items-center rounded-full px-1.5 text-[11px] leading-5 tabular",
-                  kind === t.id ? "bg-white/20" : t.id === "no_show" ? "bg-cancel text-white" : "bg-wait text-white")}>
-                  {n}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {/* 25.12 (ТЗ «Меньше кнопок»): the queue's tabs — the section's one tab bar, with the waiting counter */}
+      <SegmentTabs tabs={TABS.map((t) => ({ id: t.id, label: t.label, n: t.id === "missing" ? 0 : counts[t.id], red: t.id === "no_show" }))}
+                   active={kind} onPick={setKind} />
 
       {kind === "missing" && (
         <div className="flex gap-2">

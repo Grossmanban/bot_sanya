@@ -22,6 +22,8 @@ import { fineShort } from "../finance/money";
 
 /** 10.12: the «Норма выходов» cheat sheet is loaded when first opened — the week card carries the indicator alone */
 const NormSheet = dynamic(() => import("./norm-sheet").then((m) => m.NormSheet));
+/** 25.12: the card is loaded only when there is something to show (events/entry-card.tsx) — the first load stays as it was */
+const EventsEntry = dynamic(() => import("../events/entry-card").then((m) => m.EventsEntry));
 
 /** 09.12: a new key — the one line of the new hint is shown once to everybody, «Понятно» hides it for good */
 const HINT_KEY = "hint-09.12";
@@ -32,6 +34,8 @@ export function ScheduleScreen({
   onOpenProfile,
   onUserChange,
   internship,
+  events,
+  onOpenEvents,
 }: {
   user: User;
   pricing: Pricing;
@@ -39,6 +43,10 @@ export function ScheduleScreen({
   onUserChange: (u: User) => void;
   /** a trainee: the internship's progress (the customer's module 3) */
   internship?: StageProgress | null;
+  /** 25.12 (решение владельца 6): what waits for the person in «События» — live events, duels and polls; the card
+      under the week is the way there now that the bottom menu has no tab of its own */
+  events?: { events: number; duels: number; polls: number };
+  onOpenEvents?: () => void;
 }) {
   const wide = useWide();
   // 01.12: «Перейти в график» from an approved exception opens its day (this week or the next one)
@@ -135,6 +143,10 @@ export function ScheduleScreen({
           </div>
         ) : (
           user.work_status !== "working" && <WorkToggle onUserChange={onUserChange} />
+        )}
+
+        {onOpenEvents && events && (events.events > 0 || events.duels > 0 || events.polls > 0) && (
+          <EventsEntry events={events} onOpen={onOpenEvents} />
         )}
 
         {internship && <Internship p={internship} />}

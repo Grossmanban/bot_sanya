@@ -5,15 +5,19 @@ import { DateInput } from "@/components/ui/date-input";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import {
-  CalendarDays, Check, CircleCheck, Copy, FileText, GraduationCap, Inbox, LayoutGrid, LoaderCircle,
-  Lock, MapPin, Megaphone, PhoneCall, PiggyBank, RefreshCw, Search, Settings, Swords, Target, TrendingUp, TriangleAlert, Trophy, Users, Wallet, X,
+  Award, BookOpen, CalendarDays, Check, CircleCheck, Copy, Crown, FileText, GraduationCap, HandCoins, Inbox, KeyRound, LayoutGrid,
+  LoaderCircle, MapPin, Megaphone, Menu, Package, PhoneCall, PiggyBank, RefreshCw, Repeat, Search, Settings, TrendingUp,
+  TriangleAlert, Trophy, Users, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChipStrip } from "@/components/ui/chip-strip";
+import { Count, SegmentTabs } from "@/components/ui/segment-tabs";
+import { EmptyState } from "@/components/ui/empty-state";
 import { api, ROLE_TITLES, type AdminDay, type AdminShift, type Capability, type Product, type ReportCounts, type StatsItem, type UnmarkedPerson, type User } from "@/lib/api";
+import { ADMIN_GROUPS, ADMIN_SECTIONS, OWN_TABS, PENDING_LABELS, canOpen, openTabs, resolveTarget, sectionCount, sectionDef, tabCount, targetOf, type AdminSection } from "@/lib/admin-nav";
 import { TONE_CHIP } from "@/lib/tone";
 import {
   STATUS_META,
@@ -30,7 +34,7 @@ import {
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { haptic, openProfile, tapHaptic } from "@/lib/telegram";
 import { CapsContext, ProductsContext, ProductsEnabledContext } from "@/lib/caps";
-import { PENDING_LABELS, refreshPending, sectionCount, sectionOf, usePending } from "@/lib/pending";
+import { refreshPending, usePending } from "@/lib/pending";
 import { readSession, rememberScroll, scrollTop, useScrollMemory, writeSession } from "@/lib/scroll";
 import { Pane, usePaneActive } from "@/lib/panes";
 import { cn } from "@/lib/utils";
@@ -44,7 +48,7 @@ import { PlanFactBar } from "./shortfall";
 import { ReportsSection } from "./reports";
 import { AnalyticsSection } from "./analytics-section";
 import { DayActualSection } from "./day-actual-section";
-import { FinanceSection } from "../finance/finance-section";
+import { FinanceSection, type FinanceTab } from "../finance/finance-section";
 import { NetworksSection } from "./networks-section";
 import { PayoutsSection } from "../finance/payouts-section";
 import { GoalsSection } from "../goals/goals";
@@ -60,11 +64,13 @@ import { AchievementsSection } from "./achievements-section";
 import { InstructorRequestsSection } from "./instructor-requests";
 import { BroadcastSection } from "./broadcast-section";
 import { UnmarkedFineDrawer, ViolationsSection } from "./violations-section";
-import { OnboardingSection } from "./onboarding-section";
+import { OnboardingSection, type OnboardingTab } from "./onboarding-section";
 import { AccessSection } from "./access-section";
 import { GroupsSection } from "./groups-section";
 import { AliceAdmin } from "./alice-admin";
 import { ManualsAdmin } from "../training/manuals";
+import { SectionMenu } from "./section-menu";
+import type { FundTab } from "./fund/fund-section";
 // 11.12: «Фонд» is a chunk of its own — the staff panel does not carry the owner's finance screens for everybody
 const FundSection = dynamic(() => import("./fund/fund-section").then((m) => m.FundSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 // 11.12 (этап 3–4): «Сборы» и «Подписки» — owner-only screens; «Выдача подписок» — the delivery queue for the
@@ -73,200 +79,95 @@ const CollectionsSection = dynamic(() => import("./collections/collections-secti
 const SubscriptionsSection = dynamic(() => import("./subscriptions/subscriptions-section").then((m) => m.SubscriptionsSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 const SubscriptionDeliverySection = dynamic(() => import("./subscriptions/subscription-delivery").then((m) => m.SubscriptionDeliverySection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
-type Section = "calllist" | "decisions" | "manuals" | "products" | "groups" | "access" | "onboarding" | "discipline" | "events" | "duels" | "goals" | "payouts" | "fund" | "collections" | "subscriptions" | "subscription-delivery" | "networks" | "assign" | "limits" | "ladder" | "achievements" | "instructors" | "reports" | "analytics" | "day" | "team" | "broadcast" | "settings";
-// need: the capability that unlocks the section (trainers get a smaller, network-scoped panel)
-const SECTIONS: { id: Section; label: string; need: Capability }[] = [
-  { id: "decisions", label: "Решения", need: "review" },
-  // 19.12 (ТЗ улучшения §2, объединение A): «Распред» + «Распределение по точкам» + «Точки» → «Распределение» с вкладками
-  { id: "assign", label: "Распределение", need: "raspred" },
-  // 01.12: team daily limits — the exception requests; 19.12: решают владелец/админ и руководитель сети (schedule)
-  { id: "limits", label: "Лимиты", need: "schedule" },
-  // 01.12 LADDER; 19.12 (объединение B): «LADDER» (статусы) + «LP» (журнал) → «LADDER» с вкладками по правам
-  { id: "ladder", label: "LADDER", need: "ladder" },
-  { id: "achievements", label: "Достижения", need: "achievement_confirm" },
-  // 16.12 (ТЗ заказчика): заявки на инструкторство решает только владелец (право roles)
-  { id: "instructors", label: "Заявки на инструкторство", need: "roles" },
-  { id: "onboarding", label: "Онбординг", need: "registrations" },
-  { id: "reports", label: "Отчёты", need: "review" },
-  // 19.12 (объединение D): «Аналитика» + «Статистика» → «Аналитика» с вкладками
-  { id: "analytics", label: "Аналитика", need: "analytics" },
-  { id: "discipline", label: "Дисциплина", need: "review" },
-  // 19.12 (объединение E): «День» + «Факт дня» → «День» с вкладками (факт — у владельца, право global_actual)
-  { id: "day", label: "День", need: "schedule" },
-  // 19.12 (объединение F): «Выплаты» + «Финансы» (журнал штрафов) → «Финансы» с вкладками (выплаты — у владельца)
-  { id: "payouts", label: "Финансы", need: "money" },
-  // 11.12 (ТЗ финансовой системы): «Фонд» — the owner's closed finance section; only the owner holds «finance»
-  { id: "fund", label: "Фонд", need: "finance" },
-  // 11.12 (этап 3 фонда): «Сборы» — командные сборы и платные мероприятия, только владелец
-  { id: "collections", label: "Сборы", need: "finance" },
-  // 11.12 (этап 4 фонда): «Подписки» — the subscriptions themselves, again the owner only
-  { id: "subscriptions", label: "Подписки", need: "finance" },
-  // 11.12 (этап 4 фонда): the delivery queue — the owners, the admins and the people with the personal toggle
-  { id: "subscription-delivery", label: "Выдача подписок", need: "subscription_delivery" },
-  { id: "team", label: "Команда", need: "pause" },
-  // 10.12: «Обзвон» — the team for a day with the numbers to call, the results and «В график»
-  { id: "calllist", label: "Обзвон", need: "schedule" },
-  { id: "goals", label: "Цели", need: "review" },
-  { id: "events", label: "События", need: "review" },
-  // 10.12: «Дуэли» — one employee against another by consent; managers for their people, employees by the toggles
-  { id: "duels", label: "Дуэли", need: "duels" },
-  { id: "networks", label: "Сети", need: "registrations" },
-  // 19.12 (ТЗ улучшения §2): «Алиса» и «Яндекс Плюс» объединены в один раздел «Продукты» с переключателем товара
-  { id: "products", label: "Продукты", need: "alice" },
-  { id: "manuals", label: "Методички", need: "manuals" },
-  { id: "groups", label: "Группы", need: "groups" },
-  { id: "access", label: "Доступ", need: "access_log" },
-  { id: "broadcast", label: "Рассылка", need: "broadcast_network" },
-  { id: "settings", label: "Настройки", need: "settings" },
-];
-
-// ТЗ 28.10 §27 (согласовано 29.10): the 20+ sections are grouped; «Решения» stands first, on its own
-type Group = "decisions" | "people" | "shifts" | "money" | "career" | "products" | "comms";
-const GROUPS: { id: Group; label: string; sections: Section[] }[] = [
-  { id: "decisions", label: "Решения", sections: ["decisions"] },
-  { id: "people", label: "Люди", sections: ["team", "calllist", "onboarding", "groups", "access", "instructors"] },
-  { id: "shifts", label: "Смены", sections: ["assign", "limits", "day", "reports", "discipline", "analytics"] },
-  { id: "money", label: "Деньги", sections: ["payouts", "fund", "collections", "subscriptions", "subscription-delivery"] },
-  { id: "career", label: "Карьера", sections: ["ladder", "achievements"] },
-  { id: "products", label: "Продукты", sections: ["products", "manuals", "goals", "events", "duels"] },
-  { id: "comms", label: "Связь и настройки", sections: ["broadcast", "networks", "settings"] },
-];
-// 18.12 (ТЗ онбординга §16): any of the five onboarding rights opens «Онбординг» (what is inside depends on the right)
-const ONBOARDING: Capability[] = ["registrations", "candidates_view", "training_assign", "training_waves", "training_confirm"];
-// «Решения» is shown to whoever decides anything at all (the same capabilities pending.counts looks at)
-const DECIDES: Capability[] = ["review", "schedule", "global_actual", "approve_fines", "fine_direct",
-  "profiles", "money", "alice", "settings", "ladder", "achievement_confirm", "duels", ...ONBOARDING];
-const RED: Section[] = ["reports", "discipline"];
-const groupOf = (s: Section): Group => GROUPS.find((g) => g.sections.includes(s))!.id;
+/** 25.12 (ТЗ «Меньше кнопок», этап 2): the map of the panel lives in lib/admin-nav.ts — six groups, the
+ * sections and one line of tabs in each. The old ids stay as targets (`resolveTarget`): a stored place or a
+ * link from the bot with «limits», «networks», «goals» still opens where that thing lives now. */
+const RED: string[] = ["reports", "discipline"];
 
 const field = "h-12 w-full rounded-2xl border-0 bg-muted px-4 outline-none focus:ring-2 focus:ring-ring/25";
 
-/** 19.12 (ТЗ улучшения §2, объединение C): «Алиса» и «Яндекс Плюс» — один раздел «Продукты» с переключателем
- * товара вместо двух кнопок в ленте. Оба товара рисует `AliceAdmin`, различие только в `product`. */
-function ProductsSection() {
-  const [product, setProduct] = useState<"alice" | "plus">("alice");
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1">
-        {(["alice", "plus"] as const).map((p) => (
-          <button key={p} type="button" onClick={() => { tapHaptic(); setProduct(p); }}
-                  aria-pressed={product === p}
-                  className={cn("press h-10 rounded-xl text-sm font-semibold transition-colors duration-200",
-                    product === p ? "bg-card text-foreground shadow-lift" : "text-muted-foreground hover:text-foreground")}>
-            {p === "alice" ? "Алиса" : "Яндекс Плюс"}
-          </button>
-        ))}
-      </div>
-      <AliceAdmin product={product} />
-    </div>
-  );
+/** «Продукты»: «Алиса» and «Яндекс Плюс» are one section — both are drawn by `AliceAdmin`. */
+function ProductsSection({ tab }: { tab: string }) {
+  return <AliceAdmin product={tab === "plus" ? "plus" : "alice"} />;
 }
 
-/** 19.12 (ТЗ улучшения §2): единая полоса вкладок объединённого раздела — один стиль с переключателем «Продукты». */
-function TabStrip<T extends string>({ tabs, active, onPick }: {
-  tabs: readonly (readonly [T, string])[]; active: T; onPick: (t: T) => void;
+/** 25.12 (решение владельца 2.1): the people, the networks, the Telegram groups and the instructor requests —
+ * the tabs of «Команда», each by its own right. */
+function PeopleSection({ me, caps, network, tab, onChanged }: {
+  me: User; caps: Capability[]; network?: string | null; tab: string; onChanged: () => void;
 }) {
-  if (tabs.length <= 1) return null;
   return (
-    <div className="flex flex-wrap gap-1 rounded-2xl bg-muted p-1">
-      {tabs.map(([id, label]) => (
-        <button key={id} type="button" onClick={() => { tapHaptic(); onPick(id); }} aria-pressed={active === id}
-                className={cn("press h-9 flex-1 rounded-xl px-3 text-sm font-semibold transition-colors duration-200",
-                  active === id ? "bg-card text-foreground shadow-lift" : "text-muted-foreground hover:text-foreground")}>
-          {label}
-        </button>
-      ))}
-    </div>
+    <>
+      {tab === "networks" && <NetworksSection />}
+      {tab === "groups" && <GroupsSection />}
+      {tab === "instructors" && <InstructorRequestsSection onChanged={onChanged} />}
+      {tab === "people" && <TeamSection me={me} caps={caps} network={network} />}
+    </>
   );
 }
 
-/** Объединение A: «Распред» + «Распределение по точкам» + «Точки» → «Распределение» с вкладками по правам. */
-function DistributionSection({ version, me, onEdit, caps }: { version: number; me: User; onEdit: EditFn; caps: Capability[] }) {
-  const tabs = [
-    ...(caps.includes("raspred") ? [["days", "По дням"] as const] : []),
-    ...(caps.includes("assign_points") ? [["assign", "По точкам"] as const] : []),
-    ...(caps.includes("points") ? [["catalog", "Точки"] as const] : []),
-  ];
-  const [tab, setTab] = useState<string>("days");
-  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "days");
+/** Объединение A (19.12): «Распред» + «Распределение по точкам» + «Точки». */
+function DistributionSection({ tab, version, me, onEdit }: { tab: string; version: number; me: User; onEdit: EditFn }) {
   return (
-    <div className="space-y-4">
-      <TabStrip tabs={tabs} active={active} onPick={setTab} />
-      {active === "days" && <RaspredSection version={version} onEdit={onEdit} />}
-      {active === "assign" && <AssignSection version={version} me={me} onEdit={onEdit} />}
-      {active === "catalog" && <PointsSection />}
-    </div>
+    <>
+      {tab === "days" && <RaspredSection version={version} onEdit={onEdit} />}
+      {tab === "assign" && <AssignSection version={version} me={me} onEdit={onEdit} />}
+      {tab === "catalog" && <PointsSection />}
+    </>
   );
 }
 
-/** Объединение B: «LADDER» (статусы) + «LP» (журнал) → «LADDER» с вкладками по правам (тренер видит только LP). */
-function CareerSection({ me, caps, onChanged }: { me: User; caps: Capability[]; onChanged: () => void }) {
-  const canLadder = caps.includes("ladder");
-  const canLp = caps.includes("lp") || !!me.grants?.includes("lp_manage");
-  const tabs = [
-    ...(canLadder ? [["status", "Статусы"] as const] : []),
-    ...(canLp ? [["lp", "LP"] as const] : []),
-  ];
-  const [tab, setTab] = useState<string>(canLadder ? "status" : "lp");
-  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "status");
+/** Объединение B (19.12): the statuses and the LP ledger. */
+function CareerSection({ tab, me, onChanged }: { tab: string; me: User; onChanged: () => void }) {
   return (
-    <div className="space-y-4">
-      <TabStrip tabs={tabs} active={active} onPick={setTab} />
-      {active === "status" && <LadderSection isOwner={!!me.is_owner} onChanged={onChanged} />}
-      {active === "lp" && <LpSection me={me} isOwner={!!me.is_owner} onChanged={onChanged} />}
-    </div>
+    <>
+      {tab === "status" && <LadderSection isOwner={!!me.is_owner} onChanged={onChanged} />}
+      {tab === "lp" && <LpSection me={me} isOwner={!!me.is_owner} onChanged={onChanged} />}
+    </>
   );
 }
 
-/** Объединение D: «Аналитика» + «Статистика» → «Аналитика» с вкладками (обе — у персонала). */
-function AnalyticsTabs({ version, onEdit, caps }: { version: number; onEdit: EditFn; caps: Capability[] }) {
-  const tabs = [
-    ...(caps.includes("analytics") ? [["analytics", "Аналитика"] as const] : []),
-    ...(caps.includes("review") ? [["stats", "Статистика"] as const] : []),
-  ];
-  const [tab, setTab] = useState<string>("analytics");
-  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "analytics");
+/** Объединение D (19.12) and 25.12: the person, the whole team and «Статистика» — one line of tabs (were two levels). */
+function AnalyticsTabs({ tab, onTab, version, onEdit }: { tab: string; onTab: (t: string) => void; version: number; onEdit: EditFn }) {
+  return tab === "stats"
+    ? <StatsSection version={version} onEdit={onEdit} />
+    : <AnalyticsSection view={tab === "team" ? "team" : "person"} onView={onTab} />;
+}
+
+/** Объединение E (19.12) and 25.12 (решение 2.2): the day, the day's fact and the over-limit requests. */
+function DayTabs({ tab, version, onEdit, onChanged }: { tab: string; version: number; onEdit: EditFn; onChanged: () => void }) {
   return (
-    <div className="space-y-4">
-      <TabStrip tabs={tabs} active={active} onPick={setTab} />
-      {active === "analytics" && <AnalyticsSection />}
-      {active === "stats" && <StatsSection version={version} onEdit={onEdit} />}
-    </div>
+    <>
+      {tab === "day" && <DaySection version={version} onEdit={onEdit} />}
+      {tab === "actual" && <DayActualSection onChanged={onChanged} />}
+      {tab === "limits" && <LimitsSection onChanged={onChanged} />}
+    </>
   );
 }
 
-/** Объединение E: «День» + «Факт дня» → «День» с вкладками План/Факт (факт — у владельца, право global_actual). */
-function DayTabs({ version, onEdit, caps, onChanged }: { version: number; onEdit: EditFn; caps: Capability[]; onChanged: () => void }) {
-  const tabs = [
-    ["day", "День"] as const,
-    ...(caps.includes("global_actual") ? [["actual", "Факт дня"] as const] : []),
-  ];
-  const [tab, setTab] = useState<string>("day");
-  const active = tabs.some((t) => t[0] === tab) ? tab : "day";
+/** Объединение F (19.12) and 25.12 (решение 4): the payouts and the ledger of fines on one line (were two levels). */
+function FinanceTabs({ tab, onChanged }: { tab: string; onChanged: () => void }) {
+  return tab === "payouts"
+    ? <PayoutsSection />
+    : <FinanceSection view={tab as FinanceTab} onChanged={onChanged} />;
+}
+
+/** 25.12 (решение 2.5): «События», «Дуэли» and «Цели» — the tabs of one section. */
+function EventsSection({ tab, me }: { tab: string; me: User }) {
   return (
-    <div className="space-y-4">
-      <TabStrip tabs={tabs} active={active} onPick={setTab} />
-      {active === "day" && <DaySection version={version} onEdit={onEdit} />}
-      {active === "actual" && <DayActualSection onChanged={onChanged} />}
-    </div>
+    <>
+      {tab === "events" && <EventsAdmin me={me} />}
+      {tab === "duels" && <DuelsAdmin me={me} />}
+      {tab === "goals" && <GoalsSection me={me} />}
+    </>
   );
 }
 
-/** Объединение F: «Выплаты» + «Финансы» (журнал штрафов) → «Финансы» с вкладками (выплаты — у владельца, право money). */
-function MoneyTabs({ caps, onChanged }: { caps: Capability[]; onChanged: () => void }) {
-  const tabs = [
-    ...(caps.includes("money") ? [["payouts", "Выплаты"] as const] : []),
-    ...(caps.includes("review") ? [["penalties", "Штрафы"] as const] : []),
-  ];
-  const [tab, setTab] = useState<string>(caps.includes("money") ? "payouts" : "penalties");
-  const active = tabs.some((t) => t[0] === tab) ? tab : (tabs[0]?.[0] ?? "penalties");
-  return (
-    <div className="space-y-4">
-      <TabStrip tabs={tabs} active={active} onPick={setTab} />
-      {active === "payouts" && <PayoutsSection />}
-      {active === "penalties" && <FinanceSection onChanged={onChanged} />}
-    </div>
-  );
+/** 25.12 (решение 2.3): the catalogue and the delivery of subscriptions — one section, the tab by the right. */
+function SubscriptionsTabs({ tab, productsEnabled }: { tab: string; productsEnabled: boolean }) {
+  return tab === "delivery"
+    ? <SubscriptionDeliverySection />
+    : <SubscriptionsSection productsEnabled={productsEnabled} />;
 }
 
 export function AdminScreen({ me, caps, network, manageable = [], productsEnabled = false, home = 0, tabLabel = "Админ" }: {
@@ -274,62 +175,71 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   /** 10.12: counts the second taps on the open staff tab; `tabLabel` — its name in the bottom menu («Админ», «Тренер») */
   home?: number; tabLabel?: string;
 }) {
-  // 18.11: «Продукты» (Алиса/Яндекс Плюс) выключены — раздел исчезает (сервер всё равно откажет)
-  const sections = SECTIONS.filter((s) => (s.id === "products" && !productsEnabled) ? false
-    : (s.id === "decisions" ? DECIDES.some((c) => caps.includes(c))
-      : s.id === "onboarding" ? ONBOARDING.some((c) => caps.includes(c))
-      // 19.12 (объединения A/B/D/F): раздел виден, если есть право хотя бы одной вкладки
-      : s.id === "ladder" ? (caps.includes("ladder") || caps.includes("lp") || !!me.grants?.includes("lp_manage"))
-      : s.id === "assign" ? (caps.includes("raspred") || caps.includes("assign_points") || caps.includes("points"))
-      : s.id === "analytics" ? (caps.includes("analytics") || caps.includes("review"))
-      : s.id === "payouts" ? (caps.includes("money") || caps.includes("review"))
-      : caps.includes(s.need)));
+  const grants = me.grants ?? [];
+  // 18.11: «Продукты» (Алиса/Яндекс Плюс) выключены — раздел исчезает (сервер всё равно откажет).
+  // 25.12: this person's sections — by a right of the section or of at least one of its tabs (lib/admin-nav.ts)
+  const sections = ADMIN_SECTIONS.filter((s) => !(s.withProducts && !productsEnabled) && canOpen(s, caps, grants));
   const visible = new Set(sections.map((s) => s.id));
-  const groups = GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => visible.has(s)) }))
-    // 09.12: «Алиса» and «Плюс» are off — the group «Продукты» would promise what is not there
-    .map((g) => (g.id === "products" && !productsEnabled ? { ...g, label: "Материалы и события" } : g))
+  const groups = ADMIN_GROUPS.map((g) => ({ ...g, sections: g.sections.filter((id) => visible.has(id)) }))
     .filter((g) => g.sections.length > 0);
-  // the open section and its scroll survive a reload and switching tabs
-  const [picked, setPicked] = useState<Section | null>(() => readSession("admin-section") as Section | null);
-  const section: Section = sections.some((s) => s.id === picked) ? picked! : sections[0]?.id ?? "day";
-  const setSection = (s: Section) => {
-    rememberScroll();
-    setPicked(s);
-    writeSession("admin-section", s);
-    writeSession(`admin-group:${groupOf(s)}`, s);
-  };
-  // a group opens on the section last used in it
-  const openGroup = (g: (typeof groups)[number]) => {
-    const last = readSession(`admin-group:${g.id}`) as Section | null;
-    setSection(last && g.sections.includes(last) ? last : g.sections[0]);
-  };
+  // the open section, its tab and the scroll survive a reload and switching tabs; an old id («limits»,
+  // «goals»…) comes to the section and the tab it lives in now
+  const [picked, setPicked] = useState<{ section: string; tab: string | null } | null>(() => {
+    const s = readSession("admin-section");
+    if (!s) return null;
+    // a link from the bot may name the old place («duels», «subscription-delivery»): the tab it means wins over
+    // the one this person opened in that section last time
+    const r = resolveTarget(s);
+    return { section: r.section, tab: r.tab ?? readSession(`admin-tab:${r.section}`) };
+  });
+  const homeId = visible.has("decisions") ? "decisions" : sections[0]?.id ?? "decisions";
+  const open = picked && visible.has(picked.section) ? picked : null;
+  const section = open?.section ?? homeId;
+  const tabs = openTabs(sectionDef(section)!, caps, grants);
+  const tab: string | null = tabs.some((t) => t.id === open?.tab) ? open!.tab! : (tabs[0]?.id ?? null);
   const group = groups.find((g) => g.sections.includes(section));
+  const bumped = () => setVersion((v) => v + 1);
+  /** Opens a section and the tab asked for; without one — the tab the old id names, else the one opened there last. */
+  const go = (id: string, t?: string | null) => {
+    const r = resolveTarget(id, t ?? null, readSession(`admin-tab:${resolveTarget(id).section}`));
+    rememberScroll();
+    toTop.current = true;
+    setPicked(r);
+    writeSession("admin-section", r.section);
+    if (r.tab) writeSession(`admin-tab:${r.section}`, r.tab);
+  };
+  const pickTab = (t: string) => {
+    toTop.current = true;
+    setPicked({ section, tab: t });
+    writeSession(`admin-tab:${section}`, t);
+  };
   // the staff tab itself may be hidden now (another bottom tab is open) — then no section is the open screen
   const tabActive = usePaneActive();
   // 10.12: while the tab is hidden the section does not follow anybody's scrolling — it comes back with its own
   // place when the tab is shown again (the panes keep the sections in the page)
   useScrollMemory(`admin:${section}`, tabActive);
-  // 10.12: a second tap on the open staff tab — back to «Решения» (or the first section there is) and to the top.
-  // The customer: a tile carries far away (to «Настройки»), and the way back was a long one. The section left
-  // stays in the page with all it was filled with. The scroll to the top waits for the section to change and
-  // comes after useScrollMemory on purpose: the position it starts bringing back for «Решения» ends at once.
+  // 10.12: a second tap on the open staff tab — back to «Решения» and to the top. The section left stays in the
+  // page with all it was filled with. The scroll waits for the section to change and comes after useScrollMemory
+  // on purpose: the position it starts bringing back for «Решения» ends at once. 25.12: a section opened from
+  // the menu, a home tile or a bot link — and a tab picked — starts from the top too.
   const afterHome = useRef(false);
-  const target: Section = visible.has("decisions") ? "decisions" : sections[0].id;
+  const toTop = useRef(false);
   useEffect(() => {
     if (!home) return;
-    if (section === target) {
+    if (section === homeId) {
       scrollTop();
       return;
     }
     afterHome.current = true;
-    setSection(target);
+    go(homeId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [home]);
   useEffect(() => {
-    if (!afterHome.current) return;
-    afterHome.current = false;
-    scrollTop();
-  }, [section]);
+    let up = false;
+    if (afterHome.current) { afterHome.current = false; up = true; }
+    if (toTop.current) { toTop.current = false; up = true; }
+    if (up) scrollTop();
+  }, [section, tab]);
   const [editing, setEditing] = useState<EditableShift | null>(null);
   const [version, setVersion] = useState(0);
   // ТЗ 28.10 §14: one shared, auto-refreshing set of counts (the bottom tab shows their sum)
@@ -337,117 +247,89 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   useEffect(() => {
     void refreshPending();
   }, [version, section]);
-  // 18.12 (аудит): three rows of chips ate ~31 % of the phone screen — the top group row folds away while
-  // the person scrolls down and comes back on the way up (the section row stays: it is the local navigation).
-  // The active pill of each strip is brought into view by ChipStrip itself (the old revealInStrip lived here).
-  const [groupsHidden, setGroupsHidden] = useState(false);
-  useEffect(() => {
-    if (!tabActive) return;
-    let last = window.scrollY;
-    const onScroll = () => {
-      const y = window.scrollY;
-      if (y < 80) setGroupsHidden(false);
-      else if (y > last + 4) setGroupsHidden(true);
-      else if (y < last - 4) setGroupsHidden(false);
-      last = y;
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [tabActive]);
+  const [menu, setMenu] = useState(false);
 
   /** The content of one section (asked for the open one only; the pane keeps it for the next time). */
-  function screen(id: Section) {
+  function screen(id: string) {
     switch (id) {
-      case "decisions": return <DecisionsSection counts={counts} visible={visible} onOpen={setSection} tabLabel={tabLabel}
-                                                 me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
-      case "assign": return <DistributionSection version={version} me={me} onEdit={setEditing} caps={caps} />;
-      case "limits": return <LimitsSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "ladder": return <CareerSection me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
-      case "achievements": return <AchievementsSection isOwner={!!me.is_owner} onChanged={() => setVersion((v) => v + 1)} />;
-      case "instructors": return <InstructorRequestsSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "onboarding": return <OnboardingSection me={me} />;
-      case "reports": return <ReportsSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "analytics": return <AnalyticsTabs version={version} onEdit={setEditing} caps={caps} />;
-      case "discipline": return <ViolationsSection onChanged={() => setVersion((v) => v + 1)} />;
-      case "day": return <DayTabs version={version} onEdit={setEditing} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
-      case "team": return <TeamSection me={me} caps={caps} network={network} />;
-      case "calllist": return <CallListSection me={me} caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
-      case "networks": return <NetworksSection />;
-      case "payouts": return <MoneyTabs caps={caps} onChanged={() => setVersion((v) => v + 1)} />;
-      case "fund": return <FundSection />;
-      case "collections": return <CollectionsSection onOpenFund={() => setSection("fund")} />;
-      case "subscriptions": return <SubscriptionsSection productsEnabled={productsEnabled} />;
-      case "subscription-delivery": return <SubscriptionDeliverySection />;
-      case "goals": return <GoalsSection me={me} />;
-      case "events": return <EventsAdmin me={me} />;
-      case "duels": return <DuelsAdmin me={me} />;
+      case "decisions": return <DecisionsSection counts={counts} sections={sections} onOpen={go} tabLabel={tabLabel}
+                                                 me={me} caps={caps} onChanged={bumped} />;
+      case "assign": return <DistributionSection tab={tab!} version={version} me={me} onEdit={setEditing} />;
+      case "day": return <DayTabs tab={tab!} version={version} onEdit={setEditing} onChanged={bumped} />;
+      case "analytics": return <AnalyticsTabs tab={tab!} onTab={pickTab} version={version} onEdit={setEditing} />;
+      case "payouts": return <FinanceTabs tab={tab!} onChanged={bumped} />;
+      case "ladder": return <CareerSection tab={tab!} me={me} onChanged={bumped} />;
+      case "events": return <EventsSection tab={tab!} me={me} />;
+      case "subscriptions": return <SubscriptionsTabs tab={tab!} productsEnabled={productsEnabled} />;
+      case "products": return <ProductsSection tab={tab!} />;
+      case "team": return <PeopleSection tab={tab!} me={me} caps={caps} network={network} onChanged={bumped} />;
+      case "onboarding": return <OnboardingSection me={me} tab={tab as OnboardingTab} onTab={pickTab} />;
+      case "reports": return <ReportsSection onChanged={bumped} />;
+      case "discipline": return <ViolationsSection onChanged={bumped} />;
+      case "calllist": return <CallListSection me={me} caps={caps} onChanged={bumped} />;
       case "access": return <AccessSection />;
-      case "groups": return <GroupsSection />;
-      case "products": return <ProductsSection />;
-      case "manuals": return <ManualsAdmin />;
+      case "fund": return <FundSection tab={tab as FundTab} onTab={pickTab} onOpenSettings={() => go("settings")} />;
+      case "collections": return <CollectionsSection onOpenFund={() => go("fund")} />;
+      case "achievements": return <AchievementsSection isOwner={!!me.is_owner} onChanged={bumped} />;
       case "broadcast": return <BroadcastSection me={me} />;
-      case "settings": return <SettingsSection onOpenFund={() => setSection("fund")}
-                                               onNavigate={(s) => setSection(s)} roleTitle={ROLE_TITLES[me.role]} />;
+      case "manuals": return <ManualsAdmin />;
+      case "settings": return <SettingsSection onOpenFund={() => go("fund")}
+                                               onNavigate={go} roleTitle={ROLE_TITLES[me.role]} />;
     }
   }
+  // «Фонд» and «Онбординг» draw their own bar: the counters on it come from their own data, not from the shared counts
+  const tabDefs = OWN_TABS.has(section) ? [] : tabs;
+  const menuGroups = groups.map((g) => ({
+    id: g.id, label: g.label,
+    sections: g.sections.map((id) => {
+      const n = sectionCount(counts, id);
+      return { id, label: sectionDef(id)!.label, icon: SECTION_ICON[id] ?? LayoutGrid, n, red: RED.includes(id) && n > 0 };
+    }),
+  }));
 
   return (
     <CapsContext.Provider value={caps}>
     <ProductsContext.Provider value={manageable}>
     <ProductsEnabledContext.Provider value={productsEnabled}>
     <div className="mx-auto max-w-3xl space-y-5">
+      {/* 25.12 (ТЗ «Меньше кнопок»): one strip of navigation. Before — two strips of chips and a third row of
+          tabs: about a third of the phone above the content, and both strips cut off what did not fit. Now the
+          sections of the current group stand in the strip, and every section — whole — in the «Все разделы» menu. */}
       <nav className="space-y-2">
-        <div className={cn("transition-all duration-300", groupsHidden ? "max-h-0 overflow-hidden opacity-0" : "max-h-24 opacity-100")}
-             inert={groupsHidden}>
-        <ChipStrip active={group?.id}>
-          <div className="flex w-max gap-1 rounded-2xl bg-card p-1 shadow-lift lg:w-full lg:flex-wrap">
-            {groups.map((g) => {
-              const active = group?.id === g.id;
-              const n = g.id === "decisions" ? counts?.total ?? 0 : g.sections.reduce((sum, s) => sum + sectionCount(counts, s), 0);
-              const red = (g.id === "decisions" ? RED : g.sections).some((s) => RED.includes(s) && sectionCount(counts, s) > 0);
-              return (
-                <button
-                  key={g.id}
-                  data-active={active || undefined}
-                  onClick={() => {
-                    tapHaptic();
-                    openGroup(g);
-                  }}
-                  className={cn(
-                    "press inline-flex h-10 shrink-0 items-center justify-center rounded-xl px-4 text-sm font-semibold whitespace-nowrap transition-colors duration-200",
-                    active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {g.label}
-                  <Count n={n} active={active} red={red} />
-                </button>
-              );
-            })}
-          </div>
-        </ChipStrip>
+        <div className="flex items-center gap-2">
+          <button type="button" aria-label="Все разделы" onClick={() => { tapHaptic(); setMenu(true); }}
+                  className="press relative grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-card shadow-lift">
+            <Menu className="size-5" />
+            {(counts?.total ?? 0) > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 grid min-w-5 place-items-center rounded-full bg-wait px-1 text-[11px] leading-[1.15] font-bold text-white tabular">
+                {(counts!.total ?? 0) > 99 ? "99+" : counts!.total}
+              </span>
+            )}
+          </button>
+          {/* «Решения» stands still; only the sections of the group scroll — otherwise the strip, bringing the open
+              section into view, cut the first chip and left its counter alone at the edge. The strip begins on a
+              chip's edge (`whole`), and the spacer at its end lets the last section be scrolled to that edge too.
+              No overhang at the left (`ml-0`): the strip's own −16 px covered the rounded end of «Решения»; at the
+              right it runs to the edge of the screen, like every strip of the app. */}
+          {visible.has("decisions") && (
+            <NavChip label="Решения" on={section === "decisions"} n={counts?.total ?? 0} pick={() => go("decisions")} />
+          )}
+          {group && group.id !== "decisions" && (
+            <ChipStrip active={section} className="min-w-0 flex-1 -mr-4 ml-0 md:mx-0" innerClassName="px-0" whole>
+              <div className="flex w-max gap-1.5 lg:w-full lg:flex-wrap">
+                {group.sections.map((id) => {
+                  const n = sectionCount(counts, id);
+                  return <NavChip key={id} label={sectionDef(id)!.label} on={section === id} n={n}
+                                  red={RED.includes(id)} pick={() => go(id)} />;
+                })}
+                <span aria-hidden className="w-32 shrink-0 lg:hidden" />
+              </div>
+            </ChipStrip>
+          )}
         </div>
-        {group && group.sections.length > 1 && (
-          <ChipStrip active={section}>
-            <div className="flex w-max gap-1.5">
-              {group.sections.map((id) => (
-                <button
-                  key={id}
-                  data-active={section === id || undefined}
-                  onClick={() => {
-                    tapHaptic();
-                    setSection(id);
-                  }}
-                  className={cn(
-                    "press inline-flex h-9 shrink-0 items-center rounded-full px-3.5 text-sm font-semibold whitespace-nowrap transition-colors duration-200",
-                    section === id ? "bg-foreground text-background" : "bg-muted text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {SECTIONS.find((s) => s.id === id)!.label}
-                  <Count n={sectionCount(counts, id)} active={section === id} red={RED.includes(id)} />
-                </button>
-              ))}
-            </div>
-          </ChipStrip>
+        {tabDefs.length > 1 && (
+          <SegmentTabs tabs={tabDefs.map((t) => ({ id: t.id, label: t.label, n: tabCount(counts, section, t.id), red: RED.includes(section) }))}
+                       active={tab!} onPick={pickTab} />
         )}
       </nav>
 
@@ -466,10 +348,12 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
           onClose={() => setEditing(null)}
           onChanged={() => {
             setEditing(null);
-            setVersion((v) => v + 1);
+            bumped();
           }}
         />
       </div>
+
+      <SectionMenu open={menu} onOpenChange={setMenu} groups={menuGroups} current={section} onPick={go} />
     </div>
     </ProductsEnabledContext.Provider>
     </ProductsContext.Provider>
@@ -477,39 +361,42 @@ export function AdminScreen({ me, caps, network, manageable = [], productsEnable
   );
 }
 
-
-function Count({ n, active, red }: { n: number; active: boolean; red: boolean }) {
-  if (n <= 0) return null;
+/** A section's chip in the strip — the name in full and the waiting counter. */
+function NavChip({ label, on, n, red, pick }: { label: string; on: boolean; n: number; red?: boolean; pick: () => void }) {
   return (
-    <span className={cn("ml-1.5 inline-grid min-w-5 place-items-center rounded-full px-1.5 text-[11px] leading-5 tabular",
-      active ? "bg-white/20" : red ? "bg-cancel text-white" : "bg-wait text-white")}>
-      {n > 99 ? "99+" : n}
-    </span>
+    <button type="button" data-active={on || undefined} onClick={() => { tapHaptic(); pick(); }}
+            className={cn("press inline-flex h-10 shrink-0 items-center rounded-xl px-4 text-sm font-semibold whitespace-nowrap transition-colors duration-200",
+                          on ? "bg-primary text-primary-foreground" : "bg-card text-muted-foreground shadow-lift hover:text-foreground")}>
+      {label}
+      <Count n={n} active={on} red={red} />
+    </button>
   );
 }
 
-// 09.12: the icons of the sections on the manager's home — the waiting decisions and the short way to the main ones
-const SECTION_ICON: Partial<Record<Section, LucideIcon>> = {
-  team: Users, calllist: PhoneCall, onboarding: GraduationCap, reports: FileText, discipline: TriangleAlert, day: CalendarDays,
-  limits: Lock, payouts: Wallet, events: Trophy, goals: Target, duels: Swords,
-  assign: MapPin, analytics: TrendingUp, broadcast: Megaphone, settings: Settings, fund: PiggyBank,
+
+// 09.12: the icons of the sections — the «Все разделы» menu and the home tiles
+const SECTION_ICON: Record<string, LucideIcon> = {
+  team: Users, calllist: PhoneCall, onboarding: GraduationCap, access: KeyRound, reports: FileText, discipline: TriangleAlert,
+  day: CalendarDays, payouts: Wallet, events: Trophy, assign: MapPin, analytics: TrendingUp, broadcast: Megaphone,
+  settings: Settings, fund: PiggyBank, ladder: Crown, achievements: Award, collections: HandCoins, subscriptions: Repeat,
+  manuals: BookOpen, products: Package,
 };
-const SHORT: Partial<Record<Section, string>> = { assign: "Распред", analytics: "Аналитика", broadcast: "Рассылка", settings: "Настройки" };
 /** 11.12: «Фонд» — the owner's money; the tile shows only to the owner (the section is closed to the rest) */
-const HOME: Section[] = ["team", "calllist", "assign", "day", "reports", "payouts", "fund", "analytics", "broadcast", "settings"];
+const HOME: string[] = ["team", "calllist", "assign", "day", "reports", "payouts", "fund", "analytics", "broadcast", "settings"];
 const EMOJI = /^[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+\s*/u;
 
-/** 10.12 (этап 4 дорожной карты): поиск на главной руководителя — раздел по названию, человек по имени или
- * @username; карточка человека открывается прямо отсюда. Список людей грузится при первом обращении к полю. */
-function HomeSearch({ visible, onOpen, me, caps, onChanged }: {
-  visible: Set<Section>; onOpen: (s: Section) => void; me: User; caps: Capability[]; onChanged: () => void;
+/** 10.12 (этап 4 дорожной карты): поиск на главной руководителя — раздел по названию (25.12: и по прежним
+ * именам — «лимиты», «сети»), человек по имени или @username; карточка человека открывается прямо отсюда.
+ * Список людей грузится при первом обращении к полю. */
+function HomeSearch({ sections, onOpen, me, caps, onChanged }: {
+  sections: AdminSection[]; onOpen: (s: string, tab?: string | null) => void; me: User; caps: Capability[]; onChanged: () => void;
 }) {
   const [q, setQ] = useState("");
   const [touched, setTouched] = useState(false);
   const [selected, setSelected] = useState<User | null>(null);
   const needle = q.trim().toLowerCase();
-  const sections = !needle ? [] : SECTIONS.filter((s) => visible.has(s.id) && s.id !== "decisions"
-    && (s.label.toLowerCase().includes(needle) || (SHORT[s.id] ?? "").toLowerCase().includes(needle))).slice(0, 5);
+  const found = !needle ? [] : sections.filter((s) => s.id !== "decisions"
+    && (s.label.toLowerCase().includes(needle) || (s.keys ?? "").includes(needle))).slice(0, 5);
   return (
     <section className="rounded-3xl bg-card p-4 shadow-lift">
       <label className="flex h-12 items-center gap-2 rounded-2xl bg-muted px-4">
@@ -526,7 +413,7 @@ function HomeSearch({ visible, onOpen, me, caps, onChanged }: {
       </label>
       {needle && (
         <div className="mt-2 space-y-1">
-          {sections.map((s) => {
+          {found.map((s) => {
             const Icon = SECTION_ICON[s.id] ?? LayoutGrid;
             return (
               <button key={s.id} type="button" onClick={() => { tapHaptic(); setQ(""); onOpen(s.id); }}
@@ -578,44 +465,40 @@ function People({ needle, onPick }: { needle: string; onPick: (u: User) => void 
 
 /** §27 «Решения»: everything that waits for this person's decision (the same counts and words as the bot's /pending).
  * 09.12 — the manager's home: what waits as tiles with the number large, under them the short way to the main
- * sections. Before it was a list of lines with small numbers. A tile opens the section where it is decided. */
-function DecisionsSection({ counts, visible, onOpen, tabLabel, me, caps, onChanged }: {
-  counts: ReportCounts | null; visible: Set<Section>; onOpen: (s: Section) => void; tabLabel: string;
+ * sections. 25.12 (ТЗ «Меньше кнопок»): a tile opens not only the section, but the tab where it is decided —
+ * before, «Просрочено без общего факта» led to «День» and the fact itself was one more tap away. */
+function DecisionsSection({ counts, sections, onOpen, tabLabel, me, caps, onChanged }: {
+  counts: ReportCounts | null; sections: AdminSection[]; onOpen: (s: string, tab?: string | null) => void; tabLabel: string;
   me: User; caps: Capability[]; onChanged: () => void;
 }) {
   if (!counts) return <Skeleton className="h-48 rounded-3xl" />;
   const rows = PENDING_LABELS.filter(([k]) => (Number(counts[k]) || 0) > 0);
-  const quick = HOME.filter((id) => visible.has(id));
+  const quick = HOME.filter((id) => sections.some((s) => s.id === id));
   return (
     <div className="space-y-5">
-      <HomeSearch visible={visible} onOpen={onOpen} me={me} caps={caps} onChanged={onChanged} />
+      <HomeSearch sections={sections} onOpen={onOpen} me={me} caps={caps} onChanged={onChanged} />
       <section className="space-y-3">
         <div>
           <h2 className="font-display text-xl font-semibold">Ждут решения</h2>
           {/* 19.12: one compact line instead of two paragraphs — the tiles themselves say what waits;
               10.12: the short way back from a far section is a second tap on the staff tab itself */}
           <p className="mt-1 text-xs text-muted-foreground">
-            {rows.length ? "Плитка открывает раздел, где это решается. " : "Счётчики обновляются сами. "}
+            {rows.length ? "Плитка открывает раздел и вкладку, где это решается. " : "Счётчики обновляются сами. "}
             Ещё раз «{tabLabel}»<span className="lg:hidden"> внизу</span> — вернуться сюда.
           </p>
         </div>
         {rows.length === 0 ? (
-          <div className="row-in flex items-center gap-4 rounded-3xl bg-go-soft p-5 shadow-lift">
-            <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-go text-white">
-              <CircleCheck className="size-6" strokeWidth={2.5} />
-            </span>
-            <p className="font-semibold">Ничего не ждёт вашего решения</p>
-          </div>
+          <EmptyState tone="ok" icon={CircleCheck} title="Ничего не ждёт вашего решения" />
         ) : (
           <div className="grid grid-cols-2 gap-2">
             {rows.map(([k, label], i) => {
-              const target = sectionOf(k) as Section | null;
-              const can = !!target && visible.has(target);
-              const danger = !!target && RED.includes(target);
-              const Icon = (target && SECTION_ICON[target]) || Inbox;
+              const target = targetOf(k);
+              const can = !!target && sections.some((s) => s.id === target.section);
+              const danger = !!target && RED.includes(target.section);
+              const Icon = (target && SECTION_ICON[target.section]) || Inbox;
               return (
                 <button key={k} disabled={!can} style={{ "--i": i } as CSSProperties}
-                        onClick={() => { if (target) { tapHaptic(); onOpen(target); } }}
+                        onClick={() => { if (target) { tapHaptic(); onOpen(target.section, target.tab); } }}
                         className={cn("press row-in flex min-h-30 flex-col items-stretch justify-between gap-3 rounded-3xl p-4 text-left shadow-lift hover:bg-muted/60 disabled:opacity-100",
                                       danger ? "bg-cancel-soft" : "bg-card")}>
                   <span className="flex items-start justify-between gap-2">
@@ -637,7 +520,8 @@ function DecisionsSection({ counts, visible, onOpen, tabLabel, me, caps, onChang
         <section className="space-y-3">
           <h2 className="font-display text-xl font-semibold">Перейти</h2>
           {/* 10.12: nine tiles (with «Обзвон») make three even rows of three; eight — two rows of four. 11.12: with
-              «Фонд» the owner has ten — the last tile takes the row's remaining width instead of hanging alone */}
+              «Фонд» the owner has ten — the last tile takes the row's remaining width instead of hanging alone.
+              25.12: the tile says the section's name («Распределение», not the old «Распред») */}
           <div className={cn("grid gap-2", quick.length % 4 === 0 ? "grid-cols-4" : "grid-cols-3")}>
             {quick.map((id, i) => {
               const Icon = SECTION_ICON[id] ?? LayoutGrid;
@@ -655,7 +539,7 @@ function DecisionsSection({ counts, visible, onOpen, tabLabel, me, caps, onChang
                       </span>
                     )}
                   </span>
-                  <span className="w-full truncate text-center text-xs font-medium">{SHORT[id] ?? SECTIONS.find((s) => s.id === id)!.label}</span>
+                  <span className="w-full truncate text-center text-xs font-medium">{sectionDef(id)!.label}</span>
                 </button>
               );
             })}
