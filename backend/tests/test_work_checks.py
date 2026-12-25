@@ -410,7 +410,7 @@ def test_final_reminder_by_settings(conn, make_user, notifier):
 def test_reminder_settings_defaults_and_off(conn, make_user, notifier):
     """'' у workcheck_final_time значит «выкл.»; часы по умолчанию — 2; пустое значение можно выставить."""
     cfg = app_settings.get_all(conn)
-    assert cfg["workcheck_remind_every_hours"] == 2 and cfg["workcheck_final_time"] == ""
+    assert cfg["workcheck_remind_every_hours"] == 0 and cfg["workcheck_final_time"] == ""
     app_settings.update(conn, {"workcheck_final_time": "20:00"})
     assert app_settings.get_all(conn)["workcheck_final_time"] == "20:00"
     app_settings.update(conn, {"workcheck_final_time": ""})  # сброс обратно — пустое значение разрешено

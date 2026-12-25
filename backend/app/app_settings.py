@@ -138,7 +138,7 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # 25.12 (ТЗ «Пешеходы» №10): напоминания о промежуточных скриншотах — каждые N часов от начала смены
     # (0 — выкл.) и итоговый скриншот за день в это время ('' — выкл.). Получатели — владельцы и
     # тренеры/инструкторы людей, стоящих в смене (to_managers), уведомление уважает «Группировать в сводку»
-    "workcheck_remind_every_hours": ("2", "hours"),
+    "workcheck_remind_every_hours": ("0", "hours"),   # off until the owner turns it on: nothing new is sent by itself
     "workcheck_final_time": ("", "time"),
     # 11.12: «Автоматическая оценка точек» — on: the system rates each weekday of a point by the last 90 days
     # (point_stats.py); off: the manager's own ratings show. They are kept either way
