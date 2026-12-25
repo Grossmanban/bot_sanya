@@ -4483,6 +4483,18 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
             sent += int(ok)
         return {"sent": sent, "counts": recruiting.refresh_counts(conn)}
 
+    @api.post("/admin/onboarding/refresh/remind-overdue")
+    async def admin_refresh_remind_overdue(body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+        """25.12 (хотфикс по слову владельца): «Напомнить всем просрочившим» — one reminder for every pending request
+        past its time limit; the counters go up, the overdue timers start again from now."""
+        chosen = recruiting.refresh_remind_overdue(conn, admin, body.idempotency_key)
+        sent = 0
+        for a in chosen:
+            ok = bool(await notifier.refresh_reminder(a))
+            recruiting.refresh_delivered_mark(conn, a["id"], ok)
+            sent += int(ok)
+        return {"sent": sent, "counts": recruiting.refresh_counts(conn)}
+
     @api.post("/admin/onboarding/{app_id}/refresh-remind")
     async def admin_refresh_remind(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
         """25.12 (ТЗ «Пешеходы» №8): «Напомнить ещё» — a manual reminder for a pending request: the counter goes up,

@@ -114,7 +114,9 @@ def test_reminder_after_a_day_and_overdue_after_two(conn, make_user):
     # the base is already at its maximum: all three ticks above have run)
     v = recruiting.view(conn, recruiting.get(conn, apps[0]["id"]), now=sent + timedelta(hours=49))["refresh"]
     assert (v["state"], v["reminded"], v["remind_count"]) == ("overdue", True, 3)
-    assert recruiting.refresh_counts(conn) == {**EMPTY, "overdue": 2}
+    # 25.12 (хотфикс по слову владельца): счётчик смотрит на срок — до него «Ждут ответа», после — «Просрочено»
+    assert recruiting.refresh_counts(conn, sent + timedelta(hours=47)) == {**EMPTY, "pending": 2}
+    assert recruiting.refresh_counts(conn, sent + timedelta(hours=49)) == {**EMPTY, "overdue": 2}
     # the history row of the cycle keeps the whole story; refreshed_at was never moved
     hist = recruiting.refresh_view(conn, recruiting.get(conn, apps[0]["id"]))["history"]
     assert hist == []  # the cycle is still open

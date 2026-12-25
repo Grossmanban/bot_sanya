@@ -3254,6 +3254,9 @@ export const api = {
     /** 25.12 (ТЗ «Пешеходы» №8): «Напомнить ещё» — a manual reminder, the counter and the overdue timer move */
     refreshRemind: (id: number, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/refresh-remind`, { idempotency_key: key }),
+    /** 25.12 (хотфикс по слову владельца): «Напомнить всем просрочившим» — one reminder for each past the time limit */
+    refreshRemindOverdue: (key: string) =>
+      post<{ sent: number; counts: RefreshCounts }>("/api/admin/onboarding/refresh/remind-overdue", { idempotency_key: key }),
     /** 25.12 (ТЗ «Пешеходы» №3): «В архив» instead of deletion — the reason is required; «Вернуть из архива» */
     archiveApplication: (id: number, reason: string, key: string) =>
       post<{ application: Application }>(`/api/admin/onboarding/${id}/archive`, { reason, idempotency_key: key }),

@@ -491,15 +491,19 @@ def refresh_listing(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def refresh_counts(conn: sqlite3.Connection) -> dict[str, int]:
+def refresh_counts(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, int]:
     """pool — can still be asked; pending — wait for the answer; overdue — of them those past the time limit;
     done — updated the questionnaire; declined — refused the onboarding; undelivered — of the pending those
-    Telegram could not be written to (25.12, ТЗ «Пешеходы» №3)."""
+    Telegram could not be written to (25.12, ТЗ «Пешеходы» №3).
+    25.12 (хотфикс по слову владельца): «Просрочено» — только чей срок наступил. Срок есть и у тех, кому только что
+    напомнили вручную (он переносится вперёд), — они ждут ответа, а не просрочены."""
+    stamp = (now or now_local()).isoformat(timespec="seconds")
     out = {"pool": len(refresh_pool(conn)), "pending": 0, "overdue": 0, "done": 0, "declined": 0, "undelivered": 0}
-    for state, overdue, n in conn.execute("""SELECT refresh_state, refresh_overdue_at IS NOT NULL, COUNT(*)
-                                             FROM applications WHERE refresh_state IS NOT NULL
-                                               AND archived_at IS NULL GROUP BY 1, 2"""):
-        out["overdue" if state == "pending" and overdue else state] += n
+    for state, overdue_at, n in conn.execute("""SELECT refresh_state, refresh_overdue_at, COUNT(*)
+                                                FROM applications WHERE refresh_state IS NOT NULL
+                                                  AND archived_at IS NULL GROUP BY 1, 2"""):
+        late = state == "pending" and bool(overdue_at) and overdue_at <= stamp
+        out["overdue" if late else state] += n
     out["undelivered"] = conn.execute(
         "SELECT COUNT(*) FROM applications WHERE refresh_state = 'pending' AND archived_at IS NULL AND refresh_delivered = 0"
     ).fetchone()[0]
@@ -644,6 +648,41 @@ def refresh_remind(conn: sqlite3.Connection, actor: dict, app_id: int, key: str,
                   key=key, new={"application": app_id, "remind_count": app["refresh_remind_count"] + 1},
                   description="напоминание об актуализации отправлено вручную")
     return get(conn, app_id)
+
+
+def refresh_remind_overdue(conn: sqlite3.Connection, actor: dict, key: str, now: datetime | None = None) -> list[dict]:
+    """«Напомнить всем просрочившим» (25.12, хотфикс по слову владельца): one manual reminder for every pending
+    request whose deadline has come — the same writes as `refresh_remind` for each (the counter goes up, the overdue
+    timer is pushed by reply_overdue_hours from now, refreshed_at never moves). Returns whom to message; the API
+    sends and records the delivery."""
+    _check_key(key)
+    now = now or now_local()
+    stamp = now.isoformat(timespec="seconds")
+    with transaction(conn):
+        if _seen(conn, key):
+            return []
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "registrations"):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        cfg = app_settings.get_all(conn)
+        # the same rule as refresh_counts / refresh_view — exactly those the «Просрочено» chip counts
+        rows = [dict(r) for r in conn.execute(
+            """SELECT * FROM applications WHERE refresh_state = 'pending' AND archived_at IS NULL
+                 AND refresh_overdue_at <= ? ORDER BY id DESC LIMIT 500""", (stamp,))]
+        if not rows:
+            raise ServiceError("Просроченных нет", 409, "nobody")
+        overdue_at = (now + timedelta(hours=cfg["reply_overdue_hours"])).isoformat(timespec="seconds")
+        for a in rows:
+            conn.execute("""UPDATE applications SET refresh_reminded_at = ?, refresh_remind_count = refresh_remind_count + 1,
+                              refresh_overdue_at = ? WHERE id = ?""", (stamp, overdue_at, a["id"]))
+            cycle = _open_cycle(conn, a["id"])
+            if cycle is not None:
+                conn.execute("""UPDATE refresh_history SET reminded_at = ?, remind_count = remind_count + 1, overdue_at = ?
+                                WHERE id = ?""", (stamp, overdue_at, cycle["id"]))
+        log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="REFRESH_REMINDER_SENT", key=key,
+                  new={"applications": [a["id"] for a in rows], "to_overdue": True},
+                  description=f"напоминание об актуализации отправлено вручную всем просрочившим: {len(rows)}")
+    return [get(conn, a["id"]) for a in rows]
 
 
 def refresh_due(conn: sqlite3.Connection, now: datetime | None = None) -> tuple[list[dict], int]:

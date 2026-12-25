@@ -6,6 +6,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CalendarPlus, CalendarX, Check, ChevronDown, Eye, EyeOff, GraduationCap, LoaderCircle, MessageCircle, Minus, MoreHorizontal, Play, Plus, RotateCcw, Search, Send, ShieldCheck, Star, Timer, UserCog, UserX, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { ApiError, api, type Application, type Placement, type PlacementNetwork, type Role, type StageProgress, type TrainingDay, type TrainingRequest, type User } from "@/lib/api";
 import { useCan } from "@/lib/caps";
@@ -311,12 +312,27 @@ export function OnboardingSection({ me, tab: top, onTab }: { me: User; tab: Onbo
 
 type Panel = "trainer" | "training" | "reject" | "contact" | "stage" | "cancel" | "access" | "history" | "archive" | null;
 
+/** The statuses of the «Актуализация» chips (25.12, хотфикс по слову владельца): a chip filters the list below. */
+type RefreshFilter = "pending" | "overdue" | "undelivered" | "done" | "declined";
+const REFRESH_TITLES: Record<RefreshFilter, string> = {
+  pending: "Ждут ответа", overdue: "Просрочено", undelivered: "Не доставлено", done: "Обновили", declined: "Отказались",
+};
+const REFRESH_FILTERS: Record<RefreshFilter, (a: Application) => boolean> = {
+  pending: (a) => a.refresh?.state === "pending",
+  overdue: (a) => a.refresh?.state === "overdue",
+  undelivered: (a) => a.refresh?.delivered === 0 && (a.refresh.state === "pending" || a.refresh.state === "overdue"),
+  done: (a) => a.refresh?.state === "done",
+  declined: (a) => a.refresh?.state === "declined",
+};
+
 /** 18.12 (ТЗ онбординга §8–9): «Актуализация» — old questionnaires without the experience block. The request to
  * update goes to everyone who can still be asked, or to the chosen ones; under it — how each sent one stands:
  * when it went and how long ago, the reminder, «Просрочено», and the answer (updated / refused). */
 function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolean }) {
   const { data, reload } = useLoad(() => api.admin.onboardingRefresh(), []);
   const { busy, run } = useAction();
+  // 25.12 (хотфикс по слову владельца): the status chips filter the list, like the chips of a wave; null — everything
+  const [filter, setFilter] = useState<RefreshFilter | null>(null);
   const active = usePaneActive();
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -335,11 +351,28 @@ function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolea
       /* toast shown */
     }
   };
+  /** «Напомнить всем просрочившим» — one request; each of them waits for the answer again (the timer starts afresh). */
+  const remindOverdue = async () => {
+    try {
+      const res = await run("remind-overdue", (k) => api.admin.refreshRemindOverdue(k));
+      if (!res) return;
+      toast.success(res.sent === 1 ? "Напоминание отправлено" : `Напоминание отправлено: ${res.sent}`);
+      reload();
+      onDone();
+    } catch {
+      /* toast shown */
+    }
+  };
   if (!data) return <Skeleton className="h-48 rounded-3xl" />;
   const c = data.counts;
-  const waiting = data.items.filter((a) => a.refresh?.state === "pending" || a.refresh?.state === "overdue");
-  const answered = data.items.filter((a) => a.refresh?.state === "done" || a.refresh?.state === "declined");
-  const chip = "rounded-full px-2.5 py-1 text-xs font-semibold";
+  const asked = data.items.filter((a) => a.refresh);
+  // a person can be both overdue and undivered — each chip shows them from its own side
+  const shown = asked.filter((a) => !filter || REFRESH_FILTERS[filter](a));
+  const waiting = shown.filter((a) => a.refresh?.state === "pending" || a.refresh?.state === "overdue");
+  const answered = shown.filter((a) => a.refresh?.state === "done" || a.refresh?.state === "declined");
+  const pick = (f: RefreshFilter) => setFilter(filter === f ? null : f);
+  const chip = "press min-h-7 rounded-full px-2.5 py-1 text-xs font-semibold";
+  const picked = (f: RefreshFilter) => cn(chip, filter === f && "ring-2 ring-primary");
   return (
     <div className="space-y-3">
       <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
@@ -349,30 +382,52 @@ function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolea
           в бот с кнопками «Обновить анкету» и «Отказаться»; прежние ответы уже подставлены.
         </p>
         {canSend ? (
-          <Button className="mt-3 h-11 rounded-xl" disabled={!!busy || c.pool === 0} onClick={() => send(null)}>
-            {busy === "send" ? <LoaderCircle className="animate-spin" /> : <Send />} Разослать всем · {c.pool}
-          </Button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button className="h-11 rounded-xl" disabled={!!busy || c.pool === 0} onClick={() => send(null)}>
+              {busy === "send" ? <LoaderCircle className="animate-spin" /> : <Send />} Разослать всем · {c.pool}
+            </Button>
+            {/* 25.12 (хотфикс по слову владельца): просрочившим — одним нажатием, а не по одному */}
+            {c.overdue > 0 && (
+              <Button variant="secondary" className="h-11 rounded-xl" disabled={!!busy} onClick={remindOverdue}>
+                {busy === "remind-overdue" ? <LoaderCircle className="animate-spin" /> : <Timer />} Напомнить просрочившим · {c.overdue}
+              </Button>
+            )}
+          </div>
         ) : (
           <p className="mt-3 text-xs text-muted-foreground">
             Отправлять просьбы обновить анкету могут те, у кого есть полный «Онбординг».
           </p>
         )}
         <div className="mt-3 flex flex-wrap gap-1.5">
-          <span className={cn(chip, "bg-wait-soft text-wait")}>Ждут ответа · {c.pending}</span>
-          <span className={cn(chip, c.overdue ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>Просрочено · {c.overdue}</span>
+          <button type="button" aria-pressed={filter === "pending"} onClick={() => pick("pending")}
+                  className={cn(picked("pending"), "bg-wait-soft text-wait")}>Ждут ответа · {c.pending}</button>
+          <button type="button" aria-pressed={filter === "overdue"} onClick={() => pick("overdue")}
+                  className={cn(picked("overdue"), c.overdue ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>
+            Просрочено · {c.overdue}
+          </button>
           {/* 25.12 (ТЗ «Пешеходы» №3): Telegram не сообщил о доставке — показываем ровно «Не доставлено» */}
-          <span className={cn(chip, c.undelivered ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>Не доставлено · {c.undelivered}</span>
-          <span className={cn(chip, "bg-go-soft text-go")}>Обновили · {c.done}</span>
-          <span className={cn(chip, "bg-muted text-muted-foreground")}>Отказались · {c.declined}</span>
+          <button type="button" aria-pressed={filter === "undelivered"} onClick={() => pick("undelivered")}
+                  className={cn(picked("undelivered"), c.undelivered ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>
+            Не доставлено · {c.undelivered}
+          </button>
+          <button type="button" aria-pressed={filter === "done"} onClick={() => pick("done")}
+                  className={cn(picked("done"), "bg-go-soft text-go")}>Обновили · {c.done}</button>
+          <button type="button" aria-pressed={filter === "declined"} onClick={() => pick("declined")}
+                  className={cn(picked("declined"), "bg-muted text-muted-foreground")}>Отказались · {c.declined}</button>
+          {filter && (
+            <button type="button" onClick={() => setFilter(null)}
+                    className={cn(chip, "text-muted-foreground underline underline-offset-2")}>Показать всех</button>
+          )}
         </div>
         {canSend && c.undelivered > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-cancel-soft px-4 py-3 text-sm text-cancel">
+          <div className="mt-3 flex flex-col gap-2 rounded-2xl bg-cancel-soft px-4 py-3 text-sm text-cancel sm:flex-row sm:items-center sm:gap-3">
             <AlertTriangle className="size-4 shrink-0" />
             <span className="min-w-0 flex-1">
               Бот не смог написать {c.undelivered} {plural(c.undelivered, "кандидату", "кандидатам", "кандидатам")} — возможно,
               они заблокировали бота. Таймер ответа не сбрасывается.
             </span>
-            <Button size="sm" className="h-9 rounded-xl" disabled={!!busy}
+            <Button size="sm" className="h-9 w-full shrink-0 rounded-xl whitespace-nowrap sm:w-auto"
+                    disabled={!!busy}
                     onClick={async () => {
                       try {
                         if (await run("resend", (k) => api.admin.resendRefresh(k), "Просьба отправлена ещё раз")) {
@@ -403,13 +458,19 @@ function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolea
             ))}
           </ul>
         )}
-        {c.pool === 0 && waiting.length === 0 && answered.length === 0 && (
+        {c.pool === 0 && asked.length === 0 && (
           <p className="mt-3 text-sm text-muted-foreground">У всех активных кандидатов опыт работы заполнен — рассылать некому.</p>
         )}
       </section>
+      {filter && shown.length === 0 && (
+        <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+          <h3 className="font-semibold">{REFRESH_TITLES[filter]} · 0</h3>
+          <p className="mt-2 text-sm text-muted-foreground">В этом статусе сейчас никого нет.</p>
+        </section>
+      )}
       {waiting.length > 0 && (
         <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
-          <h3 className="font-semibold">Ждут ответа · {waiting.length}</h3>
+          <h3 className="font-semibold">{filter ? REFRESH_TITLES[filter] : "Ждут ответа"} · {waiting.length}</h3>
           <ul className="mt-3 space-y-2">
             {waiting.map((a) => <RefreshRow key={a.id} a={a} canRemind={canSend} onReminded={() => { reload(); onDone(); }} />)}
           </ul>
@@ -417,7 +478,7 @@ function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolea
       )}
       {answered.length > 0 && (
         <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
-          <h3 className="font-semibold">Ответили · {answered.length}</h3>
+          <h3 className="font-semibold">{filter ? REFRESH_TITLES[filter] : "Ответили"} · {answered.length}</h3>
           <ul className="mt-3 space-y-2">
             {answered.map((a) => <RefreshRow key={a.id} a={a} canRemind={canSend} onReminded={() => { reload(); onDone(); }} />)}
           </ul>

@@ -15,7 +15,7 @@ from app.api import create_app
 from app.timeutil import now_local
 
 from .test_api import headers, key
-from .test_features import FakeNotifier, at, run
+from .test_features import THU, FakeNotifier, at, run
 from .test_questionnaire_experience import new_candidate
 from .test_questionnaire_refresh import EMPTY, SENT, sent_ago
 
@@ -123,6 +123,76 @@ def test_manual_remind_button(conn, make_user, monkeypatch):
     assert r.status_code == 200 and recruiting.get(conn, app["id"])["refresh_remind_count"] == 4
     events = conn.execute("SELECT * FROM event_logs WHERE event_type = 'REFRESH_REMINDER_SENT'").fetchall()
     assert len(events) == 2 and events[-1]["actor_id"] == 999  # two manual reminders went out
+
+
+def test_remind_everyone_overdue(conn, make_user, monkeypatch):
+    """25.12 (хотфикс по слову владельца): «Просрочено» — only those whose deadline has come; after a manual
+    reminder the person waits for the answer again — in the counter too. «Напомнить всем просрочившим» — one
+    request for every late one: the counter goes up, the timers start afresh, those still in time are left alone;
+    the right «registrations», 409 when there is nobody, идемпотентность, the delivery is recorded."""
+    owner = svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
+    worker = make_user(first="Вася")
+    apps = [new_candidate(conn, make_user, 6550 + i) for i in range(4)]  # three late, one in time
+    recruiting.send_refresh(conn, owner, [a["id"] for a in apps], key())
+    sent = at(THU, "12:00")  # the clock is pinned: nothing here depends on the real time
+    fmt = lambda dt: dt.isoformat(timespec="seconds")
+    conn.execute(SENT, (fmt(sent),))
+    conn.execute("UPDATE applications SET refresh_overdue_at = ? WHERE id != ?", (fmt(sent - timedelta(hours=1)), apps[3]["id"]))
+    conn.execute("UPDATE applications SET refresh_overdue_at = ? WHERE id = ?", (fmt(sent + timedelta(hours=30)), apps[3]["id"]))
+    assert recruiting.refresh_counts(conn, sent) == {**EMPTY, "pending": 1, "overdue": 3}
+    # the single «Напомнить ещё»: the timer is pushed — the person is not late any more (that was the owner's bug)
+    recruiting.refresh_remind(conn, owner, apps[0]["id"], key(), now=sent)
+    assert recruiting.refresh_counts(conn, sent) == {**EMPTY, "pending": 2, "overdue": 2}
+    assert recruiting.refresh_counts(conn, sent + timedelta(hours=40)) == {**EMPTY, "pending": 1, "overdue": 3}
+    with pytest.raises(svc.ServiceError) as e:  # a plain employee doesn't run the onboarding
+        recruiting.refresh_remind_overdue(conn, worker, key(), now=sent)
+    assert e.value.code == "forbidden"
+    before = {a["id"]: recruiting.get(conn, a["id"]) for a in apps}
+    k = key()
+    chosen = recruiting.refresh_remind_overdue(conn, owner, k, now=sent)
+    assert [a["id"] for a in chosen] == [apps[2]["id"], apps[1]["id"]]  # the newest first
+    for a in apps:
+        row = recruiting.get(conn, a["id"])
+        if a["id"] in (apps[1]["id"], apps[2]["id"]):  # reminded: the counter is up, the timer starts afresh
+            assert (row["refresh_remind_count"], row["refresh_overdue_at"]) == (1, fmt(sent + timedelta(hours=48)))
+            (cycle,) = conn.execute("SELECT remind_count, overdue_at, outcome FROM refresh_history WHERE application_id = ?",
+                                    (a["id"],)).fetchall()
+            assert tuple(cycle) == (1, fmt(sent + timedelta(hours=48)), None)
+        else:  # the one reminded by hand and the one still in time — untouched
+            assert row == before[a["id"]]
+    assert recruiting.refresh_counts(conn, sent) == {**EMPTY, "pending": 4}
+    (event,) = conn.execute("SELECT * FROM event_logs WHERE event_type = 'REFRESH_REMINDER_SENT' "
+                            "AND new_value LIKE '%to_overdue%'").fetchall()
+    assert json.loads(event["new_value"])["applications"] == [apps[2]["id"], apps[1]["id"]]
+    assert event["actor_id"] == 999 and "всем просрочившим: 2" in event["description"]
+    # идемпотентность: the same key — nobody else, nothing changes
+    after = {a["id"]: recruiting.get(conn, a["id"]) for a in apps}
+    assert recruiting.refresh_remind_overdue(conn, owner, k, now=sent) == []
+    assert {a["id"]: recruiting.get(conn, a["id"]) for a in apps} == after
+    with pytest.raises(svc.ServiceError) as e:  # nobody is late now
+        recruiting.refresh_remind_overdue(conn, owner, key(), now=sent)
+    assert e.value.code == "nobody"
+    # the screen's button: POST sends the reminders and returns the new counters
+    extra = new_candidate(conn, make_user, 6559)
+    recruiting.send_refresh(conn, owner, [extra["id"]], key())
+    conn.execute("UPDATE applications SET refresh_overdue_at = ? WHERE id = ?", (fmt(sent - timedelta(minutes=5)), extra["id"]))
+    now = sent + timedelta(hours=1)
+    monkeypatch.setattr(recruiting, "now_local", lambda: now)
+    n = FakeNotifier(conn)
+    client = TestClient(create_app(conn, n))
+    tg = svc.get_user(conn, extra["user_id"])["telegram_id"]
+    r = client.post("/api/admin/onboarding/refresh/remind-overdue", json={"idempotency_key": key()},
+                    headers=headers(worker["telegram_id"]))
+    assert r.status_code == 403
+    r = client.post("/api/admin/onboarding/refresh/remind-overdue", json={"idempotency_key": key()}, headers=headers(999))
+    assert r.status_code == 200, r.text
+    assert (r.json()["sent"], r.json()["counts"]) == (1, {**EMPTY, "pending": 5})
+    assert [c for c, t in n.sent if "дополните анкету" in t] == [tg]
+    row = recruiting.get(conn, extra["id"])
+    assert (row["refresh_remind_count"], row["refresh_delivered"]) == (1, 1)
+    assert row["refresh_overdue_at"] == fmt(now + timedelta(hours=48))
+    r = client.post("/api/admin/onboarding/refresh/remind-overdue", json={"idempotency_key": key()}, headers=headers(999))
+    assert r.status_code == 409 and r.json()["code"] == "nobody"
 
 
 def test_cycles_open_and_close(conn, make_user):

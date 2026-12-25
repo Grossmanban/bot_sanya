@@ -400,10 +400,16 @@ ocr_budget}`; строки с сопоставлением команде, в Б
 блок, что в `GET /api/me`, у «Обучения» тоже) и `reject_side`; в `counts` — `refresh`, число анкет с просроченной
 актуализацией — ярлык вкладки; `sales` — в списке направлений есть «Продажи», предлагать фильтр «опыт в продажах») ·
 `GET /api/admin/onboarding/refresh` — вкладка «Актуализация»: `{pool, items, counts}` — кому ещё можно отправить
-просьбу (`pool`), кого просили (`items`, новые сверху), счётчики `{pool, pending, overdue, done, declined}` ·
+просьбу (`pool`), кого просили (`items`, новые сверху), счётчики `{pool, pending, overdue, done, declined, undelivered}`
+(`overdue` — только чей срок просрочки наступил) ·
 `POST /api/admin/onboarding/refresh` — `{ids: [id…] | null, idempotency_key}` (`null` — все из пула; до 300): помечает
 анкеты ждущими ответа и отправляет им сообщение с кнопками → `{sent, counts}`; право `registrations`; 409 `not_asked`
 (часть выбранных уже не ждёт актуализации), 409 `nobody` (некому); повтор с тем же ключом — ничего нового ·
+`POST /api/admin/onboarding/refresh/resend` — `{idempotency_key}`: «Повторить недоставленным» → `{sent, counts}`; 409 `nobody` ·
+`POST /api/admin/onboarding/refresh/remind-overdue` — `{idempotency_key}` (25.12, хотфикс): «Напомнить просрочившим» —
+ручное напоминание всем просрочившим (до 500 за раз): счётчик +1 и новый срок каждому → `{sent, counts}`; 409 `nobody` ·
+`POST /api/admin/onboarding/{id}/refresh-remind` — `{idempotency_key}`: «Напомнить ещё» по одной ждущей ответа анкете →
+`{application}`; 409 `bad_status` ·
 `GET /api/training-day?day=ГГГГ-ММ-ДД` — «Обучающие на дату» (без даты — сегодня): `{date, trainers: [{id, name, username,
 telegram_id, role, ready, recommended, current}], assigned: [{id, full_name, time, location, trainer_id, trainer_name,
 confirmed}], current, recommended}` — кого можно отметить готовым (владельцы, тренеры, все с доступом к «Обучение» и те,
