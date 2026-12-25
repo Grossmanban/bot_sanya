@@ -6,6 +6,7 @@ import sqlite3
 from . import pricing
 from .db import transaction
 from .services import ServiceError
+from .timeutil import today_local
 
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
@@ -68,12 +69,21 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # 10.12 (правило владельца v2): допуск недобора выдачи команды, % — день копится, если выдали не меньше
     # (100 − допуск)% запрошенного командой; 5% — «погрешность учёта», не лазейка
     "lazy_day_tolerance": ("5", "percent"),
+    # 25.12 (ТЗ «Пешеходы» №1, правило v3 — «налог на недобор»): выключатель по умолчанию выключен — ни один
+    # рубль не меняется, пока владелец не включит (§23). Включение фиксирует границу raw:lazy_rule_v3_since
+    # (дни до неё считаются по прежним правилам), выключение границу стирает; см. update()
+    "lazy_shortfall_tax": ("0", "bool"),
+    "lazy_allowance_pct": ("10", "percent"),  # личный допуск недовыполнения, % цели — включительно, налога нет
+    "lazy_tax_multiplier": ("3", "count"),  # кратность: единицы налога = пол(недобор × кратность), 1–100
     "trainer_commission": ("10", "rub"),
     # ТЗ 27.10 §24–25: instructors' common rate per piece of their people; a piece costs at most piece_cap in all
     "instructor_commission": ("10", "rub"),
     "piece_cap": ("150", "rub"),
     # customer round B: what the business gets per piece — the owner's earnings in the payout summary
     "revenue_per_piece": ("0", "rub"),
+    # 25.12 (ТЗ «Пешеходы» №15): «Сообщение от администратора» сотрудникам после фиксации выплаты
+    # (текст — шаблон payout_commit_notice); off — рассылка после фиксации не уходит
+    "payout_commit_notice_enabled": ("1", "bool"),
     # ТЗ 12.4: every Monday the past week is checked against the norm of work days (0 — no norm)
     "weekly_attendance_quota": ("3", "days"),
     "attendance_check_enabled": ("1", "bool"),
@@ -83,6 +93,10 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "daily_mark_reminder_time": ("20:00", "time"),
     "daily_mark_deadline": ("22:00", "time"),
     "unmarked_fine_units": ("3", "count"),  # ТЗ 27.10 §17: the fine for an unmarked day, in the person's pieces
+    # 25.12 (ТЗ «Пешеходы» №14): the repeat hint for the staff — from this many violations of one category over
+    # the window; nothing is fined by itself, the hint is only a text
+    "repeat_count": ("3", "count"),
+    "repeat_window_days": ("30", "count"),
     # the customer's module 3: unpaid internship units, then work units for the referrer's second bonus
     "internship_units": ("20", "count"),
     "second_stage_units": ("50", "count"),
@@ -96,6 +110,9 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # и не решается само
     "reply_reminder_hours": ("24", "reply_hours"),
     "reply_overdue_hours": ("48", "reply_hours"),
+    # 25.12 (ТЗ «Пешеходы» №8): повторных напоминаний об актуализации — не больше этого числа на одну просьбу
+    # (первое через reply_reminder_hours, дальше через тот же интервал); каждое сдвигает таймер просрочки
+    "refresh_remind_max": ("3", "count"),
     # ТЗ 27.10 §8: referral links and their QR codes change this often; the old one stops working
     "link_ttl_minutes": ("60", "ttl"),
     # ТЗ 27.10 §26–27: «Основная команда» from this many confirmed work days; personal invitations; a daily check
@@ -118,6 +135,11 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # 19.11: «Запретить самостоятельно выбирать точку» — plain employees book the day without a point;
     # the manager puts them on a point in «Распределение». Managers and the admin screens are not bound
     "shift_point_locked": ("0", "bool"),
+    # 25.12 (ТЗ «Пешеходы» №10): напоминания о промежуточных скриншотах — каждые N часов от начала смены
+    # (0 — выкл.) и итоговый скриншот за день в это время ('' — выкл.). Получатели — владельцы и
+    # тренеры/инструкторы людей, стоящих в смене (to_managers), уведомление уважает «Группировать в сводку»
+    "workcheck_remind_every_hours": ("2", "hours"),
+    "workcheck_final_time": ("", "time"),
     # 11.12: «Автоматическая оценка точек» — on: the system rates each weekday of a point by the last 90 days
     # (point_stats.py); off: the manager's own ratings show. They are kept either way
     "points_auto_rating": ("0", "bool"),
@@ -140,6 +162,8 @@ SCHEMA: dict[str, tuple[str, str]] = {
     "team_daily_limit": ("500", "team_limit"),
     "team_limit_days": ("null", "json"),
     "team_limits_show_remaining": ("1", "bool"),
+    # 25.12 (ТЗ «Пешеходы» №12): в заявке сверх дневного лимита сотрудник обязан выбрать точку (по умолчанию — нет)
+    "limit_request_point": ("0", "bool"),
     # 09.12: the owner's New Year theme — festive palette, garland and heroes in every section (off by default)
     "festive_theme": ("0", "bool"),
     # 19.12: snow over the app screens — its own switch, independent of the New Year theme (off by default)
@@ -154,6 +178,16 @@ SCHEMA: dict[str, tuple[str, str]] = {
     # 09.12: аналитика — административная погрешность (часы) вычитается из времени сдачи отчёта при расчёте ед/час;
     # 0 — погрешность выключена (ничего не вычитается)
     "analytics_tolerance_hours": ("0", "hours"),
+    # 25.12 (ТЗ «Пешеходы» №2): слой «Эффективность» в аналитике — норма ед/час на человека, зоны статуса по долям
+    # нормы (границы включительные: ровно low — уже «в норме», ровно high — «выше»; low < high) и веса балльной
+    # оценки — их сумма обязана быть ровно 100 (update() проверяет). Оценка только считает и рекомендует:
+    # статусы LADDER и деньги она не меняет (§23 п.16). eff_pct — доля нормы в процентах, бывает больше 100
+    "eff_norm_uph": ("10", "count"),
+    "eff_low_pct": ("80", "eff_pct"),
+    "eff_high_pct": ("120", "eff_pct"),
+    "eff_weight_fulfillment": ("50", "percent"),
+    "eff_weight_uph": ("30", "percent"),
+    "eff_weight_quality": ("20", "percent"),
     # 11.12 (ТЗ финансовой системы): «Финансы владельца» — главный переключатель и восемь модулей, всё выключено
     # по умолчанию. Видит и меняет только владелец и только через /api/admin/finance/settings (fund.py);
     # общий /api/admin/settings эти ключи не принимает и не-владельцу не показывает
@@ -178,7 +212,7 @@ def _parse(kind: str, raw: str):
     if kind == "bool":
         return raw == "1"
     if kind in ("weekday", "minutes", "lead", "rub", "count", "days", "ttl", "digest_every", "team_limit", "percent",
-                "fund_rub", "reply_hours"):
+                "fund_rub", "reply_hours", "eff_pct"):
         return int(raw)
     if kind == "hours":
         return float(raw)
@@ -209,9 +243,13 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
                 raise ServiceError("Ожидается да/нет", 422, "bad_setting")
             raw = "1" if value else "0"
         elif kind == "time":
-            if not isinstance(value, str) or not TIME_RE.match(value):
+            # 25.12: a time setting whose default is '' may be cleared back to '' — «итоговый скриншот» off
+            if value == "" and SCHEMA[key][0] == "":
+                raw = ""
+            elif not isinstance(value, str) or not TIME_RE.match(value):
                 raise ServiceError("Время в формате ЧЧ:ММ", 422, "bad_setting")
-            raw = value
+            else:
+                raw = value
         elif kind == "weekday":
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 6:
                 raise ServiceError("День недели от 0 (пн) до 6 (вс)", 422, "bad_setting")
@@ -224,6 +262,14 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
             top = 10_000_000 if kind == "fund_rub" else 100_000 if kind == "rub" else 100 if kind == "percent" else 1_000
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= top:
                 raise ServiceError(f"Число от 0 до {top}", 422, "bad_setting")
+            # 25.12 (№1): кратность налога на лень — от 1 до 100 (0 означал бы «налога никогда нет»)
+            if key == "lazy_tax_multiplier" and not 1 <= value <= 100:
+                raise ServiceError("Кратность налога — целое число от 1 до 100", 422, "bad_setting")
+            raw = str(value)
+        elif kind == "eff_pct":
+            # 25.12 (ТЗ «Пешеходы» №2): доля нормы — процент, который бывает больше 100 («выше нормы» — 120)
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 1000:
+                raise ServiceError("Доля нормы — целое число процентов от 0 до 1000", 422, "bad_setting")
             raw = str(value)
         elif kind == "reply_hours":
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 336:
@@ -278,10 +324,36 @@ def update(conn: sqlite3.Connection, changes: dict) -> dict:
         overdue = int(changed.get("reply_overdue_hours", current["reply_overdue_hours"]))
         if overdue <= reminder:
             raise ServiceError("Просрочка наступает позже напоминания — проверьте сроки ответа кандидата", 422, "bad_setting")
+    # 25.12 (ТЗ «Пешеходы» №2): the three score weights of «Эффективность» always sum to exactly 100
+    weight_keys = ("eff_weight_fulfillment", "eff_weight_uph", "eff_weight_quality")
+    if any(k in changed for k in weight_keys):
+        current = get_all(conn)
+        total = sum(int(changed.get(k, current[k])) for k in weight_keys)
+        if total != 100:
+            raise ServiceError("Сумма трёх весов оценки эффективности должна быть ровно 100 "
+                               f"(сейчас {total})", 422, "bad_setting")
+    # …and the lower zone border stays below the upper one
+    if "eff_low_pct" in changed or "eff_high_pct" in changed:
+        current = get_all(conn)
+        low = int(changed.get("eff_low_pct", current["eff_low_pct"]))
+        high = int(changed.get("eff_high_pct", current["eff_high_pct"]))
+        if low >= high:
+            raise ServiceError("Граница «ниже нормы» должна быть меньше границы «выше нормы»", 422, "bad_setting")
     with transaction(conn):
         conn.executemany(
             "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rows
         )
+        # 25.12 (№1): включение правила v3 фиксирует границу «с сегодня» — дни до неё остаются на прежних
+        # правилах; выключение стирает границу, и дни снова считаются по прежним правилам (ничего не
+        # пересчитывается). Пишем напрямую: set_raw открывает свою транзакцию, мы уже внутри одной.
+        if "lazy_shortfall_tax" in changed:
+            if changed["lazy_shortfall_tax"] == "1":  # rows hold the raw values ("1"/"0")
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES ('raw:lazy_rule_v3_since', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (today_local().isoformat(),))
+            else:
+                conn.execute("DELETE FROM app_settings WHERE key = 'raw:lazy_rule_v3_since'")
     values = get_all(conn)
     _apply(values)
     return values

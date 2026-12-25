@@ -2,12 +2,12 @@
 
 import { useEffect, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
-import { Archive, Gift, ChevronLeft, HandCoins, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, Phone, Repeat, ShieldCheck, Wallet } from "lucide-react";
+import { Archive, Gift, ChevronLeft, HandCoins, IdCard, Palette, ChevronRight, CreditCard, History, LoaderCircle, Phone, Repeat, ShieldCheck, ShoppingBag, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, isStaff, type Pricing, type User } from "@/lib/api";
-import { STATUS_META, WEEKDAYS_SHORT, offFor, parseDay, planText, rub, timeRange, weekRange } from "@/lib/format";
+import { api, isStaff, type Pricing, type TxType, type User } from "@/lib/api";
+import { STATUS_META, WEEKDAYS_SHORT, dayMonth, offFor, parseDay, planText, rub, timeRange, weekRange } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
 import { linkedEntry } from "@/lib/link";
 import { bindBackButton } from "@/lib/telegram";
@@ -29,23 +29,31 @@ const MyCollections = dynamic(() => import("../collections/my-collections").then
 const MySubscriptions = dynamic(() => import("../subscriptions/my-subscriptions").then((m) => m.MySubscriptions), {
   loading: () => <Skeleton className="h-96 rounded-3xl" />,
 });
-type View = "main" | "history" | "penalties" | "requisites" | "contacts" | "archive" | "referrals" | "person" | "collections" | "subscriptions";
+// 25.12 (ТЗ «Пешеходы» №11): «Магазин» — lazy piece next to «Мои подписки»
+const ShopScreen = dynamic(() => import("../shop/shop-screen").then((m) => m.ShopScreen), {
+  loading: () => <Skeleton className="h-96 rounded-3xl" />,
+});
+type View = "main" | "history" | "penalties" | "requisites" | "contacts" | "archive" | "referrals" | "person" | "collections" | "subscriptions" | "shop";
 
 export function ProfileScreen({
   user,
   pricing,
   onUserChange,
   botUsername,
+  openContacts,
 }: {
   user: User;
   pricing: Pricing;
   onUserChange: (u: User) => void;
   botUsername?: string | null;
+  /** 25.12 (ТЗ «Пешеходы» №16): the bot's «Указать новый номер» button — straight into «Контакты для связи» */
+  openContacts?: boolean;
 }) {
   // 11.12: bot buttons («Открыть сбор» / «Открыть подписку») land in Профиль for employees (owners go to Админ for collections)
   const [colEntry] = useState(() => (user.is_owner ? null : linkedEntry("collections")));
   const [subEntry] = useState(() => linkedEntry("subscriptions"));
-  const [view, setView] = useState<View>(colEntry ? "collections" : subEntry ? "subscriptions" : "main");
+  const [shopEntry] = useState(() => linkedEntry("shop"));
+  const [view, setView] = useState<View>(colEntry ? "collections" : shopEntry ? "shop" : subEntry ? "subscriptions" : openContacts ? "contacts" : "main");
   const { busy, run } = useAction();
   const money = useLoad(() => api.myFinances(), []);
   const profile = useLoad(() => api.paymentProfile(), []);
@@ -58,7 +66,7 @@ export function ProfileScreen({
   useEffect(() => bindBackButton(view !== "main" && active, () => setView("main")), [view, active]);
 
   if (view === "history") return <HistoryView onBack={() => setView("main")} />;
-  if (view === "penalties") return <PenaltiesView onBack={() => setView("main")} />;
+  if (view === "penalties") return <PenaltiesView onBack={() => setView("main")} staff={isStaff(user)} />;
   if (view === "requisites") return <RequisitesView onBack={() => setView("main")} />;
   if (view === "contacts") return <ContactsView onBack={() => setView("main")} />;
   if (view === "person") return <PersonView onBack={() => setView("main")} />;
@@ -73,6 +81,13 @@ export function ProfileScreen({
     return (
       <div className="mx-auto max-w-2xl">
         <MySubscriptions entry={subEntry} />
+      </div>
+    );
+  }
+  if (view === "shop") {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <ShopScreen entry={shopEntry} />
       </div>
     );
   }
@@ -215,12 +230,14 @@ export function ProfileScreen({
         <section className="space-y-2">
           <h2 className="px-1 text-sm font-semibold text-muted-foreground">Деньги</h2>
           <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-            <MenuRow icon={Wallet} label="Штрафы и бонусы"
+            {/* 25.12 (ТЗ «Пешеходы» №13): «Финансы» вместо «Штрафы и бонусы» — выплаты и категории денег */}
+            <MenuRow icon={Wallet} label="Финансы"
                      value={money.data ? (units ? `${units} ед.` : "нет штрафов") : undefined}
                      onClick={() => setView("penalties")} />
             <MenuRow icon={CreditCard} label="Реквизиты для выплат" value={bank} onClick={() => setView("requisites")} />
-            {/* 11.12 (этап 3–4 фонда): мои подписки и командные сборы */}
+            {/* 11.12 (этап 3–4 фонда): мои подписки и командные сборы; 25.12 (№11): «Магазин» рядом */}
             <MenuRow icon={Repeat} label="Мои подписки" onClick={() => setView("subscriptions")} />
+            <MenuRow icon={ShoppingBag} label="Магазин" onClick={() => setView("shop")} />
             <MenuRow icon={HandCoins} label="Командные сборы" onClick={() => setView("collections")} />
             <div className="border-t px-5 py-4 md:px-6">
               <h3 className="font-semibold">Ставки</h3>
@@ -364,22 +381,120 @@ function HistoryView({ onBack }: { onBack: () => void }) {
   );
 }
 
-function PenaltiesView({ onBack }: { onBack: () => void }) {
+type MoneyCat = "all" | TxType | "purchases";
+
+const CATS: { id: MoneyCat; label: string }[] = [
+  { id: "all", label: "Все" },
+  { id: "fine", label: "Штрафы" },
+  { id: "bonus", label: "Бонусы" },
+  { id: "deduction", label: "Вычеты" },
+  { id: "purchases", label: "Покупки и подписки" },
+];
+
+/** 25.12 (ТЗ «Пешеходы» №13): «Финансы» — суммы «заработано / выплачено / к выплате», история выплат с
+ *  расчётом по нажатию и категории без двойного учёта: штрафные единицы, налог на лень (в карточке выплат —
+ *  штуки), бонусы и вычеты в рублях с оговоркой, подписочные вычеты — «Покупки и подписки». Рублёвого
+ *  «единого баланса» нет (решение ТЗ 27.10 §19); старые выплаты — строго сохранённые значения. */
+function PenaltiesView({ onBack, staff }: { onBack: () => void; staff: boolean }) {
   const { data, loading } = useLoad(() => api.myFinances(), []);
+  const history = useLoad(() => api.myPayouts(), []);
+  const [cat, setCat] = useState<MoneyCat>("all");
+  const [open, setOpen] = useState<number | null>(null);
+  const items = (data?.items ?? []).filter((t) => {
+    if (cat === "all") return true;
+    if (cat === "purchases") return t.type === "deduction" && t.link_kind === "subscription";
+    if (cat === "deduction") return t.type === "deduction" && t.link_kind !== "subscription";
+    return t.type === cat;
+  });
+  const t = history.data?.totals;
   return (
     <div className="mx-auto max-w-2xl space-y-4">
-      <SubHeader title="Штрафы и бонусы" onBack={onBack} />
+      <SubHeader title="Финансы" onBack={onBack} />
+      {t && (
+        <section className="rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6">
+          <dl className="grid grid-cols-3 gap-2 text-sm">
+            <div><dt className="text-hero-muted">Заработано</dt><dd className="font-display text-lg font-semibold tabular">{rub(t.earned)}</dd></div>
+            <div><dt className="text-hero-muted">Выплачено</dt><dd className="font-display text-lg font-semibold tabular">{rub(t.paid)}</dd></div>
+            <div><dt className="text-hero-muted">К выплате</dt><dd className="font-display text-lg font-semibold tabular">{t.to_pay_pieces} шт.</dd></div>
+          </dl>
+          <p className="mt-2 text-xs text-hero-muted">
+            Заработано и выплачено — по прошедшим выплатам{t.paid_through ? ` до ${dayMonth(t.paid_through)}` : ""}.
+            К выплате — принятые отчёты после последней выплаты в штуках; сумма станет известна при выплате.
+          </p>
+        </section>
+      )}
       {loading && !data && <Skeleton className="h-40 rounded-3xl" />}
-      {data && <SummaryCard summary={data.summary} />}
-      {data && data.items.length === 0 && (
+      {data && <SummaryCard summary={data.summary} staff={staff} />}
+      {history.data && history.data.items.length > 0 && (
+        <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+          <h2 className="px-5 pt-5 font-semibold md:px-6">История выплат</h2>
+          <p className="px-5 pb-2 text-sm text-muted-foreground md:px-6">Нажмите на выплату — покажу расчёт.</p>
+          <ul className="divide-y">
+            {history.data.items.map((it) => (
+              <li key={it.id}>
+                <button className="press flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-muted/60 md:px-6"
+                        onClick={() => setOpen(open === it.id ? null : it.id)}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{it.title}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {dayMonth(it.period_from)}–{dayMonth(it.period_to)} · принято {it.accepted_units} шт.
+                      {it.quality_pct != null ? ` · качество ${it.quality_pct}%` : ""}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-display text-sm font-semibold tabular">{rub(it.total ?? 0)}</span>
+                  <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open === it.id && "rotate-90")} />
+                </button>
+                {open === it.id && (
+                  <dl className="space-y-1.5 border-t px-5 py-3 text-sm md:px-6">
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Выполнено</dt><dd className="tabular">{it.personal_volume} шт.</dd></div>
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Принято к оплате</dt><dd className="tabular">{it.accepted_units} шт.</dd></div>
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Качество за период</dt><dd className="tabular">{it.quality_pct != null ? `${it.quality_pct}%` : "нет оценки"}</dd></div>
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">За штуки</dt><dd className="tabular">{rub(it.pieces_pay ?? 0)}</dd></div>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Ставки</dt>
+                      <dd className="tabular">
+                        {it.full_units} шт. × {it.rate_base} ₽
+                        {it.lazy_units > 0 ? ` + ${it.lazy_units} шт. × ${it.rate_lazy} ₽ (налог на лень)` : ""}
+                      </dd>
+                    </div>
+                    {!!it.commission && <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Команда</dt><dd className="tabular">+{rub(it.commission)}</dd></div>}
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Бонусы</dt><dd className="tabular">+{rub(it.bonuses)}</dd></div>
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Штрафы</dt><dd className="tabular">{it.fine_units > 0 ? `−${it.fine_units} шт.` : "—"}</dd></div>
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Вычеты</dt><dd className="tabular">{it.deductions ? `−${rub(it.deductions)}` : "—"}</dd></div>
+                    <div className="flex justify-between gap-4 border-t pt-1.5 font-semibold"><dt>Итого</dt><dd className="tabular">{rub(it.total ?? 0)}</dd></div>
+                    <p className="pt-1 text-xs text-muted-foreground">{it.formula}. Выплата может быть ниже начисленного — штрафы, вычеты и налог на лень удерживаются здесь.</p>
+                  </dl>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {data && data.items.length === 0 && history.data?.items.length === 0 && (
         <div className="rounded-3xl bg-card p-6 shadow-lift">
           <p className="font-semibold">Пока пусто</p>
-          <p className="mt-1 text-sm text-muted-foreground">Здесь будут штрафы, бонусы и вычеты с причинами.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Здесь будут выплаты, штрафы, бонусы и вычеты с причинами.</p>
         </div>
       )}
       {data && data.items.length > 0 && (
-        <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
-          <ul className="divide-y">{data.items.map((tx) => <TxRow key={tx.id} tx={tx} />)}</ul>
+        <section className="space-y-3">
+          <h2 className="px-1 pt-2 text-sm font-semibold text-muted-foreground">История операций</h2>
+          <div className="flex gap-2 overflow-x-auto no-scrollbar">
+            {CATS.map((c) => (
+              <button key={c.id} onClick={() => setCat(c.id)}
+                      className={cn("press h-9 shrink-0 rounded-full px-4 text-sm font-semibold",
+                        cat === c.id ? "bg-primary text-primary-foreground" : "bg-card shadow-lift")}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+            {items.length === 0 ? (
+              <p className="p-5 text-sm text-muted-foreground">В этой категории записей нет.</p>
+            ) : (
+              <ul className="divide-y">{items.map((tx) => <TxRow key={tx.id} tx={tx} />)}</ul>
+            )}
+          </section>
         </section>
       )}
     </div>

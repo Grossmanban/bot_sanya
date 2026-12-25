@@ -394,6 +394,18 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
               {busy && busy !== "off" && <LoaderCircle className="animate-spin" />}
               {submitLabel()}
             </Button>
+            {/* 25.12 (ТЗ «Пешеходы» №12): запрос индивидуального разрешения доступен с любого дня, не только
+                когда лимит заполнен (кнопка после 409 осталась) — объём из формы подставляется в заявку */}
+            {mode === "create" && limit && (
+              <Button
+                size="lg"
+                variant="secondary"
+                className="press h-12 w-full rounded-2xl text-[15px] font-semibold"
+                onClick={() => setRequesting(true)}
+              >
+                Запросить разрешение
+              </Button>
+            )}
             {mode === "create" && (
               <Button
                 size="lg"
@@ -480,6 +492,7 @@ export function DayDetail({ day, user, pricing, locations, points, onChanged, on
 
       {limit && (
         <RequestSheet day={day} limit={limit} open={requesting} prefill={form.volume}
+                      points={points}
                       onClose={() => setRequesting(false)} onDone={onChanged} />
       )}
 

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, StrictInt
 from . import app_settings, export, media, pricing
 from . import permissions as perms
 from . import broadcasts, calllist, contacts, day_actual, events, finance, fund, fund_collections, fund_subscriptions, goals, groups, invites, lifecycle, networks, payouts, rates
-from . import achievements, analytics, assign, duels, ladder, limits, lp, polls, rating, recruiting
+from . import achievements, analytics, assign, duels, ladder, limits, lp, polls, rating, recruiting, shop, workchecks
 from . import history as candidate_history  # «history» inside the factory is the route of the employee's own history
 from . import alice, manuals, notify, ocr, pending, point_stats, products, profiles, reports, templates, training, violations, waves
 from . import services as svc
@@ -56,9 +56,32 @@ class KeyOnly(BaseModel):
     idempotency_key: str
 
 
+# 25.12 (ТЗ «Пешеходы» №10): подтверждение черновика замера (user_id/units/kind — исправить сомнительное)
+class WorkCheckConfirm(BaseModel):
+    user_id: int | None = None
+    units: int | None = None
+    kind: str | None = None
+    note: str | None = None
+    idempotency_key: str
+
+
+# правка записанного замера — новой строкой (supersedes_id), старая остаётся в истории
+class WorkCheckCorrect(BaseModel):
+    units: int
+    kind: str | None = None
+    note: str | None = None
+    idempotency_key: str
+
+
 class RefreshBody(BaseModel):
     """18.12: «Разослать просьбу обновить» — without ids to everyone who can still be asked, with ids — to the chosen."""
     ids: list[int] | None = Field(default=None, max_length=300)
+    idempotency_key: str
+
+
+class ArchiveBody(BaseModel):
+    """25.12 (ТЗ «Пешеходы» №3): «В архив» вместо удаления — the reason is required (В2)."""
+    reason: str = Field(min_length=1, max_length=500)
     idempotency_key: str
 
 
@@ -66,6 +89,8 @@ class LimitRequestBody(BaseModel):
     date: str
     volume: int
     comment: str | None = None
+    # 25.12 (ТЗ «Пешеходы» №12): точка обязательна, когда включена настройка limit_request_point
+    point: str | None = None
     idempotency_key: str
 
 
@@ -354,6 +379,12 @@ class ContactsBody(BaseModel):
     idempotency_key: str
 
 
+class ContactRequestBody(BaseModel):
+    """25.12 (ТЗ «Пешеходы» №16): «Запросить замену номера» из карточки человека."""
+    reason: str | None = None
+    idempotency_key: str
+
+
 class CallDay(BaseModel):
     day: str
     contact_id: int | None = None  # the number rung
@@ -413,6 +444,29 @@ class PayoutCommit(PayoutPreview):
     # 08.12: уведомление о выплате после фиксации (оба по умолчанию включены)
     notify: bool = True
     notify_all: bool = True
+    # 25.12 (ТЗ «Пешеходы» №15): user_id → total of the last confirmed preview; a drift → 409 calc_changed
+    expected: dict[str, int] | None = None
+
+
+class PayoutDraftPut(BaseModel):
+    # 25.12 (ТЗ «Пешеходы» №15): autosave of the wizard; revision 0 — create, then the server's number
+    revision: int
+    state: dict
+
+
+class PayoutMark(BaseModel):
+    # 25.12 (ТЗ «Пешеходы» №15): ручная отметка «Выплачено»; amount None — вся оставшаяся сумма строки
+    item_id: int
+    amount: int | None = None
+    comment: str | None = None
+    idempotency_key: str
+
+
+class PayoutUnmark(BaseModel):
+    item_id: int
+    mark_id: int | None = None  # None — все живые отметки строки
+    comment: str | None = None
+    idempotency_key: str
 
 
 class EventBody(BaseModel):
@@ -1144,6 +1198,11 @@ class ResetUserBody(BaseModel):
     idempotency_key: str
 
 
+class LazyPreviewBody(BaseModel):
+    """25.12 (ТЗ «Пешеходы» №7): расчёт конвертации копилки налога на лень — только предпросмотр."""
+    user_id: int
+
+
 class RejectBody(BaseModel):
     reason: str | None = None
     idempotency_key: str
@@ -1431,6 +1490,10 @@ class SubscriptionCreate(BaseModel):
     fund_percent: StrictInt | None = None
     network_id: int | None = None
     audience: list[int] | None = None
+    price_kind: str = "rub"        # 25.12 (ТЗ «Пешеходы» №11): rub | units | dynamic
+    price_units: StrictInt | None = None
+    market_price: StrictInt | None = None
+    shop: bool = False
     idempotency_key: str
 
 
@@ -1457,6 +1520,10 @@ class SubscriptionPatch(BaseModel):
     fund_percent: StrictInt | None = None
     network_id: int | None = None
     audience: list[int] | None = None
+    price_kind: str | None = None  # 25.12 (ТЗ «Пешеходы» №11)
+    price_units: StrictInt | None = None
+    market_price: StrictInt | None = None
+    shop: bool | None = None
     idempotency_key: str
 
 
@@ -1495,6 +1562,27 @@ class SubscriptionAutoRenew(BaseModel):
 
 class SubscriptionPause(BaseModel):
     reason: str | None = None
+    idempotency_key: str
+
+
+# 25.12 (ТЗ «Пешеходы» №11): внутренний магазин — начисление единиц и корректировки
+class ShopAccrualItem(BaseModel):
+    user_id: int
+    units: StrictInt
+
+
+class ShopAccrual(BaseModel):
+    date_from: str
+    date_to: str
+    items: list[ShopAccrualItem]
+    proof_media: list[str] | None = None
+    note: str | None = None
+    idempotency_key: str
+
+
+class ShopCorrect(BaseModel):
+    units: StrictInt
+    note: str | None = None
     idempotency_key: str
 
 
@@ -1704,7 +1792,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                     "updated": bool(application.get("updated_at")
                                                     and application["updated_at"] > application["created_at"]),
                                     # 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire; who refused
-                                    "refresh": recruiting.refresh_view(application),
+                                    "refresh": recruiting.refresh_view(conn, application),
                                     "reject_side": application.get("reject_side")}
                     if application else None}
         return {
@@ -2213,7 +2301,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/me/contacts")
     async def my_contacts(user: dict = Depends(current_user)):
-        return contacts.view(conn, user)
+        # 25.12 (№16): сотрудник открыл форму контактов (из уведомления или плашки) — активная заявка
+        # на замену номера переходит «Отправлен» → «Ждёт номер»
+        return contacts.view(conn, user, seen=True)
 
     @api.post("/me/contacts")
     async def submit_my_contacts(body: ContactsBody, user: dict = Depends(current_user)):
@@ -2350,6 +2440,17 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         summary = {**finance.employee_summary(conn, user["id"]), **payouts.employee_view(conn, user["id"], today_local())}
         return {"summary": summary, "items": [finance.for_employee(t) for t in items]}
 
+    @api.get("/me/payouts")
+    async def my_payouts(user: dict = Depends(current_user)):
+        """25.12 (ТЗ «Пешеходы» №13): история выплат сотрудника с разбивкой и суммы «заработано / выплачено /
+        к выплате». Старые выплаты — строго по сохранённым значениям, ничего не пересчитывается (§23 п. 17)."""
+        return payouts.employee_payouts(conn, user["id"])
+
+    @api.get("/me/payouts/{item_id}")
+    async def my_payout(item_id: int, user: dict = Depends(current_user)):
+        """25.12 (№13): карточка выплаты с расчётом — та же разбивка плюс ставки и формула."""
+        return payouts.employee_payout(conn, user["id"], item_id)
+
     # ------------------------------------------------------------ schedule
 
     @api.get("/schedule/week")
@@ -2395,7 +2496,7 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     @api.post("/limit-requests")
     async def limit_request(body: LimitRequestBody, user: dict = Depends(current_user)):
         row, changed = limits.create_request(conn, user, svc.parse_date(body.date), body.volume, body.comment,
-                                             body.idempotency_key)
+                                             body.idempotency_key, point=body.point)
         if changed:
             notifier.spawn(notifier.limit_request_new(row))
         return {"request": limits.public_request(row), "changed": changed}
@@ -2620,6 +2721,64 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                                                 [r.model_dump() for r in body.rows], body.idempotency_key)
         return {"weeks": weeks, "changed": changed}
 
+    # ---------------------------------------------------- 25.12 (ТЗ «Пешеходы» №10): «Замеры» по скриншотам
+
+    @api.post("/admin/work-checks")
+    async def admin_workcheck_upload(request: Request, user_id: int | None = None, shift_id: int | None = None,
+                                     measured_at: str | None = None, confirm: bool = False,
+                                     admin: dict = Depends(staff("work_checks"))):
+        """Промежуточный замер по скриншоту (тренер/инструктор — свои люди, право work_checks). Картинка —
+        сырым телом, параметры в query (как у отчётов смен и OCR ведомости); распознанное кладётся в
+        черновик (status draft) — запись происходит только после /confirm. Повтор того же файла по этой
+        смене — 409 duplicate."""
+        data, ext = await read_photo(request, required=True)
+        if user_id is not None:
+            require(admin, "work_checks", user_id)
+        file_id = await notifier.store_photo(admin["telegram_id"], data, ext,
+                                             f"📷 Замер от {now_local():%d.%m %H:%M}")
+        return await workchecks.upload(conn, admin, data, media.TYPES[ext], file_id,
+                                       user_id, shift_id, measured_at, confirm)
+
+    @api.get("/admin/work-checks")
+    async def admin_workchecks_day(day: str | None = None, user_id: int | None = None,
+                                   admin: dict = Depends(staff("work_checks"))):
+        """Замеры за день (по умолчанию сегодня) + статистика по людям и командный результат day_actuals;
+        тренер/инструктор видят своих (allowed_ids)."""
+        if user_id is not None:
+            require(admin, "work_checks", user_id)
+        return workchecks.day_list(conn, svc.parse_date(day) if day else today_local(),
+                                   visible_ids(admin, "work_checks"), user_id)
+
+    @api.get("/admin/work-checks/{user_id}/history")
+    async def admin_workchecks_history(user_id: int, admin: dict = Depends(staff("work_checks"))):
+        require(admin, "work_checks", user_id)
+        return workchecks.history(conn, user_id)
+
+    @api.post("/admin/work-checks/{check_id}/confirm")
+    async def admin_workcheck_confirm(check_id: int, body: WorkCheckConfirm, admin: dict = Depends(staff("work_checks"))):
+        out = workchecks.confirm(conn, admin, check_id, body.user_id, body.units, body.kind, body.note,
+                                 body.idempotency_key)
+        return out
+
+    @api.post("/admin/work-checks/{check_id}/correct")
+    async def admin_workcheck_correct(check_id: int, body: WorkCheckCorrect, admin: dict = Depends(staff("work_checks"))):
+        return workchecks.correct(conn, admin, check_id, body.units, body.kind, body.note, body.idempotency_key)
+
+    @api.post("/admin/work-checks/{check_id}/discard")
+    async def admin_workcheck_discard(check_id: int, body: KeyOnly, admin: dict = Depends(staff("work_checks"))):
+        return workchecks.discard(conn, admin, check_id, body.idempotency_key)
+
+    @api.get("/media/workcheck/{check_id}")
+    async def workcheck_photo(check_id: int, exp: int, sig: str):
+        if not media.verify(check_id, exp, sig, "workcheck"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        row = conn.execute("SELECT photo_media_id FROM work_checks WHERE id = ?", (check_id,)).fetchone()
+        found = await notifier.fetch_photo(row["photo_media_id"]) if row and row["photo_media_id"] else None
+        if found is None:
+            raise svc.ServiceError("Фото недоступно", 404, "not_found")
+        data, mime = found
+        return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+
     # ---------------------------------------------------------------- 01.12 LADDER achievements (этап 4)
 
     @api.get("/admin/achievements")
@@ -2802,6 +2961,34 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         """11.12: «Показывать объём прошлых дней» — the schedule shows this person the accepted fact against the
         day limit on past days («Сделано 430 из 400»). Display only; booking rules are untouched."""
         user = svc.set_limits_history(conn, admin, user_id, body.on, body.idempotency_key)
+        return {"user": public_user(user)}
+
+    # ---------------------------------------------------------------- 25.12 (ТЗ «Пешеходы» №6): username tools
+
+    @api.post("/admin/team/{user_id}/refresh-username")
+    async def admin_refresh_username(user_id: int, body: KeyOnly, admin: dict = Depends(staff("profiles"))):
+        """25.12 (ТЗ «Пешеходы» №6): «Обновить юзернейм» — Telegram переспрашивается здесь (get_chat):
+        у кого давно не открывался Mini App, там хранится устаревшее значение. Право «Профили»."""
+        from aiogram.exceptions import TelegramAPIError
+
+        user = svc.get_user(conn, user_id)
+        if user is None:
+            raise svc.ServiceError("Пользователь не найден", 404, "not_found")
+        try:
+            chat = await notifier.bot.get_chat(user["telegram_id"])
+            fetched = (chat.username or None) if chat else None
+        except (TelegramAPIError, ValueError):
+            raise svc.ServiceError(
+                "Telegram не отдал данные: бот ещё не писал этому сотруднику — откройте профиль по ID",
+                409, "no_chat")
+        user, changed = svc.refresh_username(conn, admin, user_id, fetched, body.idempotency_key)
+        return {"user": public_user(user), "changed": changed}
+
+    @api.post("/admin/team/{user_id}/remind-username")
+    async def admin_remind_username(user_id: int, body: KeyOnly, admin: dict = Depends(staff("profiles"))):
+        """25.12 (ТЗ «Пешеходы» №6): «Напомнить про username» — как задать и зачем; журнал помечает попытку."""
+        user = svc.remind_username(conn, admin, user_id, body.idempotency_key)
+        notifier.spawn(notifier.username_reminder(user))
         return {"user": public_user(user)}
 
     @api.post("/admin/team/{user_id}/hide")
@@ -3101,6 +3288,17 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         row = conn.execute("SELECT media_file_id, media_kind FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
         return await media_response(row["media_file_id"] if row else None, row["media_kind"] if row else None)
 
+    @api.get("/media/draft/{object_id}")
+    async def draft_media(object_id: int, exp: int, sig: str, admin: dict = Depends(admin_user)):
+        """The payout wizard's photo from the server draft (ТЗ №15) — a blob in the database, a signed link
+        like the other media."""
+        if not media.verify(object_id, exp, sig, kind="draft"):
+            raise svc.ServiceError("Ссылка устарела", 403, "bad_link")
+        row = conn.execute("SELECT data, mime FROM payout_draft_files WHERE id = ?", (object_id,)).fetchone()
+        if row is None:
+            raise svc.ServiceError("Фото не найдено", 404, "not_found")
+        return Response(row["data"], media_type=row["mime"], headers={"Cache-Control": "private, max-age=3600"})
+
     async def media_response(file_id: str | None, kind: str | None):
         if file_id and kind == "video":
             path = await notifier.fetch_video(file_id)
@@ -3214,6 +3412,8 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
         unmarked = [{"user_id": u["id"], "name": svc.full_name(u), "username": u["username"], "telegram_id": u["telegram_id"],
                      "network": nets.get(u["network_id"]), "unit_rate": violations._rate(conn, u["id"]),
+                     # 25.12 (ТЗ «Пешеходы» №14): the repeat hint in the fine form — a text, nothing automatic
+                     "repeat_hint": violations.repeat_hint(conn, u["id"], "unmarked"),
                      "violation": violation_of(u)}
                     for u in pending.unmarked(conn, admin, d, with_violations=True)]
         can_fine, fine_note = violations.fine_window(d, today)
@@ -3346,6 +3546,19 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         tolerance = app_settings.get_all(conn)["analytics_tolerance_hours"]
         return analytics.team(conn, visible_ids(admin, "analytics"), svc.parse_date(date_from),
                               svc.parse_date(date_to), tolerance, show_blocked)
+
+    @api.get("/admin/analytics/efficiency")
+    async def analytics_efficiency(date_from: str = Query(..., alias="from"), date_to: str = Query(..., alias="to"),
+                                   show_blocked: bool = False, admin: dict = Depends(staff("analytics"))):
+        """25.12 (ТЗ «Пешеходы» №2): слой оценки эффективности — только расчёт и рекомендации, статусы LADDER
+        и деньги не трогает (§23 п.16). Личная цель с поправкой на выданное; снимок настроек, команда, люди
+        (по оценке), точки, тренеры/инструкторы, кандидаты, сравнение с PRIME."""
+        values = app_settings.get_all(conn)
+        cfg = {"norm_uph": values["eff_norm_uph"], "low_pct": values["eff_low_pct"],
+               "high_pct": values["eff_high_pct"], "weight_fulfillment": values["eff_weight_fulfillment"],
+               "weight_uph": values["eff_weight_uph"], "weight_quality": values["eff_weight_quality"]}
+        return analytics.efficiency(conn, visible_ids(admin, "analytics"), svc.parse_date(date_from),
+                                    svc.parse_date(date_to), values["analytics_tolerance_hours"], cfg, show_blocked)
 
     @api.get("/admin/analytics/requests")
     async def analytics_requests(date_from: str = Query(..., alias="from"), date_to: str = Query(..., alias="to"),
@@ -3498,6 +3711,19 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
     async def admin_set_norm(user_id: int, body: NormBody, admin: dict = Depends(staff("review"))):
         return {"user": public_user(violations.set_norm(conn, admin, user_id, body.norm, body.idempotency_key))}
 
+    @api.get("/admin/violations/summary/{user_id}")
+    async def admin_violations_summary(user_id: int, admin: dict = Depends(staff("review"))):
+        """25.12 (ТЗ «Пешеходы» №14): the repeats by category for the «Дисциплина» block of the person's card —
+        counters only, the fine stays the human's decision."""
+        target = svc.get_user(conn, user_id)
+        if target is None:
+            raise svc.ServiceError("Сотрудник не найден", 404, "not_found")
+        if not perms.can(admin, "review", target):
+            raise svc.ServiceError("Нет прав на этого сотрудника", 403, "forbidden")
+        cfg = app_settings.get_all(conn)
+        return {"summary": violations.history_summary(conn, user_id, cfg["repeat_window_days"]),
+                "window_days": cfg["repeat_window_days"], "titles": violations.CATEGORY_TITLES}
+
     @api.post("/admin/violations/scan")
     async def admin_violations_scan(admin: dict = Depends(staff("settings"))):
         """Check the last finished week right now (the Monday job does the same; repeats create nothing)."""
@@ -3570,7 +3796,9 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                "can_manage": lifecycle.can_manage(conn, admin, "event", e),
                "entries": [{"id": x["id"], "user_id": x["user_id"], "value": x["value"], "status": x["status"],
                             "annulled": bool(x["annulled_at"]), "reason": x["reason"]}
-                           for x in events.entries(conn, e["id"]) if x["status"] == "confirmed"]}
+                           for x in events.entries(conn, e["id"]) if x["status"] == "confirmed"],
+               # 25.12 (ТЗ «Пешеходы» №10): замеры, привязанные к событию, — рядом с его статистикой
+               "work_checks": workchecks.event_checks(conn, e["id"])}
         # 10.12: for whom the event is — the chosen people by name, for the card and the «Повторить» form
         chosen = events.audience_ids(e)
         if chosen:
@@ -4085,6 +4313,28 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         contacts.admin_save(conn, admin, user_id, {"contacts": [c.model_dump() for c in body.contacts]}, body.idempotency_key)
         return await admin_user_contacts(user_id, admin)
 
+    # ------------------------------------------------- 25.12 (ТЗ «Пешеходы» №16): запрос замены номера
+
+    @api.post("/admin/team/{user_id}/contact-request")
+    async def admin_contact_request(user_id: int, body: ContactRequestBody, admin: dict = Depends(staff("contacts"))):
+        """«Запросить замену номера»: сотрудник получает уведомление и указывает актуальный номер; активная
+        заявка одна (409 already_requested). Право «contacts» — по своим людям, как в подтверждении заявок."""
+        row, created = contacts.create_replacement(conn, admin, user_id, body.reason, body.idempotency_key)
+        if created:
+            notifier.spawn(notifier.contact_replacement_requested(svc.get_user(conn, user_id), row["reason"]))
+        return {"request": contacts.request_view(conn, row)}
+
+    @api.get("/admin/team/{user_id}/contact-requests")
+    async def admin_contact_requests(user_id: int, admin: dict = Depends(staff("contacts"))):
+        """История запросов замены номера: кто, когда, причина, исход."""
+        contacts._target_of(conn, admin, user_id)
+        return {"items": contacts.replacement_history(conn, user_id)}
+
+    @api.post("/admin/contact-requests/{request_id}/cancel")
+    async def admin_contact_request_cancel(request_id: int, body: KeyOnly, admin: dict = Depends(staff("contacts"))):
+        row, _ = contacts.cancel_replacement(conn, admin, request_id, body.idempotency_key)
+        return {"request": contacts.request_view(conn, row)}
+
     def call_list_view(admin: dict, d: date) -> dict:
         view = calllist.day_view(conn, admin, d)
         nets = networks.names(conn)
@@ -4215,8 +4465,45 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         chosen, counts = recruiting.send_refresh(conn, admin, body.ids, body.idempotency_key)
         sent = 0
         for a in chosen:
-            sent += bool(await notifier.refresh_request(a))
-        return {"sent": sent, "counts": counts}
+            ok = bool(await notifier.refresh_request(a))
+            # 25.12 (ТЗ «Пешеходы» №3): what Telegram said about the send stays on the application and in the cycle
+            recruiting.refresh_delivered_mark(conn, a["id"], ok)
+            sent += int(ok)
+        return {"sent": sent, "counts": recruiting.refresh_counts(conn)}
+
+    @api.post("/admin/onboarding/refresh/resend")
+    async def admin_refresh_resend(body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+        """25.12 (ТЗ «Пешеходы» №3): «Повторить недоставленным» — the same request goes out again; the timers of the
+        answer stay as they are («заблокировал бота» Telegram достоверно не сообщает)."""
+        chosen = recruiting.refresh_resend(conn, admin, body.idempotency_key)
+        sent = 0
+        for a in chosen:
+            ok = bool(await notifier.refresh_request(a))
+            recruiting.refresh_delivered_mark(conn, a["id"], ok)
+            sent += int(ok)
+        return {"sent": sent, "counts": recruiting.refresh_counts(conn)}
+
+    @api.post("/admin/onboarding/{app_id}/refresh-remind")
+    async def admin_refresh_remind(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+        """25.12 (ТЗ «Пешеходы» №8): «Напомнить ещё» — a manual reminder for a pending request: the counter goes up,
+        the overdue timer is pushed; the fact of the actualization (refreshed_at) never moves."""
+        a = recruiting.refresh_remind(conn, admin, app_id, body.idempotency_key)
+        ok = bool(await notifier.refresh_reminder(a))
+        recruiting.refresh_delivered_mark(conn, app_id, ok)
+        return app_out(app_id)
+
+    @api.post("/admin/onboarding/{app_id}/archive")
+    async def admin_application_archive(app_id: int, body: ArchiveBody, admin: dict = Depends(staff("registrations"))):
+        """25.12 (ТЗ «Пешеходы» №3, решение §23 п. 6): «В архив» вместо удаления — причина обязательна, история,
+        аккаунт и выплаты остаются целыми."""
+        recruiting.archive(conn, admin, app_id, body.reason, body.idempotency_key)
+        return app_out(app_id)
+
+    @api.post("/admin/onboarding/{app_id}/restore")
+    async def admin_application_restore(app_id: int, body: KeyOnly, admin: dict = Depends(staff("registrations"))):
+        """25.12 (ТЗ «Пешеходы» №3): «Вернуть из архива» — the questionnaire comes back to its own list."""
+        recruiting.restore(conn, admin, app_id, body.idempotency_key)
+        return app_out(app_id)
 
     @api.get("/admin/onboarding/{app_id}/trainer-preview")
     async def admin_trainer_preview(app_id: int, trainer_id: int, _: dict = Depends(staff("training_assign"))):
@@ -4487,10 +4774,20 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
                   if u["status"] == "approved" and u["account_state"] == "active" and not u["hidden_at"]
                   and u["id"] != user["id"]]
         return {"items": [application_out(a) for a in training.my_candidates(conn, user)], "trainers": people,
-                "points": [p["name"] for p in svc.list_points(conn)]}
+                "points": [p["name"] for p in svc.list_points(conn)],
+                # 25.12 (ТЗ «Пешеходы» №17): «Начать обучение» goes at once, without a request to the admins
+                "autostart": perms.can(user, "training_autostart")}
 
     @api.post("/training/{app_id}/request")
     async def my_training_request(app_id: int, body: TrainingRequestBody, user: dict = Depends(trainer_user)):
+        # 25.12 (ТЗ «Пешеходы» №17): with the personal right «Начинать обучение без согласования» the start is not
+        # a request — the training begins at once; the owners and the admins get an informational notice
+        if body.kind == "start" and perms.can(user, "training_autostart"):
+            a, changed = training.start_own(conn, user, app_id, body.idempotency_key)
+            if changed:
+                notifier.spawn(notifier.internship_started(a))
+                notifier.spawn(notifier.training_autostart(user, a))
+            return {"request": None, "started": changed, **app_out(app_id)}
         req, created = training.create_request(conn, user, app_id, body.kind, body.reason,
                                                body.model_dump(include={"date", "time", "location", "trainer_id", "note"}),
                                                body.idempotency_key)
@@ -4852,8 +5149,12 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         # 12.12: the wizard lists the whole active team — also the people with nothing in the period
         rows = payouts.calculate(conn, d_from, d_to, rates, body.network_id, amounts, included, body.show_blocked,
                                  everyone=True)
+        s = app_settings.get_all(conn)
         return {"rows": [{k: v for k, v in r.items() if k != "tx_ids"} for r in rows], "rates": rates.as_dict(),
-                "summary": payouts.summary(conn, rows, d_from, d_to, body.network_id)}
+                "summary": payouts.summary(conn, rows, d_from, d_to, body.network_id),
+                # 25.12 (№1): параметры правила v3 — для формулы налога в мастере (множитель)
+                "lazy_rule": {"enabled": s["lazy_shortfall_tax"], "allowance_pct": s["lazy_allowance_pct"],
+                              "multiplier": s["lazy_tax_multiplier"]}}
 
     @api.post("/admin/payouts/notice-preview")
     async def admin_payout_notice_preview(body: PayoutPreview, _: dict = Depends(staff("money"))):
@@ -4887,14 +5188,41 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.get("/admin/lazy-history")
     async def admin_lazy_history(user_id: int, owner: dict = Depends(staff("money"))):
-        """09.12: история налога на лень человека с причинами — цифры запроса/выдачи команды и личного плана/факта."""
+        """09.12: история налога на лень человека с причинами — цифры запроса/выдачи команды и личного плана/факта.
+        25.12 (№1): для дней правила v3 — личная цель, недобор, % недобора, допуск, кратность и единицы налога;
+        рядом параметры правила v3 (для формулы в интерфейсе)."""
         from .rates import Book
 
         book = Book.load(conn)
         threshold = book.user_rates(user_id)["lazy_threshold"]
+        s = app_settings.get_all(conn)
         return {"user_id": user_id, "threshold": threshold,
                 "pool": payouts.lazy_pool(conn, user_id, threshold, today_local()),
-                "days": payouts.lazy_history(conn, user_id, threshold)}
+                "days": payouts.lazy_history(conn, user_id, threshold),
+                "rule_v3": {"enabled": s["lazy_shortfall_tax"],
+                            "since": app_settings.get_raw(conn, "lazy_rule_v3_since"),
+                            "allowance_pct": s["lazy_allowance_pct"],
+                            "multiplier": s["lazy_tax_multiplier"]}}
+
+    @api.post("/admin/lazy-pool/convert/preview")
+    async def admin_lazy_convert_preview(body: LazyPreviewBody, owner: dict = Depends(staff("money"))):
+        """25.12 (№7): предпросмотр конвертации копилки налога на лень в штрафные единицы — только расчёт."""
+        return payouts.lazy_convert_preview(conn, owner, body.user_id)
+
+    @api.post("/admin/lazy-pool/convert")
+    async def admin_lazy_convert(body: ResetUserBody, owner: dict = Depends(staff("money"))):
+        """25.12 (№7): конвертация по подтверждении — списывает единицы из копилки (lazy_writes) и создаёт
+        штрафные единицы (finance.record_fine, ставка заморожена). Отдельная операция: правка или аннулирование
+        выплаты её не откатывает. Сотруднику — уведомление в штуках, без рублей."""
+        result = payouts.lazy_convert(conn, owner, body.user_id, body.idempotency_key)
+        user = svc.get_user(conn, body.user_id)
+        notifier.spawn(notifier.lazy_converted(user, result["pool_units"], result["fine_units"]))
+        return {"conversion": result}
+
+    @api.get("/admin/lazy-conversions")
+    async def admin_lazy_conversions(user_id: int, owner: dict = Depends(staff("money"))):
+        """25.12 (№7): история конвертаций копилки человека — что списано, во что превращено, кто и когда."""
+        return {"items": payouts.lazy_conversions(conn, user_id)}
 
     async def fund_sync(scope: dict | None) -> None:
         """Сверка фонда после действия (промпт №2, 6.5): отдельный вызов после основной транзакции;
@@ -4909,14 +5237,18 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
 
     @api.post("/admin/payouts")
     async def admin_payout_commit(body: PayoutCommit, owner: dict = Depends(staff("money"))):
+        expected = ({int(uid): rub for uid, rub in body.expected.items()}
+                    if body.expected is not None else None)  # 25.12 (ТЗ №15): финальная сверка расчёта
         batch = payouts.commit(conn, owner, body.title, svc.parse_date(body.date_from), svc.parse_date(body.date_to),
                                payouts.Rates.from_dict(body.rates.model_dump()), body.network_id,
                                [c.model_dump() for c in body.choices], body.proof, body.deduction_proof,
-                               body.idempotency_key)
+                               body.idempotency_key, expected)
         if not batch.get("repeated"):  # a repeated tap gets the same payout and sends nothing again
             await fund_sync({"batch": batch["id"]})
             notifier.spawn(notifier.payout_committed(batch, owner))
-            if body.notify:  # 08.12: «Сообщение от администратора» — обычная рассылка с квитанциями
+            # 25.12 (ТЗ №15): «Сообщение от администратора» — текст-шаблон payout_commit_notice; сама отправка
+            # выключается настройкой, по умолчанию включена (как было)
+            if body.notify and app_settings.get_all(conn)["payout_commit_notice_enabled"]:
                 notice = payouts.commit_notice(conn, owner, batch, body.notify_all)
                 if notice:
                     row, recipients = notice
@@ -4973,6 +5305,29 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         return {"items": payouts.history(conn), "rates": pricing.current(), "ocr": ocr.configured(),
                 "ocr_budget": ocr.budget(conn) if ocr.configured() else None}
 
+    # ------------------------------------------------------------ черновик мастера выплат (ТЗ «Пешеходы» №15)
+    # (before /admin/payouts/{batch_id} — «draft» is not a batch id)
+
+    @api.get("/admin/payouts/draft")
+    async def admin_payout_draft_get(_: dict = Depends(staff("money"))):
+        return {"draft": payouts.draft_get(conn, _["id"])}
+
+    @api.put("/admin/payouts/draft")
+    async def admin_payout_draft_put(body: PayoutDraftPut, admin: dict = Depends(staff("money"))):
+        """Автосохранение мастера: состояние на сервере переживает закрытие вкладки и перезапуск;
+        устаревшая ревизия — 409 stale_revision, две вкладки не затирают друг друга."""
+        return payouts.draft_put(conn, admin, body.revision, body.state)
+
+    @api.delete("/admin/payouts/draft")
+    async def admin_payout_draft_delete(admin: dict = Depends(staff("money"))):
+        return payouts.draft_delete(conn, admin)
+
+    @api.post("/admin/payouts/draft/photo")
+    async def admin_payout_draft_photo(request: Request, admin: dict = Depends(staff("money"))):
+        """Фото ведомости в черновик: в БД (ocr._cache живёт только в памяти процесса); ид-шаблон в состояние."""
+        data, ext = await read_photo(request, required=True)
+        return payouts.draft_photo_save(conn, admin, data, "image/jpeg" if ext == "jpg" else f"image/{ext}")
+
     @api.post("/admin/payouts/parse-photo")
     async def admin_payout_parse_photo(request: Request, network_id: int | None = None, confirm: bool = False,
                                        fresh: bool = False, owner: dict = Depends(staff("money"))):
@@ -5009,6 +5364,26 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if not ok:
             raise svc.ServiceError("Не удалось отправить файл. Напишите боту /start", 502, "send_failed")
         return {"ok": True}
+
+    # ------------------------------------------------------------ «Переводы» и отметки «Выплачено» (ТЗ №15, §23 п. 12–13)
+
+    @api.get("/admin/payouts/{batch_id}/transfers")
+    async def admin_payout_transfers(batch_id: int, _: dict = Depends(staff("money"))):
+        """Экран «Переводы»: строки с отметками, группы по банкам и прогресс. Отметки расчёт не меняют."""
+        return payouts.transfers(conn, batch_id)
+
+    @api.post("/admin/payouts/{batch_id}/mark")
+    async def admin_payout_mark(batch_id: int, body: PayoutMark, admin: dict = Depends(staff("money"))):
+        """«Выплачено» — ручное подтверждение владельца (банковской интеграции нет); частичная отметка
+        — сумма меньше строки; сумма отметок строки не больше самой строки (422 overpay)."""
+        return payouts.mark_paid(conn, admin, batch_id, body.item_id, body.amount, body.comment,
+                                 body.idempotency_key)
+
+    @api.post("/admin/payouts/{batch_id}/unmark")
+    async def admin_payout_unmark(batch_id: int, body: PayoutUnmark, admin: dict = Depends(staff("money"))):
+        """Снять отметку — всегда; в историю пишутся кто/когда и комментарий (необязателен)."""
+        return payouts.unmark_paid(conn, admin, batch_id, body.item_id, body.mark_id, body.comment,
+                                   body.idempotency_key)
 
     # ------------------------------------------------------------ the day's global actual (ТЗ 3.5, owners)
 
@@ -5714,6 +6089,67 @@ def create_app(conn: sqlite3.Connection, notifier: Notifier, bot_username: str |
         if not 1 <= index <= len(files):
             raise svc.ServiceError("Файл не найден", 404, "not_found")
         return await media_response(files[index - 1], "photo")
+
+    # ------------------------------------------------------------ магазин (25.12, ТЗ «Пешеходы» №11)
+
+    @api.get("/shop/my")
+    async def shop_my(user: dict = Depends(current_user)):
+        """Баланс, история начислений и покупок со снимками цены (вкладка «Магазин»)."""
+        return shop.my_units(conn, user)
+
+    @api.get("/shop")
+    async def shop_catalog(user: dict = Depends(current_user)):
+        return shop.catalog(conn, user)
+
+    @api.get("/shop/{subscription_id}")
+    async def shop_card(subscription_id: int, user: dict = Depends(current_user)):
+        return shop.card(conn, user, subscription_id)
+
+    @api.post("/shop/{subscription_id}/buy")
+    async def shop_buy(subscription_id: int, body: KeyOnly, user: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        result = shop.buy(conn, user, subscription_id, body.idempotency_key)
+        if not was_seen and result["period_id"]:
+            s = fund_subscriptions._get(conn, subscription_id)
+            p = fund_subscriptions._period(conn, result["period_id"])
+            notifier.spawn(notifier.shop_purchased(s, user, p, p["units_price"] or 0))
+            if p["status"] == "awaiting_activation":
+                fund_subscriptions._notify_delivery(conn, notifier, s, user, p)
+        return result["card"]
+
+    @api.get("/admin/shop/accrual/preview")
+    async def shop_accrual_preview(date_from: str, date_to: str, admin: dict = Depends(current_user)):
+        return shop.accrual_preview(conn, admin, date_from, date_to)
+
+    @api.post("/admin/shop/accrual")
+    async def shop_accrual(body: ShopAccrual, admin: dict = Depends(current_user)):
+        items = [i.model_dump() for i in body.items]
+        was_seen = svc._seen(conn, body.idempotency_key)
+        result = shop.accrue(conn, admin, body.date_from, body.date_to, items, body.proof_media, body.note,
+                             body.idempotency_key)
+        if not was_seen:
+            for i in items:
+                if i["units"] > 0:
+                    user = svc.get_user(conn, i["user_id"])
+                    if user is not None:
+                        notifier.spawn(notifier.shop_accrued(user, i["units"], body.date_from, body.date_to))
+        return result
+
+    @api.post("/admin/shop/accruals/{accrual_id}/correct")
+    async def shop_accrual_correct(accrual_id: int, body: ShopCorrect, admin: dict = Depends(current_user)):
+        was_seen = svc._seen(conn, body.idempotency_key)
+        result = shop.correct(conn, admin, accrual_id, body.units, body.note, body.idempotency_key)
+        if not was_seen:
+            parent = fund._get(conn, "shop_accruals", accrual_id, "Начисление")
+            user = svc.get_user(conn, parent["user_id"])
+            if user is not None:
+                notifier.spawn(notifier.shop_corrected(user, body.units, body.note))
+        return result
+
+    @api.get("/admin/shop/accruals")
+    async def shop_accruals(limit: int = 50, offset: int = 0, user_id: int | None = None,
+                            admin: dict = Depends(current_user)):
+        return shop.accruals_view(conn, admin, limit, offset, user_id)
 
     @api.get("/media/fund-expense/{expense_id}/{index}")
     async def fund_expense_photo(expense_id: int, index: int, exp: int, sig: str,

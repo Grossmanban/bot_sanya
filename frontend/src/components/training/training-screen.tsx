@@ -53,17 +53,25 @@ function Candidates() {
   if (!data) return <Skeleton className="h-64 rounded-3xl" />;
   return (
     <div className="space-y-4">
+      {/* 25.12 (ТЗ «Пешеходы» №17): with the personal right «Начинать обучение без согласования» the start is not a request */}
       <p className="text-sm text-muted-foreground">
         Ваши кандидаты. Дату и время обучения вы назначаете и меняете сами — кандидат и владелец получат уведомление.
-        Отменить обучение можно сразу, с причиной. Начать обучение, отказ и передачу другому тренеру — запросом:
-        решает администратор. После одобрения «Начать обучение» кандидату открывается приложение и сразу начинается
-        стажировка. Сверху — те, у кого дату подтвердили и вы, и кандидат.
+        Отменить обучение можно сразу, с причиной.{" "}
+        {data.autostart ? (
+          <>Начать обучение вы можете сразу — у вас есть право «Начинать обучение без согласования»: кандидату
+          открывается приложение и сразу начинается стажировка, владельцу и администраторам уходит уведомление.
+          Отказ и передачу другому тренеру — запросом: решает администратор.</>
+        ) : (
+          <>Начать обучение, отказ и передачу другому тренеру — запросом: решает администратор. После одобрения
+          «Начать обучение» кандидату открывается приложение и сразу начинается стажировка.</>
+        )}{" "}
+        Сверху — те, у кого дату подтвердили и вы, и кандидат.
       </p>
       {data.items.length === 0 ? (
         <p className="rounded-3xl bg-card p-5 text-sm text-muted-foreground shadow-lift">Сейчас за вами нет кандидатов.</p>
       ) : (
         <ul className="space-y-3">
-          {data.items.map((a) => <Card key={a.id} a={a} trainers={data.trainers} points={data.points} onDone={reload} />)}
+          {data.items.map((a) => <Card key={a.id} a={a} trainers={data.trainers} points={data.points} autostart={data.autostart} onDone={reload} />)}
         </ul>
       )}
     </div>
@@ -72,10 +80,12 @@ function Candidates() {
 
 type Panel = null | "change" | "cancel" | "refuse" | "form" | "date";
 
-function Card({ a, trainers, points, onDone }: { a: Application; trainers: { id: number; name: string }[]; points: string[]; onDone: () => void }) {
+function Card({ a, trainers, points, autostart, onDone }: { a: Application; trainers: { id: number; name: string }[]; points: string[];
+  autostart: boolean; onDone: () => void }) {
   const [panel, setPanel] = useState<Panel>(null);
   const { busy, run } = useAction();
-  const pending = new Set(a.requests?.map((r) => r.kind) ?? []);
+  // a «start» request sent before the right was given is closed by the server at the start — it does not block the button
+  const pending = new Set((a.requests ?? []).filter((r) => !(autostart && r.kind === "start")).map((r) => r.kind));
   const ask = async (kind: TrainingRequestKind, body: { reason?: string; date?: string; time?: string; location?: string; trainer_id?: number } = {}) => {
     try {
       if (await run(kind, (k) => api.trainingRequest(a.id, { kind, ...body }, k), "Запрос отправлен администратору")) {
@@ -138,11 +148,16 @@ function Card({ a, trainers, points, onDone }: { a: Application; trainers: { id:
             <Check /> Подтвердить дату и место
           </Button>
         )}
-        {scheduled && !a.training_started_at && (
+        {scheduled && !a.training_started_at && (autostart ? (
+          <Button size="sm" className="h-9 rounded-xl bg-go text-white hover:bg-go/90" disabled={!!busy}
+                  onClick={() => simple("start", (k) => api.trainingRequest(a.id, { kind: "start" }, k), "Обучение начато — кандидату открыт доступ, стажировка идёт")}>
+            {busy === "start" ? <LoaderCircle className="animate-spin" /> : <Play />} Начать обучение
+          </Button>
+        ) : (
           <Button size="sm" className="h-9 rounded-xl" disabled={!!busy || pending.has("start")} onClick={() => ask("start")}>
             {busy === "start" ? <LoaderCircle className="animate-spin" /> : <Play />} Начать обучение
           </Button>
-        )}
+        ))}
         {scheduled && (
           <Button size="sm" variant={a.training_date ? "secondary" : "default"} className="h-9 rounded-xl" onClick={() => toggle("date")}>
             {a.training_date ? <CalendarCog /> : <CalendarPlus />} {a.training_date ? "Изменить дату" : "Назначить дату"}

@@ -3054,3 +3054,226 @@ def _fund_analytics(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS.append(_fund_analytics)
+
+
+def _limit_request_point(conn: sqlite3.Connection) -> None:
+    """Migration 95 — 25.12 (ТЗ «Пешеходы» №12): точка в заявке сверх дневного лимита. Настройка
+    limit_request_point (по умолчанию выключена) делает выбор точки в заявке обязательным; без неё —
+    как раньше, точка не участвует."""
+    _run_script(conn, "ALTER TABLE limit_requests ADD COLUMN point TEXT;")
+
+
+MIGRATIONS.append(_limit_request_point)
+
+
+def _contact_requests(conn: sqlite3.Connection) -> None:
+    """Migration 96 — 25.12 (ТЗ «Пешеходы» №16): «Запросить замену номера» из карточки человека. Статусы:
+    sent («Отправлен») → waiting («Ждёт номер» — сотрудник открыл форму) → done («Выполнен» — контакты
+    подтверждены, заявка закрывается сама) либо cancelled («Отменён» руководителем). Разрешена и когда номер
+    есть, и когда его нет; сама не истекает. Единый источник номера — по-прежнему user_contacts."""
+    _run_script(conn, """
+CREATE TABLE contact_requests (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    requested_by INTEGER,
+    status TEXT NOT NULL DEFAULT 'sent' CHECK (status IN ('sent','waiting','done','cancelled')),
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    seen_at TEXT,
+    decided_at TEXT,
+    cancelled_by INTEGER,
+    cancelled_at TEXT
+);
+CREATE INDEX ix_contact_requests_user ON contact_requests(user_id, status);
+""")
+
+
+MIGRATIONS.append(_contact_requests)
+def _refresh_delivery_archive(conn: sqlite3.Connection) -> None:
+    """Migration 97 — 25.12 (ТЗ «Пешеходы» №3 и №8): факт доставки просьбы актуализировать (refresh_delivered: 1 — доставлено,
+    0 — Telegram не принял, NULL — ещё не отправлялась), счётчик напоминаний refresh_remind_count и архив анкет
+    (archived_at/archived_by/archive_reason — вместо физического удаления, решение владельца §23 п. 6). refresh_history
+    — одна строка на цикл актуализации: когда ушла просьба, напоминания, просрочка и чем цикл кончился; прошлые
+    просьбы остаются историей, ничего не удаляется."""
+    _run_script(conn, """
+    ALTER TABLE applications ADD COLUMN refresh_delivered INTEGER CHECK (refresh_delivered IS NULL OR refresh_delivered IN (0, 1));
+    ALTER TABLE applications ADD COLUMN refresh_remind_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE applications ADD COLUMN archived_at TEXT;
+    ALTER TABLE applications ADD COLUMN archived_by INTEGER;
+    ALTER TABLE applications ADD COLUMN archive_reason TEXT;
+    CREATE INDEX ix_applications_archived ON applications (archived_at);
+    CREATE TABLE refresh_history (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        application_id INTEGER NOT NULL REFERENCES applications(id),
+        sent_at        TEXT NOT NULL,
+        delivered      INTEGER CHECK (delivered IS NULL OR delivered IN (0, 1)),
+        reminded_at    TEXT,
+        remind_count   INTEGER NOT NULL DEFAULT 0,
+        overdue_at     TEXT,
+        outcome        TEXT CHECK (outcome IS NULL OR outcome IN ('refreshed', 'declined')),
+        closed_at      TEXT,
+        created_at     TEXT NOT NULL
+    );
+    CREATE INDEX ix_refresh_history_app ON refresh_history (application_id, id);
+    """)
+
+
+MIGRATIONS.append(_refresh_delivery_archive)
+def _lazy_conversion(conn: sqlite3.Connection) -> None:
+    """Migration 98 — 25.12 (ТЗ «Пешеходы» №7): конвертация копилки налога на лень в штрафные единицы — отдельная
+    операция с предпросмотром и подтверждением, никогда не автоматическая. lazy_conversions — журнал
+    конвертаций (ставки и результат заморожены на момент), lazy_writes — списания единиц из копилки вне
+    выплат: payouts.lazy_pool вычитает их, поэтому списанное при выплате больше не оплачивается по ставке
+    лени (двойного учёта нет, payout_items.lazy_units не затрагивается). Штраф-конвертация получает
+    source = 'lazy_conversion' — CHECK источников расширяется перестройкой таблицы, как при 'broadcast'."""
+    _widen_check(conn, "financial_transactions",
+                 "'review_fine')", "'review_fine','lazy_conversion')")
+    _run_script(conn, """
+    CREATE TABLE lazy_conversions (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id         INTEGER NOT NULL REFERENCES users(id),
+        pool_units      INTEGER NOT NULL CHECK (pool_units > 0),
+        rate_base       INTEGER NOT NULL,
+        rate_lazy       INTEGER NOT NULL,
+        unit_rate       INTEGER NOT NULL,
+        fine_units      INTEGER NOT NULL CHECK (fine_units >= 0),
+        remainder_units INTEGER NOT NULL CHECK (remainder_units >= 0),
+        tx_id           INTEGER REFERENCES financial_transactions(id),
+        created_by      TEXT NOT NULL,
+        created_at      TEXT NOT NULL
+    );
+    CREATE INDEX ix_lazy_conversions_user ON lazy_conversions (user_id, id);
+    CREATE TABLE lazy_writes (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id       INTEGER NOT NULL REFERENCES users(id),
+        units         INTEGER NOT NULL CHECK (units > 0),
+        kind          TEXT NOT NULL,
+        conversion_id INTEGER REFERENCES lazy_conversions(id),
+        created_at    TEXT NOT NULL
+    );
+    CREATE INDEX ix_lazy_writes_user ON lazy_writes (user_id, id);
+    """)
+
+
+MIGRATIONS.append(_lazy_conversion)
+def _payout_draft_and_marks(conn: sqlite3.Connection) -> None:
+    """Migration 99 — 25.12 (ТЗ «Пешеходы» №15): the payout wizard's server-side draft (survives a tab close or a
+    restart; the wizard's photos live in payout_draft_files as blobs — ocr._cache is process memory) and the
+    manual «Выплачено» marks of the bank transfers (a partial mark is smaller than the row, an undone mark keeps
+    who/when in the row — nothing is deleted)."""
+    _run_script(conn, """
+    CREATE TABLE payout_drafts (
+        id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id            INTEGER NOT NULL UNIQUE REFERENCES users(id),
+        state              TEXT NOT NULL,
+        revision           INTEGER NOT NULL DEFAULT 1,
+        committed_batch_id INTEGER REFERENCES payout_batches(id),
+        committed_at       TEXT,
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+    );
+    CREATE TABLE payout_draft_files (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id    INTEGER NOT NULL REFERENCES users(id),
+        mime       TEXT NOT NULL,
+        data       BLOB NOT NULL,
+        sha256     TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX ix_payout_draft_files_user ON payout_draft_files (user_id);
+    CREATE TABLE payout_marks (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        payout_item_id INTEGER NOT NULL REFERENCES payout_items(id),
+        user_id        INTEGER NOT NULL REFERENCES users(id),
+        amount         INTEGER NOT NULL CHECK (amount > 0),
+        marked_by      INTEGER NOT NULL,
+        marked_at      TEXT NOT NULL,
+        undone_at      TEXT,
+        undone_by      INTEGER,
+        comment        TEXT
+    );
+    CREATE INDEX ix_payout_marks_item ON payout_marks (payout_item_id);
+    """)
+
+
+MIGRATIONS.append(_payout_draft_and_marks)
+def _shop_units(conn: sqlite3.Connection) -> None:
+    """Migration 100 — 25.12 (ТЗ «Пешеходы» №11): внутренний магазин. Баланс в рабочих единицах — таблица
+    начислений shop_accruals (правка/отмена только корректирующей записью с parent_id, старая не стирается).
+    Каталог расширяет подписки: price_kind ('rub' — как было; 'units' — фикс в единицах; 'dynamic' — единицы
+    из рублёвой цены по личной ставке), price_units, market_price (₽, информационно), shop (показывать
+    сотрудникам). Период снимает цену в единицах, ставку, формулу, рыночную цену и баланс после списания —
+    своя строка на каждую покупку и каждое продление (§23 п. 8). Способ оплаты периодов и подключений
+    дополняется значением 'units' (CHECK пересобирается, строки переносятся)."""
+    _run_script(conn, """
+    CREATE TABLE shop_accruals (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id        INTEGER NOT NULL REFERENCES users(id),
+        kind           TEXT NOT NULL DEFAULT 'accrual' CHECK (kind IN ('accrual','correction')),
+        period_from    TEXT,
+        period_to      TEXT,
+        proposed_units INTEGER,
+        units          INTEGER NOT NULL,
+        status         TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed','cancelled')),
+        proof_media    TEXT,
+        note           TEXT,
+        parent_id      INTEGER REFERENCES shop_accruals(id),
+        batch_id       INTEGER,
+        created_by     INTEGER NOT NULL,
+        created_at     TEXT NOT NULL
+    );
+    CREATE INDEX ix_shop_accruals_user ON shop_accruals (user_id, id);
+    """)
+    for column in ("price_kind TEXT NOT NULL DEFAULT 'rub'", "price_units INTEGER", "market_price INTEGER",
+                   "shop INTEGER NOT NULL DEFAULT 0"):
+        conn.execute(f"ALTER TABLE subscriptions ADD COLUMN {column}")
+    for column in ("units_price INTEGER", "rate_snapshot INTEGER", "formula TEXT", "market_price INTEGER",
+                   "balance_after INTEGER"):
+        conn.execute(f"ALTER TABLE subscription_periods ADD COLUMN {column}")
+    _widen_check(conn, "subscription_periods", "pay_method IN ('payout','manual')",
+                 "pay_method IN ('payout','manual','units')")
+    _widen_check(conn, "subscription_periods", "paid_by IN ('payout','manual')",
+                 "paid_by IN ('payout','manual','units')")
+    _widen_check(conn, "subscription_members", "pay_method IN ('payout','manual')",
+                 "pay_method IN ('payout','manual','units')")
+
+
+MIGRATIONS.append(_shop_units)
+def _work_checks(conn: sqlite3.Connection) -> None:
+    """Migration 101 — 25.12 (ТЗ «Пешеходы» №10): «Замеры» — промежуточные результаты руководителя по скриншотам.
+    Один замер — одна строка; ручная правка — новая строка с supersedes_id (старая остаётся со статусом
+    corrected). Черновики (draft) живут здесь же и чистятся через 24 ч. Замер — не отчёт смены: fact_volume,
+    выплаты и графики не меняются."""
+    _run_script(conn, """
+    CREATE TABLE work_checks (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id        INTEGER REFERENCES users(id),
+        shift_id       INTEGER REFERENCES shifts(id),
+        point          TEXT,
+        photo_media_id TEXT,
+        photo_hash     TEXT,
+        ocr_raw        TEXT,
+        kind           TEXT NOT NULL DEFAULT 'cumulative' CHECK (kind IN ('cumulative','increment')),
+        units          INTEGER,
+        measured_at    TEXT,
+        growth         INTEGER,
+        hours          REAL,
+        uph            REAL,
+        plan_units     INTEGER,
+        issued_team    INTEGER,
+        done_team      INTEGER,
+        event_id       INTEGER REFERENCES events(id),
+        note           TEXT,
+        status         TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','confirmed','corrected')),
+        created_by     INTEGER NOT NULL,
+        supersedes_id  INTEGER REFERENCES work_checks(id),
+        created_at     TEXT NOT NULL,
+        confirmed_at   TEXT
+    );
+    CREATE INDEX ix_work_checks_user ON work_checks (user_id, measured_at);
+    CREATE INDEX ix_work_checks_shift ON work_checks (shift_id);
+    CREATE INDEX ix_work_checks_event ON work_checks (event_id);
+    """)
+
+
+MIGRATIONS.append(_work_checks)

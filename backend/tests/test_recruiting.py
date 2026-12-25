@@ -191,7 +191,7 @@ def test_cancel_training_tabs_and_a_corrected_stage(conn, make_user):
     run(n.training_cancelled(a))
     assert any(chat == 6101 and "Обучение" in t and "отменено" in t for chat, t in n.sent)
     assert any(chat == trainer["telegram_id"] for chat, _ in n.sent)
-    assert recruiting.counts(conn) | {} == {"new": 2, "scheduled": 0, "internship": 0, "done": 0, "rejected": 0}
+    assert recruiting.counts(conn) | {} == {"new": 2, "scheduled": 0, "internship": 0, "done": 0, "rejected": 0, "archived": 0}
 
     recruiting.assign_training(conn, owner, app["id"], day, "11:00", "Европа", trainer["id"], svc.new_key())
     recruiting.start_internship(conn, owner, app["id"], svc.new_key())

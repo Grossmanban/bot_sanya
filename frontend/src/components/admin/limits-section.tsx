@@ -64,6 +64,8 @@ export function LimitsSection({ onChanged }: { onChanged: () => void }) {
               <p className="font-semibold break-words">{r.name}</p>
               <p className="text-sm text-muted-foreground">
                 {WEEKDAYS[parseDay(r.date).weekday]}, {dayMonth(r.date)} · хочет {num(r.volume)} шт.
+                {/* 25.12 (ТЗ «Пешеходы» №12): точка из заявки, когда настройка limit_request_point включена */}
+                {r.point ? ` · ${r.point}` : ""}
               </p>
             </div>
             <span className={cn("shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold", STATUS[r.status].cls)}>
@@ -108,6 +110,7 @@ export function LimitsSection({ onChanged }: { onChanged: () => void }) {
                   </div>
                   <p className="text-muted-foreground">
                     {dayMonth(r.date)} · {num(r.volume)} шт.
+                    {r.point ? ` · ${r.point}` : ""}
                     {r.used ? " · использовано" : ""}
                     {r.decided_by_name ? ` · решил(а): ${r.decided_by_name}` : ""}
                     {r.decided_at ? ` · ${r.decided_at.slice(0, 16).replace("T", " ")}` : ""}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Ban, Check, ChevronRight, Coins, EyeOff, LoaderCircle, Megaphone, Pause, Play, Wallet, X } from "lucide-react";
+import { Ban, Check, ChevronRight, Coins, EyeOff, LoaderCircle, Megaphone, Pause, Play, RefreshCw, Wallet, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,11 +18,12 @@ import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } fr
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { SegmentTabs, type SegmentTab } from "@/components/ui/segment-tabs";
-import { api, ROLE_TITLES, type Capability, type GrantCatalogItem, type ProfileStatus, type Role, type User } from "@/lib/api";
+import { api, newKey, ROLE_TITLES, type CallLine, type CallResult, type Capability, type GrantCatalogItem,
+         type ProfileStatus, type Role, type User } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
-import { dayMonth, offFor } from "@/lib/format";
-import { useAction, useLoad } from "@/lib/hooks";
-import { openProfile } from "@/lib/telegram";
+import { dayMonth, offFor, plural } from "@/lib/format";
+import { moscowToday, useAction, useLoad } from "@/lib/hooks";
+import { haptic, openProfile } from "@/lib/telegram";
 import { TONE_CHIP } from "@/lib/tone";
 import { useWide } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
@@ -33,12 +34,16 @@ import { ContactRows, rowsBody, rowsProblem, toRows, type ContactRow } from "../
 import { PersonForm, StatusPill } from "../profile/person-form";
 import { ReasonForm } from "../training/shared";
 import { TxForm } from "../finance/money";
+import { LazyConvertDialog } from "../finance/finance-section";
 import { balanceOf, LpBalanceView, LpForm } from "../ladder/shared";
 import { SelectField } from "./settings-ui";
+import { WorkChecksPane } from "./workchecks-pane";
 
 export function TeamSection({ me, caps, network }: { me: User; caps: Capability[]; network?: string | null }) {
   const { data, reload } = useLoad(() => api.admin.team(), []);
   const [selected, setSelected] = useState<User | null>(null);
+  // 25.12 (ТЗ «Пешеходы» №6): чип-фильтр «Без username» — подсветить тех, у кого ссылки по ID
+  const [noUserOnly, setNoUserOnly] = useState(false);
   const { busy, run } = useAction();
 
   if (!data) return <Skeleton className="h-80 rounded-3xl" />;
@@ -47,12 +52,14 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
   // ТЗ 28.10 §14: a candidate with a questionnaire is decided in «Онбординг» — not counted or shown here twice
   const pending = data.items.filter((u) => u.status === "pending" && !u.candidate);
   const candidates = data.items.filter((u) => u.status === "pending" && u.candidate).length;
-  const leads = data.items.filter((u) => live(u) && u.role !== "employee");
-  const staff = data.items.filter((u) => live(u) && u.role === "employee");
-  const blocked = data.items.filter((u) => u.status === "approved" && u.account_state === "blocked" && !u.hidden);
+  const noUsernameCount = data.items.filter((u) => live(u) && !u.username).length;
+  const byUsername = (users: User[]) => (noUserOnly ? users.filter((u) => !u.username) : users);
+  const leads = byUsername(data.items.filter((u) => live(u) && u.role !== "employee"));
+  const staff = byUsername(data.items.filter((u) => live(u) && u.role === "employee"));
+  const blocked = byUsername(data.items.filter((u) => u.status === "approved" && u.account_state === "blocked" && !u.hidden));
   // 01.12: hidden members (blocked or not) — out of every list and count, under «Скрытые» below until returned
   const hidden = data.items.filter((u) => u.status === "approved" && u.hidden);
-  const closed = data.items.filter((u) => u.status === "rejected");
+  const closed = byUsername(data.items.filter((u) => u.status === "rejected"));
   const canDecide = caps.includes("registrations");
 
   async function decide(user: User, allow: boolean) {
@@ -126,6 +133,22 @@ export function TeamSection({ me, caps, network }: { me: User; caps: Capability[
             ))}
           </ul>
         </section>
+      )}
+
+      {/* 25.12 (ТЗ «Пешеходы» №6): сотрудники без username — заметно, но спокойно; чип показывает, сколько их */}
+      {noUsernameCount > 0 && (
+        <div className="flex flex-wrap items-center gap-2 px-1">
+          <button type="button" onClick={() => setNoUserOnly((v) => !v)} aria-pressed={noUserOnly}
+                  className={cn("press rounded-full px-3.5 py-2 text-sm font-semibold",
+                                noUserOnly ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+            Без username · {noUsernameCount}
+          </button>
+          {!noUserOnly && (
+            <span className="text-sm text-muted-foreground">
+              {noUsernameCount} {noUsernameCount === 1 ? "человек" : noUsernameCount < 5 ? "человека" : "человек"} без username — ссылка только по ID
+            </span>
+          )}
+        </div>
       )}
 
       {leads.length > 0 && <Group title="Руководство" users={leads} me={me} onPick={setSelected} />}
@@ -229,7 +252,10 @@ function Group({
                     {u.id === me.id && <span className="font-normal text-muted-foreground"> (вы)</span>}
                   </span>
                   <span className="block truncate text-sm text-muted-foreground">
-                    {u.role !== "employee" ? ROLE_TITLES[u.role] : u.username ? `@${u.username}` : `ID ${u.telegram_id}`}
+                    {u.role !== "employee" ? ROLE_TITLES[u.role] : u.username
+                      ? `@${u.username}`
+                      // 25.12 (ТЗ «Пешеходы» №6): спокойная метка вместо голого ID
+                      : <span>Без username · <span className="tabular">ID {u.telegram_id}</span></span>}
                     {u.network && <span> · {u.network}</span>}
                   </span>
                   {/* 09.12 (BUG-10): the work status and the data status stand under the name — on a phone the column
@@ -264,8 +290,8 @@ function Group({
 
 const ROLE_OPTIONS: Exclude<Role, "owner">[] = ["employee", "instructor", "trainer", "admin"];
 
-/** 25.12 (ТЗ «Меньше кнопок», §4): the tabs of the member card. */
-type MemberTab = "status" | "money" | "rights" | "data";
+/** 25.12 (ТЗ «Меньше кнопок», §4): the tabs of the member card. 25.12 (ТЗ «Пешеходы» №10): + «Замеры». */
+type MemberTab = "status" | "money" | "rights" | "data" | "workchecks";
 
 export function MemberSheet({
   user,
@@ -295,6 +321,8 @@ export function MemberSheet({
   // 25.12: the tab a person left open and the opened «Опасные действия» — kept by the user's id, so another card starts closed
   const [picked, setPicked] = useState<{ id: number; tab: MemberTab } | null>(null);
   const [dangerFor, setDangerFor] = useState<number | null>(null);
+  // 25.12 (№16): номера уехали (например, «Неверный» снял основной) — блок «Данные» перечитывает контакты
+  const [contactsTick, setContactsTick] = useState(0);
 
   const isSelf = user?.id === me.id;
   const approved = user?.status === "approved";
@@ -319,6 +347,10 @@ export function MemberSheet({
   const canLp = !!user && approved && state !== "blocked" && (caps.includes("lp") || me.grants?.includes("lp_manage"));
   const canLpManage = !!user && me.is_owner && approved && !isSelf && !user.is_owner && state !== "blocked";
   const canGrants = !!user && approved && caps.includes("grants") && !isSelf && !user.is_owner && user.account_state !== "blocked";
+  // 25.12 (ТЗ «Пешеходы» №6): инструменты username — держателям «Профилей» в карточке
+  const canProfiles = !!user && approved && caps.includes("profiles");
+  // 25.12 (ТЗ «Пешеходы» №16): «Позвонить» — тем же кругом, что «Обзвон» (право «График смен», сервер скоупит)
+  const canCall = !!user && approved && !isSelf && caps.includes("schedule");
   /** block, delete, hide — behind the disclosure at the bottom of «Статус» */
   const canDanger = !!user && ((canBlock && state !== "blocked") || canDelete || canHide);
   /** «Деньги»: the requisites of any approved person, the rest — by a right */
@@ -328,6 +360,8 @@ export function MemberSheet({
   const tabs: SegmentTab<MemberTab>[] = [
     ...(user ? [{ id: "status" as const, label: "Статус" }] : []),
     ...(hasMoney ? [{ id: "money" as const, label: "Деньги" }] : []),
+    // 25.12 (ТЗ «Пешеходы» №10): «Замеры» — тому, кто может их вести (тренер/инструктор — свои люди)
+    ...(approved && !isSelf && !user?.is_owner && caps.includes("work_checks") ? [{ id: "workchecks" as const, label: "Замеры" }] : []),
     ...(hasRights ? [{ id: "rights" as const, label: "Права" }] : []),
     ...(approved ? [{ id: "data" as const, label: "Данные" }] : []),
   ];
@@ -422,6 +456,28 @@ export function MemberSheet({
     }
   }
 
+  /** 25.12 (ТЗ «Пешеходы» №6): «Обновить юзернейм» — Telegram переспрашивается на сервере; карточка показывает
+   * свежее значение. У кого чат с ботом не заведён — понятная ошибка (открыть профиль по ID). */
+  async function refreshUsername() {
+    if (!user) return;
+    try {
+      const res = await run("refresh-username", (k) => api.admin.refreshUsername(user.id, k), "Юзернейм обновлён");
+      if (res) onUpdated(res.user);
+    } catch {
+      /* toast shown */
+    }
+  }
+
+  /** 25.12 (ТЗ «Пешеходы» №6): «Напомнить про username» — кнопка видна, только когда username нет. */
+  async function remindUsername() {
+    if (!user) return;
+    try {
+      await run("remind-username", (k) => api.admin.remindUsername(user.id, k), "Напоминание отправлено");
+    } catch {
+      /* toast shown */
+    }
+  }
+
   /** 18.11: the superiors switch «Работаю» here; the card stays open and updates the person's row. */
   async function setWork(working: boolean) {
     if (!user) return;
@@ -472,12 +528,29 @@ export function MemberSheet({
                 <div className="min-w-0 flex-1">
                   <DrawerTitle className="font-display text-xl font-semibold">{user.name}</DrawerTitle>
                   <DrawerDescription>
-                    {user.username ? `@${user.username}, ` : ""}ID {user.telegram_id}
+                    {user.username ? `@${user.username}, ` : "Без username · "}ID {user.telegram_id}
                   </DrawerDescription>
-                  <button className="mt-1 text-sm font-semibold text-primary underline-offset-2 hover:underline"
+                  <button className="mt-1 inline-flex min-h-6 items-center text-sm font-semibold text-primary underline-offset-2 hover:underline"
                           onClick={() => openProfile(user.username, user.telegram_id, `${user.name}`)}>
                     Открыть профиль в Telegram
                   </button>
+                  {/* 25.12 (ТЗ «Пешеходы» №6): «Обновить юзернейм» — переспросить Telegram; «Напомнить» — только
+                      когда username нет. Обновление пишется в журнал (старое → новое). */}
+                  {canProfiles && (
+                    <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                      <button className="inline-flex min-h-6 items-center gap-1.5 font-semibold text-primary underline-offset-2 hover:underline"
+                              disabled={!!busy} onClick={() => void refreshUsername()}>
+                        {busy === "refresh-username" && <LoaderCircle className="size-3.5 animate-spin" />}
+                        {busy !== "refresh-username" && <RefreshCw className="size-3.5" />} Обновить юзернейм
+                      </button>
+                      {!user.username && (
+                        <button className="inline-flex min-h-6 items-center font-semibold text-primary underline-offset-2 hover:underline"
+                                disabled={!!busy} onClick={() => void remindUsername()}>
+                          {busy === "remind-username" && <LoaderCircle className="size-3.5 animate-spin" />} Напомнить про username
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {wide && (
                   <DrawerClose className="grid size-9 place-items-center rounded-full bg-muted" aria-label="Закрыть">
@@ -485,6 +558,12 @@ export function MemberSheet({
                   </DrawerClose>
                 )}
               </div>
+
+              {/* 25.12 (ТЗ «Пешеходы» №16): «Позвонить» по подтверждённому основному номеру — попытка и результат
+                  идут в ту же историю обзвона (call_log); номер уезжает — «Данные» перечитываются */}
+              {canCall && (
+                <HeaderCall userId={user.id} name={user.name} onContactsChanged={() => setContactsTick((t) => t + 1)} />
+              )}
 
               {state !== "active" && (
                 <div className={cn("mt-5 flex items-start gap-3 rounded-2xl p-4",
@@ -576,6 +655,10 @@ export function MemberSheet({
                 {approved && !isSelf && !user.is_owner && ["employee", "trainer", "instructor"].includes(user.role) && caps.includes("review") && (
                   <NormPicker user={user} onUpdated={onUpdated} />
                 )}
+
+                {/* 25.12 (ТЗ «Пешеходы» №14): the «Дисциплина» block — the repeats by category; only numbers,
+                    the fine stays the human's decision (the header and the contacts are not touched here) */}
+                {approved && !isSelf && caps.includes("review") && <DisciplineBlock userId={user.id} />}
 
                 <div className="mt-6 space-y-2.5">
                   {user.status === "pending" && user.candidate && (
@@ -734,6 +817,14 @@ export function MemberSheet({
                 </div>
               )}
 
+              {/* 25.12 (ТЗ «Пешеходы» №10): «Замеры» — промежуточные результаты по скриншотам; шапку карточки
+                  и контакты эта вкладка не трогает */}
+              {tab === "workchecks" && user && (
+                <div>
+                  <WorkChecksPane user={user} />
+                </div>
+              )}
+
               {hasRights && (
                 <div className={tab === "rights" ? undefined : "hidden"}>
                   {canRole && (
@@ -794,7 +885,7 @@ export function MemberSheet({
               {approved && (
                 <div className={tab === "data" ? undefined : "hidden"}>
                   <PersonData key={`d-${user.id}`} userId={user.id} />
-                  <ContactsBlock key={`c-${user.id}`} userId={user.id} name={user.name} />
+                  <ContactsBlock key={`c-${user.id}-${contactsTick}`} userId={user.id} name={user.name} />
                 </div>
               )}
             </div>
@@ -869,6 +960,37 @@ function Requisites({ userId }: { userId: number }) {
       ) : (
         <p className="mt-0.5 font-semibold text-wait">не заполнены</p>
       )}
+    </div>
+  );
+}
+
+/** 25.12 (ТЗ «Пешеходы» №14): the «Дисциплина» block of the person's card — the repeats of each category over the
+ * settings' window; counters only, a fine is always the human's own decision. */
+function DisciplineBlock({ userId }: { userId: number }) {
+  const { data } = useLoad(() => api.admin.violationsSummary(userId), [userId]);
+  if (!data) return null;
+  const s = data.summary;
+  const rows: [string, number][] = [
+    [data.titles.weekly ?? "норма выходов", s.weekly],
+    [data.titles.unmarked ?? "не отметил график", s.unmarked],
+    [data.titles.report ?? "неявка / не сдан отчёт", s.report],
+    [data.titles.underwork ?? "не выполнил объём", s.underwork],
+  ];
+  return (
+    <div className="mt-4 rounded-2xl bg-muted/50 px-4 py-3">
+      <span className="block text-[15px] font-semibold">Дисциплина</span>
+      <span className="block text-xs text-muted-foreground">
+        Нарушения за {data.window_days} {plural(data.window_days, "день", "дня", "дней")} — подсказка при выборе штрафа,
+        сумма не меняется сама
+      </span>
+      <ul className="mt-2 space-y-1 text-sm">
+        {rows.map(([title, n]) => (
+          <li key={title} className="flex items-center justify-between gap-3">
+            <span className="min-w-0 truncate text-muted-foreground">{title}</span>
+            <span className={cn("shrink-0 font-semibold tabular", n >= 3 && "text-wait")}>{n}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -1115,16 +1237,46 @@ const CONTACT_STATE: Record<ProfileStatus, { label: string; tone: string }> = {
 };
 
 /** 10.12: the numbers the person is called by — right in the card. Whoever holds the right may write them at
- * once (learned by phone, a slip of a finger corrected); the journal keeps who and when. */
+ * once (learned by phone, a slip of a finger corrected); the journal keeps who and when.
+ * 25.12 (ТЗ «Пешеходы» №16): «Запросить замену номера» — статус, отмена и история запросов здесь же. */
 function ContactsBlock({ userId, name }: { userId: number; name?: string }) {
   const { data, setData } = useLoad(() => api.admin.userContacts(userId), [userId]);
+  const { data: reqs, reload: reloadReqs } = useLoad(() => api.admin.contactRequests(userId), [userId]);
   const [editing, setEditing] = useState(false);
   const [rows, setRows] = useState<ContactRow[]>([]);
   const [log, setLog] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState("");
   const { busy, run } = useAction();
   if (!data) return null;
   const s = CONTACT_STATE[data.state.status];
   const problem = rowsProblem(rows);
+  const items = reqs?.items ?? [];
+  const active = items.find((i) => i.status === "sent" || i.status === "waiting");
+  const days = (iso: string | null) =>
+    iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000)) : null;
+
+  async function request() {
+    try {
+      await run("contact-request", (k) => api.admin.contactRequest(userId, reason.trim() || null, k),
+        "Запрос отправлен — сотрудник получит уведомление");
+      setAsking(false);
+      setReason("");
+      await reloadReqs();
+    } catch {
+      /* toast shown */
+    }
+  }
+
+  async function cancel(id: number) {
+    try {
+      await run(`contact-cancel-${id}`, (k) => api.admin.cancelContactRequest(id, k), "Запрос отменён");
+      await reloadReqs();
+    } catch {
+      /* toast shown */
+    }
+  }
+
   return (
     <div className="mt-4 space-y-2 rounded-2xl bg-muted/50 px-4 py-3">
       <div className="flex items-center justify-between gap-2">
@@ -1169,6 +1321,65 @@ function ContactsBlock({ userId, name }: { userId: number; name?: string }) {
           {data.contacts.length ? "Изменить номера" : "Добавить номер"}
         </button>
       )}
+
+      {/* 25.12 (№16): запрос замены номера — статус «Ждёт номер · 3 дня», кнопки и история; единый источник
+          номера остаётся user_contacts: заявка закрывается сама, когда номера подтверждены */}
+      {data.can_edit && (
+        <div className="space-y-2 border-t border-border/70 pt-2">
+          {active ? (
+            <p className="flex flex-wrap items-center gap-1 text-sm text-wait">
+              Запрос замены номера: <b>{active.status_label}</b>
+              {days(active.created_at) != null ? <> · {days(active.created_at)} {days(active.created_at) === 1 ? "день" : "дн."}</> : null}
+            </p>
+          ) : items.length > 0 && items[0].status === "done" ? (
+            <p className="text-sm text-muted-foreground">Запрос замены номера: Выполнен</p>
+          ) : (
+            <p className="text-sm text-muted-foreground">Запрос замены номера: не было</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {!active && (
+              <Button size="sm" variant="secondary" className="press h-10 rounded-xl px-3 text-sm font-semibold" disabled={!!busy}
+                      onClick={() => { setAsking((v) => !v); setReason(""); }}>
+                Запросить замену
+              </Button>
+            )}
+            {active && (
+              <Button size="sm" variant="ghost" className="press h-10 rounded-xl px-3 text-sm font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
+                      disabled={!!busy} onClick={() => void cancel(active.id)}>
+                {busy === `contact-cancel-${active.id}` && <LoaderCircle className="size-3.5 animate-spin" />} Отменить
+              </Button>
+            )}
+          </div>
+          {asking && !active && (
+            <div className="row-in space-y-2 rounded-xl bg-card px-3 py-2.5">
+              <ReasonChips kind="contact_replacement" value={reason} onPick={setReason}
+                           fallback={["Не дозвониться", "Номер не отвечает", "Номер неверный"]} />
+              <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value.slice(0, 200))}
+                        placeholder="Причина (необязательно) — увидит сотрудник"
+                        className="w-full resize-none rounded-xl border-0 bg-muted px-3 py-2 text-[15px] outline-none focus:ring-2 focus:ring-ring/25" />
+              <Button size="sm" className="press h-10 w-full rounded-xl font-semibold" disabled={!!busy} onClick={() => void request()}>
+                {busy === "contact-request" && <LoaderCircle className="size-3.5 animate-spin" />} Отправить запрос
+              </Button>
+            </div>
+          )}
+          {items.length > 0 && (
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer select-none font-semibold text-primary">История запросов ({items.length})</summary>
+              <ul className="mt-1.5 space-y-1">
+                {items.map((r) => (
+                  <li key={r.id}>
+                    {dayMonth(r.created_at.slice(0, 10))} · {r.requested_by ?? "руководитель"} · {r.status_label}
+                    {r.reason ? ` · ${r.reason}` : ""}
+                    {r.decided_at ? ` · выполнен ${dayMonth(r.decided_at.slice(0, 10))}` : ""}
+                    {r.cancelled_at ? ` · отменён ${dayMonth(r.cancelled_at.slice(0, 10))}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+
       {!editing && (data.history?.length ?? 0) > 0 && (
         <>
           <button className="block text-xs font-semibold text-primary" onClick={() => setLog((x) => !x)}>{log ? "Скрыть журнал" : "Журнал номеров"}</button>
@@ -1183,6 +1394,70 @@ function ContactsBlock({ userId, name }: { userId: number; name?: string }) {
             </ul>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+const CALL_RESULTS: { r: CallResult; label: string }[] = [
+  { r: "yes", label: "Выйдет" },
+  { r: "no", label: "Не выйдет" },
+  { r: "later", label: "Перезвонить" },
+  { r: "no_answer", label: "Не берёт" },
+];
+
+/** 25.12 (ТЗ «Пешеходы» №16): «Позвонить» в шапке карточки — по подтверждённому основному номеру, тем же
+ * механизмом, что в «Обзвоне»: попытка пишется в call_log сразу, страница звонка та же (/api/call?tel=&name=),
+ * вернувшись, результат отмечают здесь — он уходит в callResult. */
+function HeaderCall({ userId, name, onContactsChanged }: { userId: number; name?: string; onContactsChanged: () => void }) {
+  const { data, reload } = useLoad(() => api.admin.userContacts(userId), [userId]);
+  const { busy, run } = useAction();
+  const [call, setCall] = useState<CallLine | null>(null);
+  const main = data?.contacts.find((c) => c.primary) ?? data?.contacts[0];
+  if (!main) return null;
+  const mainId = main.id;
+
+  const start = () => {
+    api.admin.callStart(userId, moscowToday(), mainId, newKey())
+      .then((res) => setCall(res.call))
+      .catch(() => undefined); // the number is dialled anyway; the result can be marked without the attempt
+  };
+
+  async function mark(result: CallResult) {
+    haptic("success");
+    try {
+      const res = await run(`call-${result}`, (k) => api.admin.callResult(userId, moscowToday(), result, mainId, null, k));
+      if (res) {
+        setCall(res.call ?? call);
+        if (res.removed) {
+          toast.success(`Номер ${res.removed.pretty} снят — сотрудник получит просьбу указать верный`);
+          void reload();
+          onContactsChanged();
+        }
+      }
+    } catch {
+      /* toast shown */
+    }
+  }
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <PhonePill pretty={main.pretty} tel={main.tel} label="основной" name={name} solid onCall={start} copy={false} />
+      {call && (
+        <div className="flex flex-wrap gap-1.5">
+          <span className="self-center text-xs text-muted-foreground">Как дозвонились?</span>
+          {CALL_RESULTS.map((x) => (
+            <Button key={x.r} size="sm" variant="secondary" className="press h-9 rounded-xl px-3 text-sm font-semibold"
+                    disabled={!!busy} onClick={() => void mark(x.r)}>
+              {busy === `call-${x.r}` && <LoaderCircle className="size-3.5 animate-spin" />} {x.label}
+            </Button>
+          ))}
+          <Button size="sm" variant="ghost"
+                  className="press h-9 rounded-xl px-3 text-sm font-semibold text-cancel hover:bg-cancel-soft hover:text-cancel"
+                  disabled={!!busy} onClick={() => void mark("wrong")}>
+            {busy === "call-wrong" && <LoaderCircle className="size-3.5 animate-spin" />} Неверный
+          </Button>
+        </div>
       )}
     </div>
   );
@@ -1430,6 +1705,8 @@ function OwnCommission({ user, save, busy }: {
 
 function PersonalRates({ user, onUpdated }: { user: User; onUpdated: (u: User) => void }) {
   const { busy, run } = useAction();
+  // 25.12 (ТЗ «Пешеходы» №7): конвертация копилки налога на лень в штрафные единицы — с предпросмотром
+  const [convertOpen, setConvertOpen] = useState(false);
   const [rate, setRate] = useState(user.personal_rate != null ? String(user.personal_rate) : "");
   const saved = user.personal_rate != null ? String(user.personal_rate) : "";
   async function save(body: Parameters<typeof api.admin.setUserRates>[1], ok: string) {
@@ -1499,16 +1776,28 @@ function PersonalRates({ user, onUpdated }: { user: User; onUpdated: (u: User) =
       </label>
       {/* 18.11: the owner watches the accumulated pool like bonuses, fines and deductions */}
       {user.lazy_pool != null && (
-        <p className="text-xs text-muted-foreground">
-          Копилка налога на лень:{" "}
-          <span className={cn("font-semibold tabular", user.lazy_pool > 0 ? "text-wait" : "text-foreground")}>
-            {user.lazy_pool} шт.
-          </span>
-          {user.lazy_pool > 0
-            ? ` — столько штук ближайшей выплаты оплатятся по ставке лени, не по полной${user.lazy_exempt ? " (сейчас налог не применяется)" : ""}`
-            : " — пуста"}
-        </p>
+        <div className="space-y-2 text-xs text-muted-foreground">
+          <p>
+            Копилка налога на лень:{" "}
+            <span className={cn("font-semibold tabular", user.lazy_pool > 0 ? "text-wait" : "text-foreground")}>
+              {user.lazy_pool} шт.
+            </span>
+            {user.lazy_pool > 0
+              ? ` — столько штук ближайшей выплаты оплатятся по ставке лени, не по полной${user.lazy_exempt ? " (сейчас налог не применяется)" : ""}`
+              : " — пуста"}
+          </p>
+          {/* 25.12 (№7): конвертация копилки в штрафные единицы — предпросмотр с расчётом и подтверждением */}
+          {user.lazy_pool > 0 && (
+            <Button size="sm" variant="outline" className="press h-8 rounded-lg text-xs" disabled={!!busy}
+                    onClick={() => setConvertOpen(true)}>
+              <Coins /> Конвертировать в штрафные
+            </Button>
+          )}
+        </div>
       )}
+      <LazyConvertDialog person={{ id: user.id, name: `${user.first_name} ${user.last_name}` }}
+                         open={convertOpen} onOpenChange={setConvertOpen}
+                         onDone={(c) => onUpdated({ ...user, lazy_pool: (user.lazy_pool ?? 0) - c.written_units })} />
     </div>
   );
 }

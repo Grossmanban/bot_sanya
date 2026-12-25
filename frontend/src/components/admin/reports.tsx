@@ -46,6 +46,8 @@ export interface ReportSubject {
   fine_pending?: number | null;
   /** one fine unit in rubles (the person's own rate); absent where the card doesn't know it */
   unit_rate?: number | null;
+  /** 25.12 (ТЗ «Пешеходы» №14): the repeat hint in the fine form (null — below the threshold) */
+  repeat_hint?: string | null;
 }
 
 export function ReportsSection({ onChanged }: { onChanged: () => void }) {
@@ -53,6 +55,7 @@ export function ReportsSection({ onChanged }: { onChanged: () => void }) {
   const [day, setDay] = useState(moscowToday());
   const { data, reload } = useLoad(() => api.admin.reports(kind, kind === "missing" ? day : undefined), [kind, day]);
   const counts: ReportCounts = data?.counts ?? { review: 0, no_show: 0 };
+  const canChecks = useCan("work_checks");
 
   return (
     <div className="space-y-4">
@@ -97,7 +100,68 @@ export function ReportsSection({ onChanged }: { onChanged: () => void }) {
           ))}
         </ul>
       )}
+
+      {/* 25.12 (ТЗ «Пешеходы» №10): замеры за день — рядом с отчётами, с командным результатом из day_actuals */}
+      {canChecks && <WorkChecksDayBlock />}
     </div>
+  );
+}
+
+/** «Замеры за день»: кто сколько сделал по скриншотам, приросты, ед/час и % запроса; черновики отмечены —
+ * их подтверждение ждёт загрузившего. Право work_checks (тренер/инструктор видят своих). */
+function WorkChecksDayBlock() {
+  const [day, setDay] = useState(moscowToday());
+  const { data } = useLoad(() => api.admin.workChecksDay(day), [day]);
+  return (
+    <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-display text-lg font-semibold">Замеры за день</h2>
+        <div className="flex gap-2">
+          {[0, -1].map((d) => {
+            const iso = addDays(moscowToday(), d);
+            return (
+              <button key={d} onClick={() => setDay(iso)}
+                      className={cn("press h-9 rounded-full px-3.5 text-sm font-semibold",
+                                    day === iso ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+                {d === 0 ? "Сегодня" : "Вчера"}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {data?.team && (
+        <p className="text-sm text-muted-foreground">
+          Команда: {data.team.actual ?? 0} из {data.team.plan} шт.
+          {data.team.pct != null ? ` (${data.team.pct}%)` : ""} {data.team.met ? "— план выполнен" : ""}
+        </p>
+      )}
+      {!data ? (
+        <Skeleton className="h-24 rounded-2xl" />
+      ) : data.people.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Замеров за этот день нет — загрузите скриншот в карточке человека.</p>
+      ) : (
+        <ul className="space-y-2">
+          {data.people.map((p) => (
+            <li key={p.user_id} className="flex items-center gap-3 rounded-2xl bg-muted/50 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[15px] font-semibold">{p.user_name ?? `#${p.user_id}`}</p>
+                <p className="text-xs text-muted-foreground">
+                  +{p.growth} за {p.checks} {p.checks === 1 ? "замер" : "замера"}
+                  {p.uph != null ? ` · ${p.uph} ед/ч` : ""}
+                  {p.pct_request != null ? ` · ${p.pct_request}% запроса` : ""}
+                </p>
+              </div>
+              <p className="text-lg font-semibold tabular">{p.total ?? "—"}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data && data.items.some((c) => c.status === "draft") && (
+        <p className="text-sm text-wait">
+          {data.items.filter((c) => c.status === "draft").length} черновик(ов) ждёт подтверждения — карточка человека.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -341,6 +405,8 @@ function FineForm({ subject, onDone, keep = false }: { subject: ReportSubject; o
         </p>
       )}
       <FineUnits value={amount} onChange={setAmount} rate={subject.unit_rate} tone="soft" />
+      {/* 25.12 (ТЗ «Пешеходы» №14): the repeats — a hint only, the amount stays the human's decision */}
+      {subject.repeat_hint && <p className="rounded-xl bg-wait-soft px-3 py-2 text-xs text-wait">{subject.repeat_hint}</p>}
       <Reasons kind={noShow ? "no_show_fine" : "report_fine"} list={noShow ? REASONS.no_show : REASONS.fine} value={reason} onPick={setReason} />
       <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value.slice(0, 500))} placeholder="Причина штрафа" className={area} />
       <Button className="press h-11 w-full rounded-xl bg-cancel font-semibold text-white hover:bg-cancel/90" disabled={!!busy || !n || !reason.trim()}

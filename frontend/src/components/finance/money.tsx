@@ -194,8 +194,10 @@ export function fineShort(units?: number | null, amount?: number | null) {
   return units ? unitsText(units) : rub(amount ?? 0);
 }
 
-/** The employee's money (ТЗ 27.10 §19): fine units, no rubles for fines. */
-export function SummaryCard({ summary, className }: { summary: MoneySummary; className?: string }) {
+/** The employee's money (ТЗ 27.10 §19): fine units, no rubles for fines. 25.12 (ТЗ «Пешеходы» №13):
+ *  «Штук к оплате» сотруднику не показывается (некорректный показатель) — остаётся только на экранах
+ *  администрации (`staff`). */
+export function SummaryCard({ summary, className, staff = false }: { summary: MoneySummary; className?: string; staff?: boolean }) {
   const unitsRef = useCountUp(summary.fine_units);
   return (
     <section className={cn("rounded-3xl bg-hero p-5 text-hero-foreground shadow-lift-strong md:p-6", className)}>
@@ -203,15 +205,16 @@ export function SummaryCard({ summary, className }: { summary: MoneySummary; cla
       <p className={cn("font-display text-4xl font-semibold tabular", summary.fine_units > 0 && "text-[#ff8a8a]")}>
         <span ref={unitsRef}>{summary.fine_units}</span>
       </p>
-      <dl className="mt-4 grid grid-cols-2 gap-x-2 gap-y-3 text-sm">
-        <div><dt className="text-hero-muted">Штук к оплате</dt><dd className="font-semibold tabular">{summary.to_pay_pieces} шт.</dd></div>
+      <dl className={cn("mt-4 grid gap-x-2 gap-y-3 text-sm", staff ? "grid-cols-2" : "grid-cols-3")}>
+        {staff && <div><dt className="text-hero-muted">Штук к оплате</dt><dd className="font-semibold tabular">{summary.to_pay_pieces} шт.</dd></div>}
         <div><dt className="text-hero-muted">Налог на лень</dt><dd className="font-semibold tabular">{summary.lazy_units} шт.</dd></div>
         <div><dt className="text-hero-muted">Бонусы</dt><dd className="font-semibold tabular">{rub(summary.bonuses)}</dd></div>
         <div><dt className="text-hero-muted">Вычеты</dt><dd className="font-semibold tabular">{rub(summary.deductions)}</dd></div>
       </dl>
       <p className="mt-3 text-xs text-hero-muted">
-        Штуки к оплате — по принятым отчётам{summary.paid_through ? ` после ${dayMonth(summary.paid_through)}` : ""}. Реальная выплата может быть меньше:
-        штрафы, вычеты и налог на лень. Одна штрафная единица — твоя ставка за штуку. Штуки из копилки налога на лень при выплате оплачиваются по пониженной ставке.
+        {staff && <>Штуки к оплате — по принятым отчётам{summary.paid_through ? ` после ${dayMonth(summary.paid_through)}` : ""}. </>}
+        Реальная выплата может быть меньше: штрафы, вычеты и налог на лень. Одна штрафная единица — твоя ставка за штуку.
+        Штуки из копилки налога на лень при выплате оплачиваются по пониженной ставке.
         {summary.old_fines > 0 ? ` Ещё ${summary.old_fines} — старые штрафы в рублях, см. список.` : ""}
       </p>
     </section>

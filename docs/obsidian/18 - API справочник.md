@@ -29,7 +29,9 @@
 ## Профиль, реквизиты, история, смены
 
 `GET/PUT /api/me/payment-profile` · `GET/POST /api/me/profile` (заявка) · `GET /api/me/penalties` (штрафы/бонусы) ·
-`GET /api/me/finances` · `GET /api/schedule/week?offset=` · `GET /api/history` ·
+`GET /api/me/finances` · `GET /api/me/payouts` и `GET /api/me/payouts/{id}` (25.12 ТЗ №13: история выплат сотрудника
+с разбивкой без рублей штрафов, % качества за период, суммы «заработано/выплачено/к выплате»; карточка — расчёт
+со ставками и формулой; чужая выплата — 404, voided-строки не показываются) · `GET /api/schedule/week?offset=` · `GET /api/history` ·
 `POST /api/shifts/create` · `PATCH /api/shifts/{id}` · `POST /api/shifts/{id}/cancel|restore|contact-admin|report` ·
 `POST /api/shifts/pre-declare-off` · `POST /api/shifts/{id}/clear-off` · `GET /api/media/report/{id}`.
 24.11: в `create`/`edit`/`restore` поле `location` может быть `null`/`""` — смена без точки (при включённой настройке
@@ -40,8 +42,10 @@
 (день заполнен, нет одобренного исключения); `GET /api/schedule/week` несёт блок `limits`
 (`enabled, show_numbers, is_staff, show_history, week{done, requested, limit}, days[{date, limit, reserved, available, done, over, state, my_request}]`;
 `show_history` — личный тумблер «объём прошлых дней» смотрящего (11.12): открывает ему `limit`/`done` прошедших дней даже при `show_numbers=false`, `reserved`/`available` остаются скрыты).
-Запросы исключения: `POST /api/limit-requests` `{date, volume, comment?, idempotency_key}` (409 `already_pending`,
-409 `limits_off`), `POST /api/limit-requests/{id}/cancel` (своя, только pending), `GET /api/limit-requests/mine`.
+Запросы исключения: `POST /api/limit-requests` `{date, volume, comment?, point?, idempotency_key}` (409 `already_pending`,
+409 `limits_off`; 25.12 «Пешеходы» №12: при включённой настройке `limit_request_point` точка обязательна — без неё
+422 `point_required`, с ней — сохраняется в `limit_requests.point` и идёт в уведомление и «Лимиты»),
+`POST /api/limit-requests/{id}/cancel` (своя, только pending), `GET /api/limit-requests/mine`.
 10.12: `GET /api/schedule/week` несёт `last_shift` — последняя смена человека с временем и объёмом (`{date, start_time,
 end_time, location, volume}` или `null`), шаблон новой записи «как в прошлый раз» ([[04 - Смены и график]]).
 10.12: там же `norm` — индикатор «Норма выходов»: `{required, done, left, days_left, state: "ok"|"progress"|"risk",
@@ -59,6 +63,9 @@ personal}` — норма недели, сколько выходов запис
 Сотрудник — `GET /api/me/contacts` · `POST /api/me/contacts` `{contacts: [{phone, label?}], idempotency_key}`: заявка на номера
 (первый — основной, всего 1–5; 422 `required` / `too_many` / `duplicate_phone` / `bad_phone` / `no_changes`, 409 `pending` —
 предыдущая ещё на рассмотрении). Российские номера нормализуются к `+7…`, номер другой страны остаётся со своим кодом.
+25.12 «Пешеходы» №16: `GET /api/me/contacts` несёт `replacement` — активную заявку «Запросить замену номера» (плашка
+«Руководитель просит заменить номер»); открытие экрана (из уведомления или плашки) переводит заявку «Отправлен» →
+«Ждёт номер» (`contact_requests.seen_at`, журнал `CONTACT_REPLACEMENT_SEEN`).
 Руководителю (модули `backend/app/contacts.py`, `backend/app/calllist.py`):
 
 | Метод и путь | Что |
@@ -75,6 +82,15 @@ personal}` — норма недели, сколько выходов запис
 Прошедший день в «Обзвоне» — только просмотр (409 `past_date` на `call`/`result`/`schedule`). Заявки на номера решаются
 теми же `GET /api/admin/profile-requests` и `POST /api/admin/profile-requests/{id}/decide` (вид `contacts`; тренер и
 инструктор видят и решают только заявки своих людей — [[03 - Роли и права]]).
+
+**Запрос замены номера (25.12 «Пешеходы» №16).** Таблица `contact_requests` (миграция 96, статусы `sent` «Отправлен» →
+`waiting` «Ждёт номер» → `done` «Выполнен» / `cancelled` «Отменён»); разрешена и когда номер есть, и когда его нет,
+сама не истекает; право `contacts` по сфере человека (как подтверждение заявок). Маршруты: `POST /api/admin/team/{uid}/contact-request`
+`{reason?, idempotency_key}` — активная заявка одна (409 `already_requested`), сотрудник получает уведомление с кнопкой
+на контакты; `GET /api/admin/team/{uid}/contact-requests` — история (кто, когда, причина, исход); `POST /api/admin/contact-requests/{id}/cancel`
+`{idempotency_key}` — отменить. Заявка закрывается сама («Выполнен»), когда контакты подтверждены — заявка сотрудника
+одобрена или руководитель вписал номера сам (единый источник номера — по-прежнему `user_contacts`); идёт с аккаунтом
+при удалении.
 
 ## Цели и события (сотрудник)
 
@@ -137,6 +153,8 @@ personal}` — норма недели, сколько выходов запис
 `POST /api/admin/team/{uid}/assign-exempt` `{on, idempotency_key}` (09.12, право `work_status`, сфера `manages`, себе — можно): «Не показывать в распределении» (в карточке с 25.12 — выключенное «Участвует в распределении») — `users.assign_exempt` (миграция 63), событие `ASSIGN_EXEMPT_SET`; цель approved (409 `not_approved`); ответ `{user}`; человек исчезает из «Смены → Распределение» у всех, включая себя (`assign.may_assign` — false, назначение 403 `forbidden`); смены и «День» не затрагиваются ·
 `POST /api/admin/team/{uid}/rating-exempt` `{on, idempotency_key}` (09.12, право `work_status`, сфера `manages`, себе — можно): «Не учитывать в рейтинге» — `users.rating_exempt` (миграция 64), событие `RATING_EXEMPT_SET`; цель approved (409 `not_approved`); ответ `{user}`; человек вне рейтинга LADDER (`ladder._ranked`) и снапшотов мест, статус и LP целы; скрытые из команды исключены из рейтинга и `ladder.overview` автоматически ·
 `POST /api/admin/team/{uid}/limits-history` `{on, idempotency_key}` (11.12, право `work_status`, сфера `manages`, себе — можно): «Показывать объём прошлых дней» — `users.limits_history` (миграция 78), событие `LIMITS_HISTORY_SET`; цель approved (409 `not_approved`); ответ `{user}`; в «Графике» у человека прошедшие дни показывают факт против лимита («Сделано 430 из 400»), `week_limits.show_history` открывает ему полную индикацию (`limit`/`done`/`reserved`/`available`, 19.12) даже при выключенной общей видимости; только отображение — резерв, блокировка записи и исключения не меняются ·
+`POST /api/admin/team/{uid}/refresh-username` `{idempotency_key}` (25.12 «Пешеходы» №6, право `profiles`): Telegram переспрашивается в маршруте (`get_chat`), сервис пишет через `touch_username` и журналирует `USERNAME_REFRESHED` (старое → новое); чата с ботом нет — 409 `no_chat` («бот ещё не писал этому сотруднику — откройте профиль по ID»), username так и не появился — 200 и `username: null`; идемпотентность по ключу ·
+`POST /api/admin/team/{uid}/remind-username` `{idempotency_key}` (25.12 «Пешеходы» №6, право `profiles`): напоминание сотруднику, как задать username («Настройки → Имя пользователя») и зачем; журнал `USERNAME_REMINDER_SENT` ·
 `POST /api/admin/team/{uid}/delete` `{idempotency_key}` (право `delete_accounts` — только владелец, грантом не выдаётся): полное удаление аккаунта со всеми данными (смены, отчёты, деньги, анкеты и обучение, «Карьера» и LP, лимиты, качество, опросы, заявки на инструкторство, ссылки, гранты, журнал человека; устройство — [[03 - Роли и права]], «Полное удаление аккаунта»), чужие записи остаются — ссылки на человека обнуляются; не-владельцу нельзя (403 `forbidden`, и с выданным раньше грантом), владельца — нельзя (409 `owner`), себя — нельзя (409 `self`); неизвестная карте ссылка на человека — 409 `linked`, ничего не изменилось; перед удалением — исключение из групп Telegram; в журнале `ACCOUNT_DELETED` под актором (внутренний номер, статус и счётчики убранных строк — без ФИО и Telegram ID); ответ `{deleted, changed}`; после удаления живая ссылка регистрирует человека с нуля ·
 `POST /api/admin/team/{uid}/grants` — личные разрешения (30.11): тело `{grants: {capability: bool}, idempotency_key}` —
 частичная карта, выдаётся любая capability, входящая в `GRANTABLE` ([[03 - Роли и права]]; `roles`/`grants`, управляющие права LADDER, `finance` и `delete_accounts` — 422 `bad_capability`), цель — approved, не владелец
@@ -155,10 +173,24 @@ personal}` — норма недели, сколько выходов запис
 в неделе (`week.limits`) у дней добавлены `pct_done`/`pct_fill`/`pending_fact`/`people`, у недели — `week.pct_done`;
 руководитель видит цифры и при выключенной системе лимитов (`enabled: false`, дни с цифрами без лимита) ·
 `GET /api/admin/reports(/counts)` · `GET /api/admin/stats` · `GET /api/admin/penalties` · `PATCH /api/admin/shifts/{id}` ·
-аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` · `GET /api/admin/analytics/team` · `GET /api/admin/analytics/bounds` · `POST /api/admin/analytics/export` · `GET /api/admin/analytics/trends` ·
+аналитика (09.12, право `analytics`) `GET /api/admin/analytics/people?show_blocked=` · `GET /api/admin/analytics/person?user_id=&from=&to=` · `POST /api/admin/analytics/quality` · `GET /api/admin/analytics/series` · `GET /api/admin/analytics/team` · `GET /api/admin/analytics/efficiency` (25.12) · `GET /api/admin/analytics/bounds` · `POST /api/admin/analytics/export` · `GET /api/admin/analytics/trends` ·
 `POST /api/admin/shifts/{id}/review|review-fine|no-show|result|delete` · `GET /api/admin/violations` · `POST /api/admin/violations/scan` ·
 `POST /api/admin/violations/{id}/fine|waive` · `GET /api/media/violation/{id}/{index}` ·
 факт дня `GET /api/admin/day-actuals?days=N` (1–400, по умолчанию 14 — история за всё время, 10.12; с 18.12 ещё `since` — граница «не требовать факт раньше даты»), `POST /api/admin/day-actuals/since` (18.12, аудит: `{since?, idempotency_key}`, пусто — сегодня, будущее — 422 `bad_date`; маршрут стоит раньше `{day}`), `POST /api/admin/day-actuals/{day}`, `POST …/{day}/annul` · `GET /api/media/tx/{id}`.
+**«Замеры» (25.12, ТЗ «Пешеходы» №10 — [[31 - Замеры работы]], право `work_checks`)**:
+`POST /api/admin/work-checks?user_id=&shift_id=&measured_at=&confirm=` — фото сырым телом (jpg/png/webp ≤ 10 МБ,
+как у отчётов) → черновик-карточка `{check, ocr_budget?}`: OCR «имя → сколько сделано» (общий лимит
+распознаваний), смена по дню и времени замера, часы/ед-час/прирост против последнего подтверждённого замера
+смены; сомнительное распознавание — `check.reasons` (ничего не записано, ждёт подтверждения), повтор того же
+файла по этой смене — 409 `duplicate`; `GET /api/admin/work-checks?day=&user_id=` → `{day, items, people[],
+team}` (итог/прирост/ед-час/% запроса по людям + командный результат day_actuals, черновики рядом);
+`GET /api/admin/work-checks/{user_id}/history` → `{items}` (confirmed + corrected, новыми сверху);
+`POST /api/admin/work-checks/{id}/confirm` `{user_id?, units?, kind?, note?, idempotency_key}` → `{check, changed}`
+— запись замера (без сотрудника — 422 `user_required`, повторный confirm — 409 `already_confirmed`);
+`POST /api/admin/work-checks/{id}/correct` `{units, kind?, note?, idempotency_key}` — правка новой строкой
+(`supersedes_id`, старая → `corrected`); `POST /api/admin/work-checks/{id}/discard` `{idempotency_key}` —
+удалить черновик; `GET /api/media/workcheck/{id}` — фото замера (подписанная ссылка). В ответе события
+`GET /api/admin/events` — `work_checks` (замеры, привязанные к событию).
 **«Оштрафовать» при проверке (09.12)**: `POST /api/admin/shifts/{id}/review-fine` (право `review`; тело `{units, comment?,
 idempotency_key}`) — штраф в единицах, отчёт НЕ закрывается (`report_state` остаётся `pending_review`, «Принять» доступно
 после). Ответ `{tx, changed}`; `source=review_fine` (один живой на смену, повтор заменяет), принятие/ручной результат его
@@ -177,7 +209,12 @@ username, telegram_id, blocked, network_id}]}` (заблокированные �
 для графика (день ≤120 / неделя ≤104 бакетов, последние); нет данных — объёмы 0, pct/ед-час null; 422 `bad_granularity`.
 `GET /api/admin/analytics/team?from=&to=&show_blocked=` → `{people[], totals, weekdays[7], problems[]}` — аналитика
 команды в сфере актёра (массовые запросы), дни недели, проблемные (пороги: выполнение <70%, штрафы ≥1000 ₽, ед/час <3,
-нет подтверждённых отчётов). `GET /api/admin/analytics/bounds` → `{first_shift, first_fine, first_quality, first_date}` —
+нет подтверждённых отчётов). `GET /api/admin/analytics/efficiency?from=&to=` (25.12, ТЗ «Пешеходы» №2, право
+`analytics`, сфера как в `team`) → `{from, to, prev_from, prev_to, settings, team, people[], points[], trainers[],
+instructors[], candidates[]}` — слой «Эффективность»: личная цель = запрос × min(1, выдано ÷ план команды) за день,
+зоны «ниже нормы/в норме/выше нормы», балльная оценка 0–100 (веса `eff_*`, сумма 100), динамика ▲/▼/—, флаги,
+рекомендации, среднее по PRIME; только расчёт и рекомендации, статусы LADDER не меняет (§23 п.16).
+`GET /api/admin/analytics/bounds` → `{first_shift, first_fine, first_quality, first_date}` —
 первые дни хранения данных в сфере (для «всё время», null если данных нет). `POST /api/admin/analytics/export`
 `{date_from, date_to, show_blocked?, user_id?, compare_from?, compare_to?}` → `{ok}` — «Экспорт анализа» в Excel
 (листы Команда/Сотрудники/Дни/Штрафы/Качество/Производительность/Сравнение, исходные+расчётные), файл уходит в бот
@@ -223,17 +260,39 @@ end_time, volume, location, trainee, assignable}]`), и точки (`points` с 
 легаси-авторасчёт; 19.11: в ручном режиме `pieces_pay` = введённой сумме, `lazy_units` = 0 — копилка не режет сумму;
 24.11: каждая строка несёт `open_debts [{id, type, amount, pieces, event_date}]` — активные вычеты и штрафы человека
 старыми первыми, мастер вычитает их из вписанной суммы живьём; 30.11: `show_blocked: bool` — показать заблокированных
-в списке, по умолчанию `false`; строка несёт `blocked: bool`), `POST /api/admin/payouts` (choices с `amount`; отмеченный
+в списке, по умолчанию `false`; строка несёт `blocked: bool`; 25.12 №1: ответ несёт `lazy_rule {enabled, allowance_pct,
+multiplier}` — параметры правила v3 для формулы у копилки), `POST /api/admin/payouts` (choices с `amount`; отмеченный
 заблокированный принимается — сервер включает заблокированных в расчёт фиксации, в выплату идут только отмеченные;
 08.12: `notify`/`notify_all` (оба по умолчанию `true`) — после успешной фиксации создаётся рассылка-уведомление
-с подписью «от администратора» и периодом выплаты, `payout_batches.notify_broadcast_id`; повтор с тем же ключом
-уведомление не дублирует),
+с подписью «от администратора» и периодом выплаты (25.12, ТЗ «Пешеходы» №15: текст — редактируемый шаблон
+`payout_commit_notice` с {period}/{total}/{people}/{banks}; отправка выключается настройкой `payout_commit_notice_enabled`),
+`payout_batches.notify_broadcast_id`; повтор с тем же ключом уведомление не дублирует; 25.12: `expected` — итоги
+последнего подтверждённого предпросмотра, сервер сверяет со свежим пересчётом, расхождение — 409 `calc_changed`
+с пересчитанными строками (`rows`, `total`), ничего не фиксируется; фиксация помечает черновик мастера
+`committed_batch_id`),
 `GET /api/admin/payouts(/{id})` (в списке — флаг `ocr` и `ocr_budget`: счётчик распознаваний — `limit`, `left` (null — не
 считается), `reserve`, `paused`, `refused`, `until` (ISO), `until_hm`; null, когда распознавание не настроено),
-`POST /api/admin/payouts/{id}/edit|annul|excel` · `POST /api/admin/lazy-pool/reset` (18.11: обнулить копилки налога на лень) ·
+`POST /api/admin/payouts/{id}/edit|annul|excel` ·
+25.12 (ТЗ «Пешеходы» №15, право `money`): черновик мастера `GET|PUT|DELETE /api/admin/payouts/draft`
+(PUT `{revision, state}`; 0 — создать; устаревшая ревизия — 409 `stale_revision` с текущим черновиком в `draft`,
+зафиксированный — 409 `committed`) · фото черновика `POST /api/admin/payouts/draft/photo` (raw-картинка →
+`{id, url, sha256}`, дедуп по sha256; просмотр — подписанная `GET /api/media/draft/{id}`, право `admin_user`) ·
+«Переводы» `GET /api/admin/payouts/{id}/transfers` (строки: сумма/выплачено/остаток/статус `unpaid|partial|paid` и
+история отметок; группы по банкам с `closed` — «Банк закрыт»; общий `progress`) · отметки `POST /api/admin/payouts/{id}/mark`
+(`{item_id, amount?, comment?, idempotency_key}`; без `amount` — весь остаток; сумма отметок строки не больше строки —
+422 `overpay`; аннулированная выплата — 409 `annulled`) · `POST /api/admin/payouts/{id}/unmark`
+(`{item_id, mark_id?, comment?}` — снять всегда, история остаётся) ·
+`POST /api/admin/lazy-pool/reset` (18.11: обнулить копилки налога на лень) ·
 `GET /api/admin/lazy-history?user_id=` (10.12: дни отбираются по правилу своего дня — v2 «ниже порога ИЛИ запроса»,
 в строках `tolerance` — допуск выдачи команды этого дня, у старых дней 0; копилка — `payouts.lazy_pool` с границей
-`raw:lazy_rule_v2_since`, допуск `lazy_day_tolerance` меняется `PATCH /api/admin/settings`, право `money`) ·
+`raw:lazy_rule_v2_since`, допуск `lazy_day_tolerance` меняется `PATCH /api/admin/settings`, право `money`;
+25.12 №1: у дней правила v3 — `rule/goal/shortfall/shortfall_pct/allowance/multiplier/units`, рядом параметры
+`rule_v3 {enabled, since, allowance_pct, multiplier}`) ·
+`POST /api/admin/lazy-pool/convert/preview` и `POST /api/admin/lazy-pool/convert` (25.12 ТЗ №7: предпросмотр и
+проведение конвертации копилки налога на лень в штрафные единицы — `пол(units × (rate_base − rate_lazy) ÷ unit_rate)`,
+дробный остаток остаётся в копилке; право `money` — только владелец; идемпотентность по ключу; при конвертации
+штраф `source='lazy_conversion'` и строка `lazy_writes`) ·
+`GET /api/admin/lazy-conversions?user_id=` (25.12: история конвертаций человека) ·
 `POST /api/admin/payouts/parse-photo?network_id=&confirm=1&fresh=1` (raw-картинка ведомости → `{rows, dropped, cached,
 ocr_budget}`; строки с сопоставлением команде, в БД пишется только счётчик лимита. `confirm=1` — приложение спросило,
 прежде чем потратить одно из последних распознаваний; `fresh=1` — спросить модель заново, хотя это фото уже
@@ -263,6 +322,7 @@ ocr_budget}`; строки с сопоставлением команде, в Б
 - `GET …/analytics?from=&to=` — аналитика фонда за период (до 10 лет) с сравнением с прошлым периодом; `POST …/export` (`kind=report`) выгружает книгу с 6 листами в Telegram ([[28 - Финансы владельца]]).
 - **Сборы** (`/api/admin/finance/collections` — владелец; `/api/collections` — сотрудник): список/создание/карточка/правка (с версионированием условий), `status`, `close`, `annul`, `invite`, `approve`, `decline`, `remove` (с флагом возврата), `media` (до 10 фото); сотрудник — `GET /api/collections`, `GET /api/collections/{id}`, `POST …/join|leave|decline` ([[30 - Сборы и подписки]]).
 - **Подписки** (`/api/admin/finance/subscriptions` — владелец; `/api/subscriptions` — сотрудник; `/api/admin/subscription-delivery` — право `subscription_delivery`, без цен и процентов): список/создание/карточка/правка условий, подключение, периоды, подтверждение ручной оплаты, продление, отказ/отключение с расчётом возврата, выдача услуги (`delivered`); сотрудник — `GET /api/subscriptions`, `GET /api/subscriptions/{id}`, `POST …/join|pay|cancel|toggle-renew` ([[30 - Сборы и подписки]]).
+- **Магазин** (25.12, №11; `/api/shop*` — сотрудник, `/api/admin/shop/accrual*` — право `money`): `GET /api/shop` (каталог позиций `shop=1` с ценой для этого сотрудника + баланс), `GET /api/shop/my` (баланс, начисления, покупки со снимками), `GET /api/shop/{id}`, `POST /api/shop/{id}/buy` (нехватка — 409 `insufficient_units`); начисление: `GET /api/admin/shop/accrual/preview?date_from=&date_to=` (принятые к оплате единицы периода), `POST /api/admin/shop/accrual` (422 `over_proposed`), `POST /api/admin/shop/accruals/{id}/correct` (корректировка, ниже нуля — 422 `negative_balance`), `GET /api/admin/shop/accruals` ([[30 - Сборы и подписки]]).
 - `GET/POST …/sources`, `PATCH/DELETE …/sources/{id}` — источники (custom создаёт владелец; встроенному — только
   его поле; архив custom без ссылок, иначе 409 `in_use`).
 - `GET/POST …/split` — распределение (сумма 100, иначе 422 `bad_split`; новая версия — только будущие взносы).

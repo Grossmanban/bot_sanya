@@ -52,12 +52,22 @@ function soon(minutes: number): string {
   return `через ${text} после приглашения`;
 }
 
+/** 25.12 (ТЗ «Пешеходы» №9): the counters are the filters — a chip click filters the list, the choice lives in the
+ * parent and survives the trip into the card and back. */
+type WaveFilter = "can" | "cannot" | "waiting" | "sending" | "undelivered" | "selected";
+const FILTER_TITLES: Record<WaveFilter, string> = {
+  can: "Я могу", cannot: "Я не могу", waiting: "Без ответа", sending: "Отправляется",
+  undelivered: "Не доставлено", selected: "Выбрано",
+};
+
 /** 18.12 (ТЗ онбординга §5): «Приглашения» — the waves on dates. A wave is one message with «Я могу» / «Я не могу» to
  * every chosen candidate; the list follows the delivery and the answers, a wave opens into the lists by the answer. */
 export function WavesPanel({ onDone }: { onDone: () => void }) {
   const canWaves = useCan("training_waves");
   const { data, reload } = useLoad(() => api.admin.waves(), []);
   const [view, setView] = useState<{ kind: "list" } | { kind: "wave"; id: number } | { kind: "new" }>({ kind: "list" });
+  // the chip filter of the list — kept here, so coming back from a wave keeps it (№9)
+  const [filter, setFilter] = useState<WaveFilter | null>(null);
   usePolling(reload, (data?.items ?? []).some((w) => w.counts.sending > 0));
   const changed = () => { reload(); onDone(); };
   if (view.kind === "new") {
@@ -65,9 +75,11 @@ export function WavesPanel({ onDone }: { onDone: () => void }) {
                        onSent={(id) => { changed(); setView({ kind: "wave", id }); }} />;
   }
   if (view.kind === "wave") {
-    return <WaveCard id={view.id} onBack={() => setView({ kind: "list" })} onChanged={changed} />;
+    return <WaveCard id={view.id} onBack={() => setView({ kind: "list" })} onChanged={changed}
+                     filter={filter} onFilter={setFilter} />;
   }
-  const items = data?.items ?? [];
+  const all = data?.items ?? [];
+  const items = all.filter((w) => !filter || (w.counts[filter] ?? 0) > 0);
   return (
     <section className={card}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -76,35 +88,65 @@ export function WavesPanel({ onDone }: { onDone: () => void }) {
       </div>
       <p className="mt-2 text-sm text-muted-foreground">
         Волна — одно приглашение на дату всем выбранным кандидатам: в боте они отвечают кнопками «Я могу» и «Я не могу».
-        Число мест не ограничивает рассылку — оно нужно для окончательного выбора.
+        Число мест не ограничивает рассылку — оно нужно для окончательного выбора. Чипы со счётчиками — фильтры списка.
       </p>
-      {!data ? <Skeleton className="mt-4 h-20 rounded-2xl" /> : items.length === 0 ? (
+      {filter && (
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          Показаны волны, где есть «{FILTER_TITLES[filter]}».
+          <Button variant="ghost" size="sm" className="h-8 rounded-lg" onClick={() => setFilter(null)}>Сбросить</Button>
+        </p>
+      )}
+      {!data ? <Skeleton className="mt-4 h-20 rounded-2xl" /> : all.length === 0 ? (
         <p className="mt-4 text-sm text-muted-foreground">Волн ещё не было. Выберите дату — и кандидатам придёт приглашение.</p>
+      ) : items.length === 0 ? (
+        <p className="mt-4 text-sm text-muted-foreground">Под этот фильтр волн нет.</p>
       ) : (
         <ul className="mt-4 space-y-2">
-          {items.map((w) => <li key={w.id}><WaveRow w={w} onOpen={() => setView({ kind: "wave", id: w.id })} /></li>)}
+          {items.map((w) => <li key={w.id}><WaveRow w={w} onOpen={() => setView({ kind: "wave", id: w.id })}
+                                                    onPick={setFilter} picked={filter} /></li>)}
         </ul>
       )}
     </section>
   );
 }
 
-function WaveChips({ c, status = "sent" }: { c: WaveCounts; status?: Wave["status"] }) {
+function WaveChips({ c, status = "sent", onPick, picked }: { c: WaveCounts; status?: Wave["status"];
+  onPick?: (f: WaveFilter | null) => void; picked?: WaveFilter | null }) {
+  const pick = (f: WaveFilter) => onPick?.(picked === f ? null : f);
+  const clickable = "press inline-flex min-h-6 items-center gap-1";
   return (
     <div className="flex flex-wrap gap-1.5">
       {status === "selected" && <span className={cn(chip, tone.go)}>Список сформирован</span>}
       {status === "closed" && <span className={cn(chip, tone.muted)}>Закрыта без выбора</span>}
-      <span className={cn(chip, c.can ? tone.go : tone.muted)}>Я могу · {c.can}</span>
-      <span className={cn(chip, c.cannot ? "bg-muted text-foreground" : tone.muted)}>Я не могу · {c.cannot}</span>
-      <span className={cn(chip, c.overdue ? tone.cancel : c.waiting ? tone.wait : tone.muted)}>
+      <button type="button" aria-pressed={picked === "can"} onClick={() => pick("can")}
+              className={cn(clickable, chip, c.can ? tone.go : tone.muted, picked === "can" && "ring-2 ring-primary")}>
+        Я могу · {c.can}
+      </button>
+      <button type="button" aria-pressed={picked === "cannot"} onClick={() => pick("cannot")}
+              className={cn(clickable, chip, c.cannot ? "bg-muted text-foreground" : tone.muted, picked === "cannot" && "ring-2 ring-primary")}>
+        Я не могу · {c.cannot}
+      </button>
+      <button type="button" aria-pressed={picked === "waiting"} onClick={() => pick("waiting")}
+              className={cn(clickable, chip, c.overdue ? tone.cancel : c.waiting ? tone.wait : tone.muted, picked === "waiting" && "ring-2 ring-primary")}>
         Без ответа · {c.waiting}{c.overdue > 0 ? ` (просрочено ${c.overdue})` : ""}
-      </span>
+      </button>
       {c.sending > 0 && (
-        <span className={cn(chip, tone.wait)}><LoaderCircle className="mr-1 inline size-3 animate-spin" />Отправляется · {c.sending}</span>
+        <button type="button" aria-pressed={picked === "sending"} onClick={() => pick("sending")}
+                className={cn(clickable, chip, tone.wait, picked === "sending" && "ring-2 ring-primary")}>
+          <LoaderCircle className="mr-1 inline size-3 animate-spin" />Отправляется · {c.sending}
+        </button>
       )}
-      {c.undelivered > 0 && <span className={cn(chip, tone.cancel)}>Не доставлено · {c.undelivered}</span>}
+      {c.undelivered > 0 && (
+        <button type="button" aria-pressed={picked === "undelivered"} onClick={() => pick("undelivered")}
+                className={cn(clickable, chip, tone.cancel, picked === "undelivered" && "ring-2 ring-primary")}>
+          Не доставлено · {c.undelivered}
+        </button>
+      )}
       {c.selected + c.not_selected > 0 && (
-        <span className={cn(chip, tone.muted)}>Выбрано · {c.selected} · не выбрано · {c.not_selected}</span>
+        <button type="button" aria-pressed={picked === "selected"} onClick={() => pick("selected")}
+                className={cn(clickable, chip, tone.muted, picked === "selected" && "ring-2 ring-primary")}>
+          Выбрано · {c.selected} · не выбрано · {c.not_selected}
+        </button>
       )}
     </div>
   );
@@ -113,19 +155,23 @@ function WaveChips({ c, status = "sent" }: { c: WaveCounts; status?: Wave["statu
 const trainersLine = (list: Wave["trainers"]) =>
   list.map((t) => `${t.name} — ${t.current} из ${t.recommended}`).join(", ");
 
-function WaveRow({ w, onOpen }: { w: Wave; onOpen: () => void }) {
+function WaveRow({ w, onOpen, onPick, picked }: { w: Wave; onOpen: () => void;
+  onPick?: (f: WaveFilter | null) => void; picked?: WaveFilter | null }) {
   return (
-    <button type="button" onClick={onOpen} className="press block w-full space-y-2 rounded-2xl bg-muted/50 px-4 py-3 text-left">
-      <div className="flex items-center justify-between gap-3">
-        <p className="min-w-0 font-semibold">
-          {w.date_text}, {w.weekday}{w.time ? ` · в\u00a0${w.time}` : ""}{w.location ? ` · ${w.location}` : ""}
-        </p>
-        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-      </div>
-      <p className="text-xs text-muted-foreground">Отправлена {w.sent_text}{w.wait ? ` · ${w.wait} назад` : ""}</p>
-      <WaveChips c={w.counts} status={w.status} />
+    <div className="space-y-2 rounded-2xl bg-muted/50 px-4 py-3">
+      {/* 25.12 (№9): the row opens by its head, the chips are the filters of the list — they must not nest in a button */}
+      <button type="button" onClick={onOpen} className="press block w-full space-y-1 text-left">
+        <span className="flex items-center justify-between gap-3">
+          <span className="min-w-0 font-semibold">
+            {w.date_text}, {w.weekday}{w.time ? ` · в\u00a0${w.time}` : ""}{w.location ? ` · ${w.location}` : ""}
+          </span>
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+        </span>
+        <span className="block text-xs text-muted-foreground">Отправлена {w.sent_text}{w.wait ? ` · ${w.wait} назад` : ""}</span>
+      </button>
+      <WaveChips c={w.counts} status={w.status} onPick={onPick} picked={picked} />
       {w.trainers.length > 0 && <p className="text-xs text-muted-foreground">Обучающие: {trainersLine(w.trainers)}</p>}
-    </button>
+    </div>
   );
 }
 
@@ -147,10 +193,11 @@ function leastLoaded(options: WaveOption[], draft: Record<number, number>): Wave
   return [...options].sort((a, b) => free(b) - free(a) || ratio(a) - ratio(b) || a.id - b.id)[0];
 }
 
-/** One wave in full: the counters, the repeat for the undelivered, the candidates by their answer and — while the
- *  wave is open — the final choice (ТЗ онбординга §5): whom to take on the date and the trainer for each. Those who
- *  can go by the rating (§6) — the switch returns the pure answer time. */
-function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; onChanged: () => void }) {
+/** One wave in full: the counters (the chips filter the groups here too, №9), the repeat for the undelivered, the
+ *  candidates by their answer and — while the wave is open — the final choice (ТЗ онбординга §5): whom to take on
+ *  the date and the trainer for each. Those who can go by the rating (§6) — the switch returns the pure answer time. */
+function WaveCard({ id, onBack, onChanged, filter, onFilter }: { id: number; onBack: () => void; onChanged: () => void;
+  filter: WaveFilter | null; onFilter: (f: WaveFilter | null) => void }) {
   const canWaves = useCan("training_waves");
   const canAssign = useCan("training_assign");
   const { data, reload } = useLoad(() => api.admin.wave(id), [id]);
@@ -281,7 +328,14 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
           {data.time ? `в ${data.time}` : "время не указано"}{data.location ? ` · ${data.location}` : ""}
           {" · "}отправлена {data.sent_text}{data.wait ? ` · ${data.wait} назад` : ""}
         </p>
-        <div className="mt-3"><WaveChips c={c} status={data.status} /></div>
+        <div className="mt-3"><WaveChips c={c} status={data.status} onPick={onFilter} picked={filter} /></div>
+        {filter && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Показаны только «{FILTER_TITLES[filter]}».
+            <button type="button" className="ml-2 font-semibold text-primary underline-offset-2 hover:underline"
+                    onClick={() => onFilter(null)}>Показать всех</button>
+          </p>
+        )}
         {c.undelivered > 0 && (
           <div className="mt-3 space-y-2 rounded-2xl bg-cancel-soft px-4 py-3 text-sm text-cancel">
             <p className="flex items-start gap-2">
@@ -364,7 +418,8 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
           Окончательный выбор и отправку волн делают те, у кого есть право «Массовые приглашения».
         </p>
       )}
-      {group("Я могу", can.filter((i) => i.active), !canChoose ? undefined : byTime
+      {/* №9: the chips filter the groups — only the matching ones (or their subset) stay on the screen */}
+      {(!filter || filter === "can") && group("Я могу", can.filter((i) => i.active), !canChoose ? undefined : byTime
         ? "Сверху — кто ответил раньше. Отметьте галочками, кого берёте."
         : "Сверху — приоритетные анкеты, дальше по рейтингу (опыт, общение, удобные дни, ожидание); при равном — кто ответил раньше. Отметьте галочками, кого берёте.",
         (
@@ -378,10 +433,14 @@ function WaveCard({ id, onBack, onChanged }: { id: number; onBack: () => void; o
             ))}
           </div>
         ), canChoose)}
-      {group("Я не могу", data.cannot.filter((i) => i.active), "Кандидаты остаются в онбординге — им предложат другую дату.")}
-      {group("Ждут ответа", data.waiting.filter((i) => i.active), undefined, undefined, canChoose)}
-      {group("Больше не в онбординге", left, "Этим кандидатам напоминания не уходят.")}
-      {group("Итог выбора", data.rest, "Выбранным назначено обучение — как при обычном назначении: те же подтверждения и напоминания.")}
+      {(!filter || filter === "cannot") && group("Я не могу", data.cannot.filter((i) => i.active), "Кандидаты остаются в онбординге — им предложат другую дату.")}
+      {(!filter || ["waiting", "sending", "undelivered"].includes(filter)) && group(
+        "Ждут ответа",
+        data.waiting.filter((i) => i.active && (filter !== "sending" || i.sending)
+          && (filter !== "undelivered" || i.delivered === false)),
+        undefined, undefined, canChoose)}
+      {(!filter) && group("Больше не в онбординге", left, "Этим кандидатам напоминания не уходят.")}
+      {(!filter || filter === "selected") && group("Итог выбора", data.rest, "Выбранным назначено обучение — как при обычном назначении: те же подтверждения и напоминания.")}
       <AlertDialog open={askClose} onOpenChange={(o) => !o && setAskClose(false)}>
         <AlertDialogContent className="rounded-3xl">
           <AlertDialogHeader>

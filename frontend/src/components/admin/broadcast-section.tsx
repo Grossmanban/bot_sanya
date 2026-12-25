@@ -782,11 +782,13 @@ function Receipts({ id, ack, replies }: { id: number; ack: boolean; replies: boo
           {answered.map((r) => (
             <div key={r.user_id} className="rounded-xl bg-card p-3 text-sm">
               <p className="font-medium">
-                <a href={r.username ? `https://t.me/${r.username}` : "#"} className="underline-offset-2 hover:underline"
+                {/* 25.12 (ТЗ «Пешеходы» №6): одна политика ссылок — openProfile: t.me при username, без него —
+                    запасная шторка с ID; отдельного построения t.me здесь больше нет */}
+                <a href="#" className="underline-offset-2 hover:underline"
                    onClick={(e) => { e.preventDefault(); openProfile(r.username, r.telegram_id, r.name); }}>
                   {r.name}
                 </a>
-                {r.username && <span className="font-normal text-muted-foreground"> @{r.username}</span>}
+                <span className="font-normal text-muted-foreground"> {r.username ? `@${r.username}` : `ID ${r.telegram_id}`}</span>
               </p>
               {r.replies.map((x, i) => (
                 <p key={i} className="mt-1 whitespace-pre-wrap">

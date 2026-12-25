@@ -242,6 +242,46 @@ def touch_username(conn: sqlite3.Connection, user: dict, username: str | None) -
     return user
 
 
+def refresh_username(conn: sqlite3.Connection, actor: dict, user_id: int, fetched: str | None,
+                     key: str) -> tuple[dict, bool]:
+    """25.12 (ТЗ «Пешеходы» №6): «Обновить юзернейм» в карточке «Команды». Telegram переспрашивается в
+    маршруте (get_chat) — сюда приходит готовое значение; пишем через touch_username и журналируем смену.
+    Право «Профили», у тренера — свои люди. Идемпотентность по ключу запроса."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return get_user(conn, user_id), False
+        actor = _fresh_actor(conn, actor)
+        user = get_user(conn, user_id)
+        if user is None:
+            raise ServiceError("Пользователь не найден", 404, "not_found")
+        if not perms.can(actor, "profiles", user):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        old = user["username"]
+        user = touch_username(conn, user, fetched)
+        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="USERNAME_REFRESHED", key=key,
+                  old={"username": old}, new={"username": fetched})
+    return user, old != fetched
+
+
+def remind_username(conn: sqlite3.Connection, actor: dict, user_id: int, key: str) -> dict:
+    """25.12 (ТЗ «Пешеходы» №6): «Напомнить про username» — the journal marks the attempt; the notification
+    itself is sent by the route after the transaction (notifier.spawn, как в training.decide)."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            return get_user(conn, user_id)
+        actor = _fresh_actor(conn, actor)
+        user = get_user(conn, user_id)
+        if user is None:
+            raise ServiceError("Пользователь не найден", 404, "not_found")
+        if not perms.can(actor, "profiles", user):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="USERNAME_REMINDER_SENT", key=key,
+                  new={"username": user["username"]})
+    return get_user(conn, user_id)
+
+
 def ensure_admin(conn, telegram_id: int, first_name: str, last_name: str, username: str | None) -> dict | None:
     """Admins from ADMIN_IDS get an approved admin account without a registration request."""
     if telegram_id not in settings.admin_ids:
@@ -306,9 +346,10 @@ def create_registration(conn, telegram_id: int, username: str | None, first_name
 
 
 def is_candidate(conn, user_id: int) -> bool:
-    """A pending person with an open questionnaire: decided in «Онбординг», not in «Команда» (ТЗ 28.10 §14)."""
-    return conn.execute("SELECT 1 FROM applications WHERE user_id = ? AND status IN ('new','scheduled')",
-                        (user_id,)).fetchone() is not None
+    """A pending person with an open questionnaire: decided in «Онбординг», not in «Команда» (ТЗ 28.10 §14).
+    An archived questionnaire (25.12, ТЗ «Пешеходы» №3) is out of the pipeline — it doesn't keep the status."""
+    return conn.execute("SELECT 1 FROM applications WHERE user_id = ? AND status IN ('new','scheduled') "
+                        "AND archived_at IS NULL", (user_id,)).fetchone() is not None
 
 
 def candidates(conn, user_ids) -> set[int]:
@@ -317,7 +358,8 @@ def candidates(conn, user_ids) -> set[int]:
     if not ids:
         return set()
     return {r[0] for r in conn.execute(
-        f"SELECT DISTINCT user_id FROM applications WHERE status IN ('new','scheduled') AND user_id IN ({','.join('?' * len(ids))})",
+        f"SELECT DISTINCT user_id FROM applications WHERE status IN ('new','scheduled') AND archived_at IS NULL "
+        f"AND user_id IN ({','.join('?' * len(ids))})",
         ids)}
 
 
@@ -812,13 +854,17 @@ def set_user_hidden(conn, actor: dict, user_id: int, on: bool, key: str) -> tupl
 # where the person's rows point at each other: a claim — before its LP transaction, a limit request — before its shift.
 # test_account_delete walks every foreign key to users against this map: a new table must be written in here.
 _OWN_ROWS = (
-    "shift_change_requests", "reports", "attendance_violations", "financial_transactions", "payout_items",
-    "payment_profile_log", "payment_profiles", "broadcast_deliveries", "broadcast_replies", "event_entries",
+    "shift_change_requests", "reports", "attendance_violations", "financial_transactions",
+    # 25.12 (ТЗ «Пешеходы» №15): payout_marks points at payout_items — it goes first
+    "payout_marks", "payout_items",
+    "payment_profile_log", "payment_profiles", "payout_draft_files", "payout_drafts",
+    "broadcast_deliveries", "broadcast_replies", "event_entries",
     "event_participants", "duel_entries", "product_access", "group_members", "group_invites", "training_access",
     "manual_access", "manual_progress", "profile_requests", "user_grants", "user_contacts", "call_log",
     "ladder_achievement_claims", "ladder_weeks", "ladder_status_history", "ladder_recommendations",
     "ladder_exceptions", "ladder_rank_snapshots", "lp_transactions", "limit_requests", "quality_marks",
-    "poll_votes", "instructor_requests",
+    "poll_votes", "instructor_requests", "contact_requests", "lazy_conversions", "lazy_writes", "work_checks",
+    "shop_accruals",  # 25.12 (ТЗ «Пешеходы» №11): баланс единиц магазина уходит с человеком
 )
 
 
@@ -872,6 +918,8 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             conn.execute("UPDATE training_requests SET initiator_id = NULL WHERE initiator_id = ?", (user_id,))
             conn.execute(f"DELETE FROM training_cancellations WHERE application_id IN {mine_apps}", (user_id,))
             conn.execute(f"DELETE FROM candidate_messages WHERE application_id IN {mine_apps}", (user_id,))
+            # 25.12 (ТЗ «Пешеходы» №8): the actualization cycles go with the questionnaires
+            conn.execute(f"DELETE FROM refresh_history WHERE application_id IN {mine_apps}", (user_id,))
             conn.execute("DELETE FROM applications WHERE user_id = ?", (user_id,))
             # other people's rows pointing at his money (referral bonuses on their applications, linked transactions)
             conn.execute(f"UPDATE applications SET stage1_bonus_tx = NULL WHERE stage1_bonus_tx IN {mine_tx}", (user_id,))
@@ -889,6 +937,9 @@ def delete_account(conn, actor: dict, user_id: int, key: str) -> tuple[bool, boo
             conn.execute("""DELETE FROM subscription_periods WHERE member_id IN (
                 SELECT id FROM subscription_members WHERE user_id = ?)""", (user_id,))
             conn.execute("DELETE FROM subscription_members WHERE user_id = ?", (user_id,))
+            # 25.12 (№7): конвертации копилки ссылаются на проводку штрафа, списания — на конвертацию: раньше обеих
+            conn.execute("DELETE FROM lazy_writes WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM lazy_conversions WHERE user_id = ?", (user_id,))
             # 10.12: дуэль уходит вместе с участником — сопернику остаётся то, что ставка уже перевела
             conn.execute("DELETE FROM duel_entries WHERE duel_id IN (SELECT id FROM duels WHERE user_a = ? OR user_b = ?)",
                          (user_id, user_id))

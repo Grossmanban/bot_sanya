@@ -20,7 +20,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
-from . import assign, day_actual, finance, media
+from . import assign, day_actual, finance, media, violations
 from . import permissions as perms
 from . import services as svc
 from .config import settings
@@ -158,6 +158,8 @@ def _queue_row(conn, s: dict) -> dict:
         "team": day_actual.team_view(conn, s["shift_date"]),
         "fine_block": day_actual.shortfall_fine_block(conn, s),
         "unit_rate": finance.unit_rate(conn, s["user_id"]),  # one fine unit in rubles, for the staff's form
+        # 25.12 (ТЗ «Пешеходы» №14): the repeat hint in the fine form — a text, the amount stays the human's call
+        "repeat_hint": violations.repeat_hint(conn, s["user_id"], "report"),
     }
 
 

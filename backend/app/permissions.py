@@ -72,6 +72,10 @@ CAN = {
     "pause": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
     "work_status": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 18.11: «Работаю» переключают только начальники — manages(actor, target)
     "review": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
+    # 25.12 (ТЗ «Пешеходы» №10): «Замеры» — скриншоты промежуточных результатов; владелец и админ — по роли,
+    # тренер/инструктор — свои люди (срез даёт perms.can(actor, "work_checks", target) через manages), а
+    # сотруднику право открывается личным тумблером «Замеры работы»
+    "work_checks": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
     "analytics": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 09.12: показатели сотрудников; тренер/инструктор — своя сеть
     "schedule": {OWNER, ADMIN, TRAINER, INSTRUCTOR},
     "broadcast_all": {OWNER, ADMIN},
@@ -87,6 +91,10 @@ CAN = {
     "training_assign": {OWNER, ADMIN},   # the trainer, the date, the time and the place by hand; the list of a date
     "training_waves": {OWNER, ADMIN},    # the waves of invitations on a date and the final choice
     "training_confirm": {OWNER, ADMIN},  # the trainers' requests, the access to the app, the acceptance into the team
+    # 25.12 (ТЗ «Пешеходы» №17): начинать обучение своего кандидата сразу, без запроса владельцу и администратору.
+    # Отменяет только согласование начала — остальные действия онбординга правом не открываются. Тренеру выдаётся
+    # личным тумблером; владельцу и администратору есть по роли
+    "training_autostart": {OWNER, ADMIN},
     "profiles": {OWNER, ADMIN},
     "contacts": {OWNER, ADMIN, TRAINER, INSTRUCTOR},  # 10.12: contacts for calls — confirm the numbers; a trainer/instructor — their people
     "manuals": {OWNER, ADMIN},      # ТЗ 28.10 §12: create, upload, edit, give and take back manuals     # ТЗ 28.10 §7: approve, reject and edit employees' profiles (payment details — money)
@@ -138,10 +146,13 @@ OWNER_ONLY_GRANTS = {"lp_manage"}
 GRANT_IMPLIES = {
     "broadcast_all": ("broadcast_network",),
     "duels_all": ("duels",),
-    "registrations": ("candidates_view", "training_assign", "training_waves", "training_confirm"),
+    "registrations": ("candidates_view", "training_assign", "training_waves", "training_confirm", "training_autostart"),
     "training_assign": ("candidates_view",),
     "training_waves": ("candidates_view",),
-    "training_confirm": ("candidates_view",),
+    # 25.12: who may approve a start may start their own candidate without asking — the request only added a step
+    "training_confirm": ("candidates_view", "training_autostart"),
+    # 25.12 (ТЗ «Пешеходы» №10): кто смотрит отчёты, тот и замеряет
+    "review": ("work_checks",),
 }
 
 # the granting UI reads this catalog (GET /api/admin/grants-catalog): Russian title, hint, group
@@ -158,6 +169,7 @@ GRANT_CATALOG = {
     "raspred": ("Распред", "Списки смен для рабочего чата по всей команде", "Смены и график"),
     "assign_points": ("Распределение по точкам", "Ставить любого сотрудника на любую точку, вне сети", "Смены и график"),
     "review": ("Отчёты и журнал", "Отчёты, дисциплина и журнал финансов по всей команде", "Смены и график"),
+    "work_checks": ("Замеры работы", "Загружать скриншоты промежуточных результатов, подтверждать распознавание и вести историю замеров своих людей", "Смены и график"),
     "analytics": ("Аналитика", "Показатели сотрудников: объёмы, штрафы, производительность и качество", "Смены и график"),
     "work_status": ("Статус работы", "Переключать «Работаю / Не работаю» любому сотруднику", "Смены и график"),
     "pause": ("Пауза", "Ставить и снимать паузу любому сотруднику", "Смены и график"),
@@ -169,6 +181,7 @@ GRANT_CATALOG = {
     "training_assign": ("Назначение обучения", "Назначать обучающего, дату, время и место, вести список обучающих на дату, отменять обучение; кандидаты — просмотр", "Люди"),
     "training_waves": ("Массовые приглашения", "Волны приглашений на дату и окончательный выбор; кандидаты — просмотр", "Люди"),
     "training_confirm": ("Подтверждение обучения и выхода", "Запросы обучающих, доступ к приложению и приём в команду; кандидаты — просмотр", "Люди"),
+    "training_autostart": ("Начинать обучение без согласования", "Начать обучение и стажировку своего кандидата сразу, без запроса владельцу и администратору; остальные действия онбординга не открывает", "Люди"),
     "profiles": ("Профили", "Правка данных сотрудников и решение заявок на изменения", "Люди"),
     "contacts": ("Контакты для связи", "Подтверждать и править номера телефонов сотрудников после звонка", "Люди"),
     "remind_profiles": ("Напоминания о профиле", "«Напомнить о заполнении» по всей команде", "Люди"),

@@ -357,9 +357,11 @@ def set_access(conn: sqlite3.Connection, actor: dict, user_id: int, allow: bool,
 
 
 def my_candidates(conn: sqlite3.Connection, user: dict) -> list[dict]:
-    """«Обучение»: the candidates this person trains now (a refusal or the team takes them off the list)."""
+    """«Обучение»: the candidates this person trains now (a refusal or the team takes them off the list);
+    an archived questionnaire (25.12, ТЗ «Пешеходы» №3) leaves the list too."""
     rows = [dict(r) for r in conn.execute(
-        f"SELECT * FROM applications WHERE trainer_id = ? AND status IN {ACTIVE} ORDER BY id DESC", (user["id"],))]
+        f"SELECT * FROM applications WHERE trainer_id = ? AND status IN {ACTIVE} AND archived_at IS NULL ORDER BY id DESC",
+        (user["id"],))]
     return sort_by_agreement(rows)  # ТЗ 30.10 §4: both confirmed first
 
 
@@ -776,15 +778,19 @@ def ack_cancellations(conn: sqlite3.Connection, actor: dict, app_id: int, key: s
 
 
 def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str, network_id: int | None = None,
-          instructor_id: int | None = None) -> tuple[dict, bool]:
+          instructor_id: int | None = None, capability: str = "training_confirm") -> tuple[dict, bool]:
     """«Выдать доступ к приложению» (18.11): the candidate's account is approved and the Mini App opens.
     10.12: the internship starts at the same moment — the candidate is a trainee («Работаю») right away.
     18.12 (ТЗ онбординга §12; the owner's decision of 18.12, question 3): with the access the person can be put
     into a network and under an instructor of it at once — the same writes as in «Сети» (`networks.place`), only
-    for who holds the right «Сети» (`networks.check_place`, before anything is written)."""
+    for who holds the right «Сети» (`networks.check_place`, before anything is written).
+    25.12: `capability` — the right the actor is checked by; «training_autostart» is `start_own` (the trainer's own
+    candidate), and it never comes with a network."""
+    if capability not in ("training_confirm", "training_autostart"):
+        raise ValueError(capability)
     _check_key(key)
     with transaction(conn):
-        actor, app = _load(conn, actor, app_id, "training_confirm")
+        actor, app = _load(conn, actor, app_id, capability)
         if _seen(conn, key) or app["training_started_at"]:
             return app, False
         # «internship» here is a legacy row: the internship was started by hand before the access was granted
@@ -800,6 +806,32 @@ def start(conn: sqlite3.Connection, actor: dict, app_id: int, key: str, network_
             recruiting._internship_begin(conn, actor, app, svc.new_key())
         networks.place(conn, actor, app["user_id"], network_id, instructor_id)
     return get(conn, app_id), True
+
+
+def start_own(conn: sqlite3.Connection, user: dict, app_id: int, key: str) -> tuple[dict, bool]:
+    """25.12 (ТЗ «Пешеходы» №17): the trainer starts the training of their own candidate at once — by the personal
+    right «Начинать обучение без согласования» (its toggle is the owner's or an administrator's). The same writes
+    as «Выдать доступ к приложению» (`start`), the trainer being the actor in the journal; nothing else of the
+    onboarding rights opens. A «start» request sent earlier becomes stale — there is nothing left to decide."""
+    _check_key(key)
+    with transaction(conn):
+        actor = _fresh_actor(conn, user)
+        if not perms.can(actor, "training_autostart"):
+            raise ServiceError("Недостаточно прав", 403, "forbidden")
+        app = get(conn, app_id)
+        if app is None:
+            raise ServiceError("Кандидат не найден", 404, "not_found")
+        if app["trainer_id"] != actor["id"] or not has_access(conn, actor):
+            raise ServiceError("Это не ваш кандидат", 403, "forbidden")
+        if _seen(conn, key):
+            return app, False
+        if app["training_started_at"]:
+            raise ServiceError("Обучение уже начато", 409, "already")
+        if app["status"] != "scheduled":
+            raise ServiceError("Сейчас этот запрос недоступен — обновите экран", 409, "bad_status")
+        conn.execute("""UPDATE training_requests SET status = 'stale', decided_at = ? WHERE application_id = ?
+                        AND kind = 'start' AND status = 'pending'""", (now_iso(), app_id))
+    return start(conn, actor, app_id, key, capability="training_autostart")
 
 
 def reject(conn: sqlite3.Connection, actor: dict, app_id: int, reason: str | None, key: str) -> tuple[dict, bool]:

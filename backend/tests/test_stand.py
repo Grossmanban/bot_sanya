@@ -586,7 +586,7 @@ def test_demo_refresh(conn):
     header = lambda role: {"X-Telegram-Init-Data": init[role]}  # noqa: E731
     listed = client.get("/api/admin/onboarding/refresh", headers=header("owner")).json()
     assert [a["full_name"].split()[0] for a in listed["pool"]] == ["Волков"]
-    assert listed["counts"] == {"pool": 1, "pending": 1, "overdue": 1, "done": 1, "declined": 1}
+    assert listed["counts"] == {"pool": 1, "pending": 1, "overdue": 1, "done": 1, "declined": 1, "undelivered": 0}
     asked = {a["full_name"].split()[0]: a for a in listed["items"]}
     assert set(asked) == {"Жданова", "Поздняков", "Романова", "Ершов"}
     eva = asked["Жданова"]["refresh"]

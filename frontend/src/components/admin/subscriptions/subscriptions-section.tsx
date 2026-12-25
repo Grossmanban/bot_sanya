@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { api, type User } from "@/lib/api";
 import {
-  subs, type RefundMode, type SubscriptionCard, type SubscriptionInput,
+  subs, type PriceKind, type RefundMode, type SubscriptionCard, type SubscriptionInput,
   type SubscriptionStatus, type SubMember, type SubPeriod,
 } from "@/lib/subscriptions-api";
 import { plural, rub } from "@/lib/format";
@@ -43,7 +43,8 @@ type StatusFilter = (typeof STATUS_FILTERS)[number]["id"];
 
 /** The terms fields: changing any of them lifts the conditions version (the future periods only). */
 const TERM_KEYS: (keyof SubscriptionInput)[] = ["price", "period_days", "pay_payout", "pay_manual", "payment_note",
-  "grace_minutes", "grace_days", "refund_days", "refund_mode", "delivery"];
+  "grace_minutes", "grace_days", "refund_days", "refund_mode", "delivery",
+  "price_kind", "price_units", "market_price"]; // 25.12 (ТЗ «Пешеходы» №11): цена магазина снимается версией тоже
 
 /** One text field with its name above. */
 function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
@@ -309,6 +310,11 @@ function SubForm({ card, productsEnabled, onClose, onSaved }: {
   const [refundDays, setRefundDays] = useState(t ? String(t.refund_days) : "0");
   const [refundMode, setRefundMode] = useState<RefundMode>(t?.refund_mode ?? "full");
   const [delivery, setDelivery] = useState<"auto" | "manual">(t?.delivery ?? "auto");
+  // 25.12 (ТЗ «Пешеходы» №11): магазин — вид цены, фикс в единицах, рыночная цена, показывать сотрудникам
+  const [priceKind, setPriceKind] = useState<PriceKind>(card?.price_kind ?? "rub");
+  const [priceUnits, setPriceUnits] = useState(card?.price_units != null ? String(card.price_units) : "");
+  const [marketPrice, setMarketPrice] = useState(card?.market_price != null ? String(card.market_price) : "");
+  const [inShop, setInShop] = useState(card ? !!card.shop : false);
   const [selfSubscribe, setSelfSubscribe] = useState(card ? !!card.self_subscribe : true);
   const [autoRenew, setAutoRenew] = useState(card ? !!card.auto_renew : true);
   const [limit, setLimit] = useState(card?.limit != null ? String(card.limit) : "");
@@ -326,9 +332,13 @@ function SubForm({ card, productsEnabled, onClose, onSaved }: {
   const graceValue = graceKind === "off" ? null : graceKind === "custom" ? Number(graceMinutes) : Number(graceKind);
   const percentNum = percent === "" ? null : Number(percent);
   const limitNum = limit === "" ? null : Number(limit);
+  // 25.12 (№11): фикс в единицах обязателен для 'units'; для рублёвых позиций поле пустое
+  const unitsNum = priceKind === "units" ? Number(priceUnits || 0) : null;
+  const marketNum = marketPrice === "" ? null : Number(marketPrice);
   const ready = title.trim() && priceNum >= 1 && daysNum >= 1 && daysNum <= 365 && (payPayout || payManual)
     && (!payManual || note.trim()) && (percentNum == null || (percentNum >= 0 && percentNum <= 100))
-    && (graceValue == null || graceValue >= 1);
+    && (graceValue == null || graceValue >= 1)
+    && (priceKind !== "units" || (unitsNum != null && unitsNum >= 1));
 
   // what changed against the stored subscription — the term fields lift the version
   const changes: Partial<SubscriptionInput> = {};
@@ -352,6 +362,10 @@ function SubForm({ card, productsEnabled, onClose, onSaved }: {
     if (percentNum != null) changes.fund_percent = percentNum;
     changes.network_id = networkId ? Number(networkId) : null;
     changes.audience = audience;
+    changes.price_kind = priceKind; // 25.12 (№11): магазин
+    changes.price_units = priceKind === "units" ? unitsNum : null;
+    changes.market_price = marketNum;
+    changes.shop = inShop;
     if (cover) { changes.cover_file_id = cover; changes.cover_kind = "photo"; }
   } else {
     if (title.trim() !== card.title) changes.title = title.trim();
@@ -373,6 +387,12 @@ function SubForm({ card, productsEnabled, onClose, onSaved }: {
     if (percentNum != null && percentNum !== card.fund_percent) changes.fund_percent = percentNum;
     if ((networkId ? Number(networkId) : null) !== card.network_id) changes.network_id = networkId ? Number(networkId) : null;
     if (JSON.stringify(audience) !== JSON.stringify(card.audience)) changes.audience = audience;
+    // 25.12 (№11): цена магазина — вид цены, фикс и рынок поднимают версию, «в магазине» — нет
+    if (priceKind !== (card.price_kind ?? "rub")) changes.price_kind = priceKind;
+    const storedUnits = priceKind === "units" ? unitsNum : null;
+    if (storedUnits !== (card.price_units ?? null)) changes.price_units = storedUnits;
+    if (marketNum !== (card.market_price ?? null)) changes.market_price = marketNum;
+    if (inShop !== !!card.shop) changes.shop = inShop;
   }
   const termsChanged = card != null && TERM_KEYS.some((k) => k in changes);
   const nothing = card != null && Object.keys(changes).length === 0;
@@ -427,6 +447,36 @@ function SubForm({ card, productsEnabled, onClose, onSaved }: {
                      className={cn(FIELD, "text-right tabular")} placeholder="30" />
             </Field>
           </div>
+          {/* 25.12 (ТЗ «Пешеходы» №11): внутренний магазин — цена в рабочих единицах по виду цены */}
+          <Field label="Цена для магазина"
+                 hint="«По ставке» — единицы считаются из рублёвой цены по личной ставке каждого (0,5 — вверх); «В единицах» — фиксированная цена.">
+            <select className={FIELD} value={priceKind} onChange={(e) => setPriceKind(e.target.value as PriceKind)}>
+              <option value="rub">За рубли (обычная подписка)</option>
+              <option value="dynamic">В единицах — по ставке сотрудника</option>
+              <option value="units">В единицах — фиксированная цена</option>
+            </select>
+          </Field>
+          {priceKind === "units" && (
+            <Field label="Цена в единицах" hint="Сколько рабочих единиц списывается за период.">
+              <span className="relative block">
+                <input inputMode="numeric" value={priceUnits} onChange={(e) => setPriceUnits(e.target.value.replace(/\D/g, "").slice(0, 7))}
+                       className={cn(FIELD, "pr-10 text-right tabular")} placeholder="24" />
+                <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-muted-foreground">ед.</span>
+              </span>
+            </Field>
+          )}
+          {priceKind !== "rub" && (
+            <>
+              <Field label="Рыночная цена, ₽" hint="Для показа экономии сотруднику. Пусто — не показывать.">
+                <input inputMode="numeric" value={marketPrice} onChange={(e) => setMarketPrice(e.target.value.replace(/\D/g, "").slice(0, 7))}
+                       className={cn(FIELD, "text-right tabular")} placeholder="3800" />
+              </Field>
+              <SwitchRow label="Показывать сотрудникам в магазине"
+                         note="Позиция появится в разделе «Магазин» приложения — покупать её будут за рабочие единицы."
+                         checked={inShop} onChange={setInShop} />
+            </>
+          )}
+          {priceKind === "rub" && (
           <div className="space-y-2">
             <span className="text-sm font-semibold">Способ оплаты</span>
             <div className="grid gap-2 min-[380px]:grid-cols-2">
@@ -449,6 +499,13 @@ function SubForm({ card, productsEnabled, onClose, onSaved }: {
             )}
             {!payPayout && !payManual && <p className="text-xs font-semibold text-cancel">Нужен хотя бы один способ оплаты.</p>}
           </div>
+          )}
+          {priceKind !== "rub" && (
+            <p className="rounded-2xl bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+              Позиция магазина платится рабочими единицами: списываются с баланса при покупке и при каждом продлении.
+              Рублёвые способы оплаты, возвраты и отчисление в фонд к ней не применяются.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Льготное окно первой активации" hint="Раз для человека и подписки, при ручной оплате: первый период работает до конца окна.">
               <select className={FIELD} value={graceKind} onChange={(e) => setGraceKind(e.target.value)}>
@@ -590,8 +647,8 @@ function MemberRow({ m, onChanged, onConfirm, onRefund, onDisconnect, onActivate
           </span>
         </span>
         <span className="shrink-0 text-right">
-          <span className="block text-sm font-semibold tabular">{p ? rub(p.price) : "—"}</span>
-          <span className="block text-xs text-muted-foreground">{m.pay_method === "payout" ? "из выплаты" : "вручную"}</span>
+          <span className="block text-sm font-semibold tabular">{p ? (m.pay_method === "units" ? `${p.units_price ?? "—"} ед.` : rub(p.price)) : "—"}</span>
+          <span className="block text-xs text-muted-foreground">{m.pay_method === "payout" ? "из выплаты" : m.pay_method === "units" ? "за единицы" : "вручную"}</span>
         </span>
       </div>
       {p && (
@@ -711,6 +768,7 @@ function SubView({ id, productsEnabled, onBack, onChanged }: {
           <div className="flex flex-wrap items-center gap-2">
             <SubChip status={s.status} className="bg-white/15 text-white" />
             {s.product && <span className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-white">{s.product === "alice" ? "Алиса" : "Яндекс Плюс"}</span>}
+            {s.price_kind !== "rub" && <span className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-white">Магазин: {s.price_kind === "units" ? `${s.price_units} ед. фикс` : "по ставке"}</span>}
           </div>
           <h2 className="mt-1 font-display text-2xl font-semibold">{s.title}</h2>
           <p className="mt-1 font-display text-3xl font-semibold tabular">{rub(t.price)} <span className="text-lg font-normal text-hero-muted">/ {daysText(t.period_days)}</span></p>

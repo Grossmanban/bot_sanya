@@ -69,9 +69,10 @@ def test_four_toggles_catalog_roles_and_implications(conn, make_user):
     waver = _person(conn, make_user, w.owner, 9813, "Волнистый", {"training_waves": True})
     assert set(perms.capabilities(waver)) == {"candidates_view", "training_waves"}
     confirmer = _person(conn, make_user, w.owner, 9814, "Подтверждатель", {"training_confirm": True})
-    assert set(perms.capabilities(confirmer)) == {"candidates_view", "training_confirm"}
+    # 25.12 (ТЗ «Пешеходы» №17): подтверждение включает «Начинать обучение без согласования» — как и полный «Онбординг»
+    assert set(perms.capabilities(confirmer)) == {"candidates_view", "training_confirm", "training_autostart"}
     full = _person(conn, make_user, w.owner, 9815, "Полный", {"registrations": True})
-    assert set(perms.capabilities(full)) == {"registrations", *four}
+    assert set(perms.capabilities(full)) == {"registrations", *four, "training_autostart"}
     # снятие права закрывает доступ
     svc.set_grants(conn, w.owner, full["id"], {"registrations": False}, key())
     assert perms.capabilities(svc.get_user(conn, full["id"])) == []

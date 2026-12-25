@@ -53,8 +53,17 @@ export const MemberChip = ({ status, className }: { status: MemberStatus | "paus
 );
 
 /** One line of a member's period in plain words: what happens with the service now. */
-export function periodNote(p: { status: PeriodStatus; pay_method: "payout" | "manual"; ends_at: string | null; grace_until: string | null }): string {
+export function periodNote(p: { status: PeriodStatus; pay_method: "payout" | "manual" | "units"; ends_at: string | null; grace_until: string | null }): string {
   const until = (iso: string | null) => (iso ? when(iso, true) : "");
+  if (p.pay_method === "units") { // 25.12 (ТЗ «Пешеходы» №11): покупка за единицы магазина
+    switch (p.status) {
+      case "awaiting_activation": return "Единицы списаны — услугу включит уполномоченный сотрудник.";
+      case "active": return `Услуга работает${p.ends_at ? ` до ${until(p.ends_at)}` : ""}.`;
+      case "cancelled": return "Покупка отменена.";
+      case "completed": return "Период закончился.";
+      default: return "Покупка за единицы.";
+    }
+  }
   switch (p.status) {
     case "awaiting_payment":
       return p.pay_method === "payout"

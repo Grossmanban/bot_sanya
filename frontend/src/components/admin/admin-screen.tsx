@@ -46,7 +46,7 @@ import { Avatar } from "../avatar";
 import { CallListSection } from "./call-list-section";
 import { PlanFactBar } from "./shortfall";
 import { ReportsSection } from "./reports";
-import { AnalyticsSection } from "./analytics-section";
+import { AnalyticsSection, EfficiencySection } from "./analytics-section";
 import { DayActualSection } from "./day-actual-section";
 import { FinanceSection, type FinanceTab } from "../finance/finance-section";
 import { NetworksSection } from "./networks-section";
@@ -78,6 +78,9 @@ const FundSection = dynamic(() => import("./fund/fund-section").then((m) => m.Fu
 const CollectionsSection = dynamic(() => import("./collections/collections-section").then((m) => m.CollectionsSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 const SubscriptionsSection = dynamic(() => import("./subscriptions/subscriptions-section").then((m) => m.SubscriptionsSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 const SubscriptionDeliverySection = dynamic(() => import("./subscriptions/subscription-delivery").then((m) => m.SubscriptionDeliverySection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
+// 25.12 (ТЗ «Пешеходы» №11): «Начислить единицы» и «История начислений» магазина — lazy pieces
+const ShopAccrualSection = dynamic(() => import("./subscriptions/shop-accruals").then((m) => m.ShopAccrualSection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
+const ShopHistorySection = dynamic(() => import("./subscriptions/shop-accruals").then((m) => m.ShopHistorySection), { loading: () => <Skeleton className="h-64 rounded-3xl" /> });
 
 /** 25.12 (ТЗ «Меньше кнопок», этап 2): the map of the panel lives in lib/admin-nav.ts — six groups, the
  * sections and one line of tabs in each. The old ids stay as targets (`resolveTarget`): a stored place or a
@@ -127,11 +130,14 @@ function CareerSection({ tab, me, onChanged }: { tab: string; me: User; onChange
   );
 }
 
-/** Объединение D (19.12) and 25.12: the person, the whole team and «Статистика» — one line of tabs (were two levels). */
+/** Объединение D (19.12) and 25.12: the person, the whole team and «Статистика» — one line of tabs (were two levels).
+ *  25.12 (ТЗ «Пешеходы» №2): «Эффективность» — расчёт и рекомендации, без действий со статусами. */
 function AnalyticsTabs({ tab, onTab, version, onEdit }: { tab: string; onTab: (t: string) => void; version: number; onEdit: EditFn }) {
   return tab === "stats"
     ? <StatsSection version={version} onEdit={onEdit} />
-    : <AnalyticsSection view={tab === "team" ? "team" : "person"} onView={onTab} />;
+    : tab === "eff"
+      ? <EfficiencySection />
+      : <AnalyticsSection view={tab === "team" ? "team" : "person"} onView={onTab} />;
 }
 
 /** Объединение E (19.12) and 25.12 (решение 2.2): the day, the day's fact and the over-limit requests. */
@@ -163,11 +169,13 @@ function EventsSection({ tab, me }: { tab: string; me: User }) {
   );
 }
 
-/** 25.12 (решение 2.3): the catalogue and the delivery of subscriptions — one section, the tab by the right. */
+/** 25.12 (решение 2.3): the catalogue and the delivery of subscriptions — one section, the tab by the right.
+ * 25.12 (ТЗ «Пешеходы» №11): the shop's accrual form and its history are tabs here too (the right `money`). */
 function SubscriptionsTabs({ tab, productsEnabled }: { tab: string; productsEnabled: boolean }) {
-  return tab === "delivery"
-    ? <SubscriptionDeliverySection />
-    : <SubscriptionsSection productsEnabled={productsEnabled} />;
+  if (tab === "delivery") return <SubscriptionDeliverySection />;
+  if (tab === "accrual") return <ShopAccrualSection />;
+  if (tab === "accruals") return <ShopHistorySection />;
+  return <SubscriptionsSection productsEnabled={productsEnabled} />;
 }
 
 export function AdminScreen({ me, caps, network, manageable = [], productsEnabled = false, home = 0, tabLabel = "Админ" }: {
@@ -1016,7 +1024,8 @@ function UnmarkedList({ data, onDone, bare }: { data: AdminDay; onDone: () => vo
       </ul>
       <UnmarkedFineDrawer
         open={fining ? { day, userId: fining.user_id, name: fining.name, suggestedUnits: data.suggested_units ?? 3,
-          defaultComment: data.default_comment ?? "", unitRate: fining.unit_rate ?? 0 } : null}
+          defaultComment: data.default_comment ?? "", unitRate: fining.unit_rate ?? 0,
+          repeatHint: fining.repeat_hint ?? null } : null}
         onClose={() => setFining(null)}
         onDone={() => { setFining(null); onDone(); }} />
     </div>

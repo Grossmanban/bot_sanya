@@ -94,6 +94,9 @@ export type Capability =
   | "products" | "alice" | "profiles" | "contacts" | "remind_profiles" | "manuals" | "grants" | "work_status" | "assign_points"
   | "delete_accounts" | "ladder" | "lp" | "achievements" | "achievement_confirm" | "lp_manage" | "analytics"
   | "duels" | "duels_all"
+  /** 25.12 (ТЗ «Пешеходы» №10): «Замеры работы» — скриншоты промежуточных результатов; тренер/инструктор —
+   * свои люди, личный тумблер открывает всю команду */
+  | "work_checks"
   /** 11.12: «Фонд» — the owner's closed finance section; nobody else holds it, it is not granted. The delivery of
    * subscription services (owners, admins and the people granted «Выдача подписок») — the queue has no money in it */
   | "finance" | "subscription_delivery";
@@ -352,16 +355,30 @@ export type ApplicationStatus = "new" | "scheduled" | "internship" | "done" | "r
 
 /** 18.12 (ТЗ онбординга §8–9): the request to actualize the questionnaire — pending (waiting for the answer),
  * overdue (the time limit passed), done (the candidate saved it), declined (refused the onboarding). The times are
- * ISO strings, `*_text` — as the screen shows them, `wait` / `overdue_wait` — how long since. */
+ * ISO strings, `*_text` — as the screen shows them, `wait` / `overdue_wait` — how long since.
+ * 25.12 (ТЗ «Пешеходы» №3, №8): `delivered` — what Telegram said about the last send (1/0, null — not attempted);
+ * `remind_count` — how many reminders went; `history` — the past cycles, one row per request. */
+export interface RefreshCycle {
+  sent_at: string; sent_text: string;
+  delivered: 0 | 1 | null;
+  reminded_at: string | null; remind_count: number;
+  overdue_at: string | null;
+  outcome: "refreshed" | "declined";
+  closed_at: string | null; refreshed_text: string | null;
+}
+
 export interface RefreshInfo {
   state: "pending" | "overdue" | "done" | "declined";
   sent_at: string; sent_text: string; hours: number; wait: string;
-  reminded: boolean; reminded_at: string | null;
+  delivered: 0 | 1 | null;
+  reminded: boolean; reminded_at: string | null; remind_count: number;
   overdue_at: string | null; overdue_text: string | null; overdue_hours: number | null; overdue_wait: string | null;
   refreshed_at: string | null; refreshed_text: string | null;
+  history: RefreshCycle[];
 }
 
-export type RefreshCounts = { pool: number; pending: number; overdue: number; done: number; declined: number };
+export type RefreshCounts = { pool: number; pending: number; overdue: number; done: number; declined: number;
+  undelivered: number };
 
 /** 18.12 (ТЗ онбординга §7): «Предыдущий опыт работы» — не работал / без общения с людьми / с людьми / оба */
 export type ExperienceKind = "none" | "no_people" | "people" | "both";
@@ -451,6 +468,10 @@ export interface Application {
   stage1_at: string | null;
   stage2_counted: number | null;
   stage2_at: string | null;
+  /** 25.12 (ТЗ «Пешеходы» №3): the archive instead of deletion — who and why; null — not archived */
+  archived_at?: string | null;
+  archived_by?: number | null;
+  archive_reason?: string | null;
   user_id: number;
   telegram_id: number;
   username: string | null;
@@ -1246,6 +1267,8 @@ export interface QueueItem {
   fine_pending_units?: number | null;
   /** one fine unit in rubles — the person's own rate */
   unit_rate?: number | null;
+  /** 25.12 (ТЗ «Пешеходы» №14): the repeat hint for the fine form (null — below the threshold) */
+  repeat_hint?: string | null;
 }
 
 /** ТЗ 28.10 §14: open requests the viewer may decide, one count per request (keys they can't decide are 0). */
@@ -1327,6 +1350,8 @@ export interface UnmarkedPerson {
   network: string | null;
   /** one fine unit in rubles — for the «Оштрафовать» form */
   unit_rate?: number;
+  /** 25.12 (ТЗ «Пешеходы» №14): the repeat hint for the fine form (null — below the threshold) */
+  repeat_hint?: string | null;
   /** ТЗ 29.10 §5–6: the «не отмечен день» violation already on record for this day (the 22:00 check or a manager) */
   violation?: { id: number; status: "pending" | "penalized" | "waived"; state: string;
     fine: { status: string; units: number | null; amount: number } | null } | null;
@@ -1378,6 +1403,8 @@ export interface Violation {
   suggested_amount?: number | null;
   /** one fine unit in rubles — the person's own rate */
   unit_rate?: number | null;
+  /** 25.12 (ТЗ «Пешеходы» №14): the repeat hint — a text, the fine stays the human's decision (null — below the threshold) */
+  repeat_hint?: string | null;
   resolution_comment: string | null;
   resolved_by: string | null;
   resolved_at: string | null;
@@ -1436,7 +1463,8 @@ export interface MoneySummary {
   deductions: number;
 }
 
-/** 09.12: день истории налога на лень — цифры запроса/выдачи команды и личного плана/факта */
+/** 09.12: день истории налога на лень — цифры запроса/выдачи команды и личного плана/факта.
+ *  25.12 (ТЗ «Пешеходы» №1): у дней правила v3 — личная цель, недобор, % недобора, допуск, кратность и единицы налога. */
 export interface LazyDay {
   shift_date: string;
   plan: number;
@@ -1447,6 +1475,94 @@ export interface LazyDay {
   /** 10.12: допуск недобора выдачи команды, % (у дней до правила v2 — 0) */
   tolerance: number;
   accrued: boolean;
+  /** 25.12: правило дня — old (до v2), v2, v3 («налог на недобор») */
+  rule?: "old" | "v2" | "v3";
+  /** сколько единиц день добавил в копилку (v2 и старое — все штуки дня, v3 — пол(недобор × кратность)) */
+  units?: number;
+  goal?: number;
+  shortfall?: number;
+  shortfall_pct?: number;
+  allowance?: number;
+  multiplier?: number;
+  gate_ok?: boolean;
+}
+
+/** 25.12 (№1): параметры правила v3 рядом с историей налога — для формулы в интерфейсе */
+export interface LazyRuleV3 {
+  enabled: boolean;
+  since: string | null;
+  allowance_pct: number;
+  multiplier: number;
+}
+
+/** 25.12 (№7): расчёт конвертации копилки налога на лень в штрафные единицы (предпросмотр) */
+export interface LazyConvertPreview {
+  user_id: number;
+  name: string;
+  units: number;
+  rate_base: number;
+  rate_lazy: number;
+  unit_rate: number;
+  fine_units: number;
+  written_units: number;
+  remainder_units: number;
+  rub_equivalent: number;
+  formula: string;
+}
+
+/** 25.12 (№7): проведённая конвертация — ставки и результат заморожены */
+export interface LazyConversion {
+  id: number;
+  user_id: number;
+  name: string | null;
+  pool_units: number;
+  rate_base: number;
+  rate_lazy: number;
+  unit_rate: number;
+  fine_units: number;
+  /** сколько штук списано из копилки (пул − дробный остаток) */
+  written_units: number;
+  remainder_units: number;
+  tx_id: number | null;
+  tx_pieces: number | null;
+  tx_status: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+/** 25.12 (№13): одна выплата глазами сотрудника — без рублей штрафов (ТЗ 27.10 §19) */
+export interface MyPayout {
+  id: number;
+  batch_id: number;
+  title: string;
+  period_from: string;
+  period_to: string;
+  fixed_at: string;
+  personal_volume: number;
+  accepted_units: number;
+  quality_pct: number | null;
+  earned: number;
+  base: number | null;
+  commission: number;
+  team_volume: number;
+  pieces_pay: number | null;
+  lazy_units: number;
+  full_units: number;
+  rate_base: number;
+  rate_lazy: number;
+  fine_units: number;
+  bonuses: number;
+  deductions: number;
+  total: number | null;
+  formula: string;
+}
+
+export interface MyPayoutTotals {
+  earned: number;
+  paid: number;
+  to_pay_pieces: number;
+  paid_through: string | null;
+  lazy_units: number;
 }
 
 export interface Balance {
@@ -1634,6 +1750,8 @@ export interface LimitRequest {
   date: string;
   volume: number;
   comment: string | null;
+  /** 25.12 (ТЗ «Пешеходы» №12): точка из заявки, когда включена настройка limit_request_point */
+  point?: string | null;
   status: "pending" | "approved" | "rejected" | "cancelled" | "expired";
   created_at: string;
   decided_at: string | null;
@@ -1677,6 +1795,8 @@ export interface LimitDay {
   state: "open" | "low" | "full" | "done" | "requested" | "allowed" | "rejected";
   /** 19.12 (§7.3): качественная заполненность объёма — видна и при скрытых цифрах */
   fill_level?: "low" | "mid" | "high" | "full" | null;
+  /** 25.12 (ТЗ «Пешеходы» №12): в заявке сверх лимита обязательна точка (настройка limit_request_point) */
+  point_required?: boolean;
   my_request: LimitRequest | null;
 }
 
@@ -1686,6 +1806,8 @@ export interface LimitsInfo {
   is_staff?: boolean;
   /** 11.12: the personal «показывать объём прошлых дней» toggle of the viewing user */
   show_history?: boolean;
+  /** 25.12 (ТЗ «Пешеходы» №12): в заявке сверх лимита обязательна точка */
+  point_required?: boolean;
   week?: { done: number | null; requested: number | null; limit: number | null; pct_done?: number | null };
   days?: LimitDay[];
 }
@@ -1975,6 +2097,64 @@ export interface AnalyticsTeam {
   problems: { user_id: number; name: string; reasons: string[] }[];
 }
 
+/** 25.12 (ТЗ «Пешеходы» №2): слой «Эффективность» — только расчёт и рекомендации, статусы LADDER и деньги
+ * не трогает. Личная цель = запрос × min(1, выдано команде ÷ план команды) за день. */
+export type EffZone = "low" | "norm" | "high" | null;
+export type EffDirection = "up" | "down" | "flat" | null;
+
+export interface EfficiencyPerson {
+  user_id: number; name: string; username: string | null; telegram_id: number; blocked: boolean;
+  ladder_status: LadderStatus | null;
+  requested: number; goal: number; done: number; accepted: number;
+  confirmed_shifts: number; active_shifts: number; hours: number;
+  fulfillment_pct: number | null; raw_pct: number | null;
+  units_per_hour: number | null; quality_pct: number | null;
+  score: number | null; zone: EffZone; zone_ru: string | null; flags: string[];
+  dynamics: { fulfillment: EffDirection; units_per_hour: EffDirection };
+  recommendation: string;
+}
+
+export interface EfficiencyPoint {
+  name: string; registered: boolean; point_id: number | null;
+  requested: number; done: number; confirmed_shifts: number; people: number; hours: number;
+  units_per_hour: number | null; norm_share: number | null; zone: EffZone; zone_ru: string | null;
+  bonus_tiers: number; bonus_days: number[]; bonus_max: number | null; created_at: string | null;
+}
+
+export interface EfficiencyLeader {
+  leader_id: number; name: string; people: number;
+  requested: number; done: number; hours: number;
+  avg_fulfillment_pct: number | null; units_per_hour: number | null; avg_quality_pct: number | null;
+  dynamics: { fulfillment: EffDirection; units_per_hour: EffDirection };
+}
+
+export interface EfficiencyCandidate {
+  user_id: number; name: string; requested_at: string;
+  window: { from: string; to: string };
+  own: { requested: number; done: number; hours: number; units_per_hour: number | null };
+  training: { count: number; statuses: Record<string, number> };
+  assigned_people: number;
+}
+
+export interface Efficiency {
+  from: string; to: string; prev_from: string; prev_to: string;
+  settings: { norm_uph: number; low_pct: number; high_pct: number; weight_fulfillment: number;
+              weight_uph: number; weight_quality: number; tolerance_hours: number };
+  team: {
+    people: number; requested: number; done: number; hours: number;
+    units_per_hour: number | null; norm_share: number | null; zone: EffZone; zone_ru: string | null;
+    issued: number; issued_days: number; days: number; fulfillment_pct: number | null;
+    prime_uph: number | null; prime_count: number; summary: string;
+    skipped: { no_start: number; no_report: number; before_start: number; non_positive: number; manual: number };
+    dynamics: { fulfillment: EffDirection; units_per_hour: EffDirection };
+  };
+  people: EfficiencyPerson[];
+  points: EfficiencyPoint[];
+  trainers: EfficiencyLeader[];
+  instructors: EfficiencyLeader[];
+  candidates: EfficiencyCandidate[];
+}
+
 /** 09.12: индивидуальная карточка аналитики */
 export interface AnalyticsCard {
   user: { id: number; name: string; username: string | null; telegram_id: number; blocked: boolean };
@@ -2027,6 +2207,8 @@ export interface ScheduleSettings {
   team_daily_limit: number;
   team_limit_days: (number | null)[] | null;
   team_limits_show_remaining: boolean;
+  /** 25.12 (ТЗ «Пешеходы» №12): в заявке сверх лимита сотрудник обязан выбрать точку */
+  limit_request_point: boolean;
   ladder_enabled: boolean;
   ladder_hide_names: boolean;
   ladder_block_profiles: boolean;
@@ -2039,6 +2221,17 @@ export interface ScheduleSettings {
   snow_enabled: boolean;
   /** 09.12: аналитика — погрешность (часы), вычитаемая из времени сдачи отчёта при расчёте ед/час; 0 — выключена */
   analytics_tolerance_hours: number;
+  /** 25.12 (ТЗ «Пешеходы» №2): слой «Эффективность» — норма ед/час, зоны статуса и веса оценки (сумма = 100) */
+  eff_norm_uph: number;
+  eff_low_pct: number;
+  eff_high_pct: number;
+  eff_weight_fulfillment: number;
+  eff_weight_uph: number;
+  eff_weight_quality: number;
+  /** 25.12 (ТЗ «Пешеходы» №10): напоминания о промежуточных скриншотах — каждые N часов от начала смены
+   * (0 — выкл.) и итоговый скриншот за день ('' — выкл.) */
+  workcheck_remind_every_hours: number;
+  workcheck_final_time: string;
   /** ТЗ №22: finished goals and events move to «Архив» after this many days */
   feed_hide_after_days: number;
   /** recruiting: units of the internship and of the second stage (the referrer's bonuses) */
@@ -2088,6 +2281,13 @@ export interface ScheduleSettings {
   lazy_threshold: number;
   /** 10.12: допуск недобора выдачи команды, % — день копится при выдаче ≥ (100 − допуск)% плана */
   lazy_day_tolerance: number;
+  /** 25.12 (ТЗ «Пешеходы» №1): правило v3 — «налог на недобор»; по умолчанию выключено, включение фиксирует
+   *  границу «с сегодня» (дни до неё — по прежним правилам), выключение границу стирает */
+  lazy_shortfall_tax: boolean;
+  /** 25.12: личный допуск недовыполнения, % цели — включительно, налога нет */
+  lazy_allowance_pct: number;
+  /** 25.12: кратность налога — единицы = пол(недобор × кратность), 1–100 */
+  lazy_tax_multiplier: number;
   trainer_commission: number;
   instructor_commission: number;
   /** ТЗ 27.10 §25: a piece costs at most this, the trainer and the instructor share what's above the common rate */
@@ -2098,6 +2298,9 @@ export interface ScheduleSettings {
   plus_rate?: number;
   /** owners only: what the business gets per piece (the owner's earnings in payouts) */
   revenue_per_piece?: number;
+  /** 25.12 (ТЗ «Пешеходы» №15): «Сообщение от администратора» уходит после фиксации выплаты (текст —
+   * шаблон payout_commit_notice); off — не отправляется */
+  payout_commit_notice_enabled: boolean;
   /** 19.11: service notices to managers are grouped into one digest instead of pinging every time */
   staff_digest_enabled: boolean;
   /** how often the digest flushes: 15|30|60|120|180|360|720|1440 minutes */
@@ -2189,11 +2392,28 @@ export interface ContactInput {
 
 export type ContactsData = { contacts: (ContactInput & { pretty?: string })[] };
 
+/** 25.12 (ТЗ «Пешеходы» №16): «Запросить замену номера» — sent «Отправлен» → waiting «Ждёт номер» →
+ * done «Выполнен» (контакты подтверждены) либо cancelled «Отменён» руководителем. */
+export interface ContactReplacement {
+  id: number;
+  user_id: number;
+  status: "sent" | "waiting" | "done" | "cancelled";
+  status_label: string;
+  reason: string | null;
+  created_at: string;
+  seen_at: string | null;
+  decided_at: string | null;
+  cancelled_at: string | null;
+  requested_by: string | null;
+}
+
 export interface ContactsView {
   contacts: Contact[];
   state: { status: ProfileStatus; reason: string | null };
   pending: (Omit<ProfileRequest, "data" | "old"> & { data: ContactsData; old: ContactsData | null }) | null;
   rejected: (Omit<ProfileRequest, "data" | "old"> & { data: ContactsData; old: ContactsData | null }) | null;
+  /** 25.12 (№16): активная заявка на замену номера — плашка у сотрудника, статус в карточке руководителя */
+  replacement?: ContactReplacement | null;
   max?: number;
   /** the manager's card: the numbers may be written at once */
   can_edit?: boolean;
@@ -2299,6 +2519,11 @@ export interface PayoutRow {
   paid_volume?: number;
   /** 18.11: the manual commission aggregate {volume, step_rate, rate, amount} of the included people's units */
   commission_detail?: { volume: number; step_rate: number; rate: number; amount: number } | null;
+  /** 25.12 (ТЗ «Пешеходы» №15): расшифровка командной выплаты тренера/инструктора — одной карточкой */
+  team_math?: {
+    kind: "trainer" | "instructor"; gross_units: number; intern_units: number; lost_units: number;
+    fines: number; deductions: number; volume: number; step_rate: number; rate: number; delta: number; amount: number;
+  } | null;
 }
 
 /** The owner's side of a payout (customer round B). */
@@ -2355,6 +2580,63 @@ export interface ParsedReport {
   ocr_budget?: OcrBudget | null;
 }
 
+/** 25.12 (ТЗ «Пешеходы» №10): «Замеры» — промежуточный результат человека по скриншоту. Один замер — одна
+ * строка; сомнительное распознавание живёт черновиком (status draft, ничего не записано) до подтверждения. */
+export interface WorkCheck {
+  id: number;
+  user_id: number | null;
+  user_name: string | null;
+  shift_id: number | null;
+  point: string | null;
+  kind: "cumulative" | "increment";
+  /** распознанные/введённые единицы (для increment — дельта) */
+  units: number | null;
+  /** накопительный итог на момент замера */
+  total: number | null;
+  growth: number | null;
+  /** часов от начала смены; null — смены нет или замер раньше начала */
+  hours: number | null;
+  uph: number | null;
+  plan_units: number | null;
+  issued_team: number | null;
+  done_team: number | null;
+  event_id: number | null;
+  note: string | null;
+  status: "draft" | "confirmed" | "corrected";
+  supersedes_id: number | null;
+  measured_at: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+  photo_url: string | null;
+  /** причины сомнительного распознавания (только у черновика) */
+  reasons: string[];
+  reason_texts: string[];
+  /** что распознано: имя со скриншота и строки модели */
+  ocr_name: string | null;
+  ocr_rows: { text: string | null; matched: boolean; user_id: number | null; value: number | null }[];
+}
+
+/** Итог дня по человеку: итог последнего замера, суммарный прирост, ед/час и % запроса. */
+export interface WorkCheckPerson {
+  user_id: number;
+  user_name: string | null;
+  total: number | null;
+  growth: number;
+  hours: number | null;
+  uph: number | null;
+  plan_units: number | null;
+  pct_request: number | null;
+  checks: number;
+}
+
+export interface WorkCheckDay {
+  day: string;
+  items: WorkCheck[];
+  people: WorkCheckPerson[];
+  /** командный результат из day_actuals: выдано / сделано */
+  team: { plan: number; actual: number; met: boolean; pct: number | null } | null;
+}
+
 export interface PayoutItem extends Omit<PayoutRow, "has_deductions" | "commission_days" | "rates"> {
   id: number;
   base: number;
@@ -2383,6 +2665,52 @@ export interface PayoutBatch {
   money_sent?: number | null;
   versions?: { version: number; created_at: string; by: string | null; note: string | null }[];
   tasks?: { id: number; status: string; user_id: number }[];
+}
+
+/** 25.12 (ТЗ «Пешеходы» №15): серверный черновик мастера выплат — состояние переживает закрытие вкладки
+ * и перезапуск; revision защищает от затирания двух вкладок; committed — выплата из этого черновика. */
+export interface PayoutDraft {
+  id: number;
+  state: Record<string, unknown>;
+  revision: number;
+  committed_batch_id: number | null;
+  committed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 25.12 (ТЗ №15, §23 п. 12–13): строка «Переводов» — ручные отметки «Выплачено» без банковской интеграции. */
+export interface PayoutMarkEntry {
+  id: number;
+  amount: number;
+  comment: string | null;
+  marked_by_name: string | null;
+  marked_at: string;
+  undone_at: string | null;
+  undone_by_name: string | null;
+}
+
+export interface PayoutTransferItem {
+  id: number;
+  user_id: number;
+  name: string;
+  recipient: string | null;
+  phone: string | null;
+  bank: string | null;
+  amount: number;
+  paid: number;
+  remaining: number;
+  status: "unpaid" | "partial" | "paid";
+  marks: PayoutMarkEntry[];
+}
+
+export interface PayoutTransfers {
+  batch_id: number;
+  title: string;
+  status: string;
+  items: PayoutTransferItem[];
+  banks: { bank: string; people: number; paid_people: number; total: number; paid: number; closed: boolean }[];
+  progress: { people: number; paid_people: number; total: number; paid: number; left_transfers: number };
 }
 
 export interface Broadcast {
@@ -2675,13 +3003,16 @@ export const api = {
       body: JSON.stringify({ ...body, idempotency_key: key }),
     }),
   events: () => request<{ items: LiveEvent[] }>("/api/events"),
-  training: () => request<{ items: Application[]; trainers: { id: number; name: string }[]; points: string[] }>("/api/training"),
+  /** 25.12 (ТЗ «Пешеходы» №17): `autostart` — «Начать обучение» goes at once, without a request to the admins */
+  training: () => request<{ items: Application[]; trainers: { id: number; name: string }[]; points: string[]; autostart: boolean }>("/api/training"),
   manuals: () => request<{ items: ManualSummary[] }>("/api/manuals"),
   manual: (id: number) => request<{ manual: ManualRead }>(`/api/manuals/${id}`),
   manualRead: (id: number, sectionId: number) => post<{ manual: ManualRead }>(`/api/manuals/${id}/sections/${sectionId}/read`, {}),
+  /** 25.12 (ТЗ «Пешеходы» №17): with the right «Начинать обучение без согласования» `kind: "start"` begins the
+   *  training at once — then `request` is null and `started` says whether it began */
   trainingRequest: (id: number, body: { kind: TrainingRequestKind; reason?: string | null; date?: string; time?: string;
     location?: string; trainer_id?: number }, key: string) =>
-    post<{ request: TrainingRequest; application: Application }>(`/api/training/${id}/request`, { ...body, idempotency_key: key }),
+    post<{ request: TrainingRequest | null; application: Application; started?: boolean }>(`/api/training/${id}/request`, { ...body, idempotency_key: key }),
   trainingConfirm: (id: number, key: string) => post<{ application: Application }>(`/api/training/${id}/confirm`, { idempotency_key: key }),
   /** ТЗ 30.10 §2: the trainer sets or changes the date of their own candidate; 18.12: `force` — «Всё равно назначить»
    *  past the recommended load (without it the server answers 409 `trainer_overloaded`) */
@@ -2750,6 +3081,10 @@ export const api = {
   aliceRetry: (id: number, p: Product = "alice") => post<{ task: AliceTask; stats: AliceStats }>(`/api/work/${p}/${id}/retry`, {}),
   aliceAbandon: (id: number, p: Product = "alice") => post<{ task: AliceTask | null }>(`/api/work/${p}/${id}/abandon`, {}),
   myFinances: () => request<{ summary: MoneySummary; items: Tx[] }>("/api/me/finances"),
+  /** 25.12 (ТЗ «Пешеходы» №13): история выплат сотрудника и суммы «заработано / выплачено / к выплате» */
+  myPayouts: () => request<{ items: MyPayout[]; totals: MyPayoutTotals }>("/api/me/payouts"),
+  /** 25.12 (№13): карточка одной выплаты с расчётом */
+  myPayout: (id: number) => request<MyPayout>(`/api/me/payouts/${id}`),
   week: (offset: number) => request<Week>(`/api/schedule/week?offset=${offset}`),
   history: (weeksBack = 12) =>
     request<{ weeks: { start: string; end: string; shifts: Shift[] }[] }>(`/api/history?weeks_back=${weeksBack}`),
@@ -2771,9 +3106,9 @@ export const api = {
     post<{ ok: boolean }>(`/api/shifts/${id}/contact-admin`, { text, idempotency_key: key }),
 
   /** 01.12: individual over-limit exception requests (team daily limits) */
-  limitRequest: (date: string, volume: number, comment: string | null, key: string) =>
+  limitRequest: (date: string, volume: number, comment: string | null, key: string, point?: string | null) =>
     post<{ request: LimitRequest; changed: boolean }>("/api/limit-requests",
-      { date, volume, ...(comment ? { comment } : {}), idempotency_key: key }),
+      { date, volume, ...(comment ? { comment } : {}), ...(point ? { point } : {}), idempotency_key: key }),
   limitCancel: (id: number, key: string) =>
     post<{ request: LimitRequest; changed: boolean }>(`/api/limit-requests/${id}/cancel`, { idempotency_key: key }),
   myLimitRequests: () => request<{ items: LimitRequest[] }>("/api/limit-requests/mine"),
@@ -2897,8 +3232,9 @@ export const api = {
       post<{ broadcast: Broadcast; changed: boolean; messages: { deleted: number; failed: number; expired: number } | null }>(
         `/api/admin/broadcasts/${id}/delete-sent`, { idempotency_key: key }),
     uploadVideo: (file: Blob) => upload<{ file_id: string }>("/api/admin/media/video", file),
-    onboarding: (tab: "new" | "scheduled" | "internship" | "done" | "rejected") =>
-      request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "waves", number>;
+    /** 25.12 (ТЗ «Пешеходы» №3): tab "archived" — the archive instead of deletion, with the reasons kept */
+    onboarding: (tab: "new" | "scheduled" | "internship" | "done" | "rejected" | "archived") =>
+      request<{ items: Application[]; counts: Record<"new" | "scheduled" | "internship" | "done" | "rejected" | "refresh" | "waves" | "archived", number>;
         trainers: { id: number; name: string; username: string | null }[]; points: string[]; requests: TrainingRequest[];
         targets: { internship_units: number; second_stage_units: number };
         /** 18.12 (ТЗ онбординга §6): the filter «опыт в продажах» is offered — the category is in the list of directions */
@@ -2912,6 +3248,17 @@ export const api = {
     /** without ids — to everyone who can still be asked, with ids — to the chosen ones */
     sendRefresh: (ids: number[] | null, key: string) =>
       post<{ sent: number; counts: RefreshCounts }>("/api/admin/onboarding/refresh", { ids, idempotency_key: key }),
+    /** 25.12 (ТЗ «Пешеходы» №3): the same request again — only to those Telegram could not write to */
+    resendRefresh: (key: string) =>
+      post<{ sent: number; counts: RefreshCounts }>("/api/admin/onboarding/refresh/resend", { idempotency_key: key }),
+    /** 25.12 (ТЗ «Пешеходы» №8): «Напомнить ещё» — a manual reminder, the counter and the overdue timer move */
+    refreshRemind: (id: number, key: string) =>
+      post<{ application: Application }>(`/api/admin/onboarding/${id}/refresh-remind`, { idempotency_key: key }),
+    /** 25.12 (ТЗ «Пешеходы» №3): «В архив» instead of deletion — the reason is required; «Вернуть из архива» */
+    archiveApplication: (id: number, reason: string, key: string) =>
+      post<{ application: Application }>(`/api/admin/onboarding/${id}/archive`, { reason, idempotency_key: key }),
+    restoreApplication: (id: number, key: string) =>
+      post<{ application: Application }>(`/api/admin/onboarding/${id}/restore`, { idempotency_key: key }),
     trainerPreview: (id: number, trainerId: number) =>
       request<{ text: string }>(`/api/admin/onboarding/${id}/trainer-preview?trainer_id=${trainerId}`),
     assignTrainer: (id: number, trainerId: number, send: boolean, key: string) =>
@@ -2958,6 +3305,19 @@ export const api = {
       post<{ user: User }>(`/api/admin/team/${userId}/payout-exempt`, { on, idempotency_key: key }),
     setLimitsHistory: (userId: number, on: boolean, key: string) =>
       post<{ user: User }>(`/api/admin/team/${userId}/limits-history`, { on, idempotency_key: key }),
+    // 25.12 (ТЗ «Пешеходы» №6): username tools in the person's card
+    refreshUsername: (userId: number, key: string) =>
+      post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/refresh-username`, { idempotency_key: key }),
+    remindUsername: (userId: number, key: string) =>
+      post<{ user: User }>(`/api/admin/team/${userId}/remind-username`, { idempotency_key: key }),
+    // 25.12 (ТЗ «Пешеходы» №16): «Запросить замену номера» and its history
+    contactRequest: (userId: number, reason: string | null, key: string) =>
+      post<{ request: ContactReplacement | null }>(`/api/admin/team/${userId}/contact-request`,
+        { ...(reason ? { reason } : {}), idempotency_key: key }),
+    contactRequests: (userId: number) =>
+      request<{ items: ContactReplacement[] }>(`/api/admin/team/${userId}/contact-requests`),
+    cancelContactRequest: (id: number, key: string) =>
+      post<{ request: ContactReplacement | null }>(`/api/admin/contact-requests/${id}/cancel`, { idempotency_key: key }),
     groupMode: (user_id: number, mode: "pre" | "main" | "both" | null, key: string) =>
       post<GroupsBoard>("/api/admin/groups/mode", { user_id, mode, idempotency_key: key }),
     notNewbie: (user_id: number, value: boolean, key: string) =>
@@ -3161,12 +3521,26 @@ export const api = {
       post<{ task: AliceTask }>(`/api/admin/alice/${id}/delete`, { reason, idempotency_key: key }),
     payout: (id: number) => request<{ batch: PayoutBatch; bank_text: string }>(`/api/admin/payouts/${id}`),
     payoutExcel: (id: number) => post<{ ok: boolean }>(`/api/admin/payouts/${id}/excel`, {}),
+    // 25.12 (ТЗ «Пешеходы» №15): «Переводы» — отметки «Выплачено», группы по банкам, прогресс
+    payoutTransfers: (id: number) => request<PayoutTransfers>(`/api/admin/payouts/${id}/transfers`),
+    markPayout: (id: number, body: { item_id: number; amount?: number | null; comment?: string | null }, key: string) =>
+      post<PayoutTransfers>(`/api/admin/payouts/${id}/mark`, { ...body, idempotency_key: key }),
+    unmarkPayout: (id: number, body: { item_id: number; mark_id?: number | null; comment?: string | null }, key: string) =>
+      post<PayoutTransfers>(`/api/admin/payouts/${id}/unmark`, { ...body, idempotency_key: key }),
+    // 25.12 (ТЗ №15): черновик мастера на сервере; revision 0 — создать, дальше — номер из ответа
+    payoutDraft: () => request<{ draft: PayoutDraft | null }>("/api/admin/payouts/draft"),
+    savePayoutDraft: (revision: number, state: Record<string, unknown>) =>
+      request<{ revision: number; draft: PayoutDraft }>("/api/admin/payouts/draft",
+        { method: "PUT", body: JSON.stringify({ revision, state }) }),
+    deletePayoutDraft: () => request<{ deleted: boolean }>("/api/admin/payouts/draft", { method: "DELETE" }),
+    uploadDraftPhoto: (file: Blob) => upload<{ id: number; url: string; sha256: string }>("/api/admin/payouts/draft/photo", file),
     previewPayout: (body: { date_from: string; date_to: string; network_id: number | null; rates: PayoutRates;
       /** 18.11: the manual wizard — the entered amounts (user_id → ₽) and the checkbox-included people */
       manual?: boolean; amounts?: Record<number, number>; included?: number[];
       /** 30.11: also list the blocked so their open debts can be settled (off by default) */
       show_blocked?: boolean }) =>
-      post<{ rows: PayoutRow[]; rates: PayoutRates; summary: PayoutSummary }>("/api/admin/payouts/preview", body),
+      post<{ rows: PayoutRow[]; rates: PayoutRates; summary: PayoutSummary; lazy_rule: LazyRuleV3 }>(
+        "/api/admin/payouts/preview", body),
     /** 12.12: предпросмотр сообщения сотруднику о выплате (редактируемый шаблон payout_paid) */
     payoutNoticePreview: (body: { date_from: string; date_to: string; network_id: number | null; rates: PayoutRates;
       manual?: boolean; amounts?: Record<number, number>; included?: number[]; show_blocked?: boolean }) =>
@@ -3176,7 +3550,16 @@ export const api = {
     resetLazyPoolUser: (userId: number, key: string) =>
       post<{ since: string; user_id: number }>("/api/admin/lazy-pool/reset-user", { user_id: userId, idempotency_key: key }),
     lazyHistory: (userId: number) =>
-      request<{ user_id: number; threshold: number; pool: number; days: LazyDay[] }>(`/api/admin/lazy-history?user_id=${userId}`),
+      request<{ user_id: number; threshold: number; pool: number; days: LazyDay[]; rule_v3: LazyRuleV3 }>(
+        `/api/admin/lazy-history?user_id=${userId}`),
+    /** 25.12 (№7): предпросмотр конвертации копилки налога на лень в штрафные единицы — только расчёт */
+    lazyConvertPreview: (userId: number) =>
+      post<LazyConvertPreview>("/api/admin/lazy-pool/convert/preview", { user_id: userId }),
+    /** 25.12 (№7): конвертация по подтверждении — отдельная операция, выплата её не откатывает */
+    lazyConvert: (userId: number, key: string) =>
+      post<{ conversion: LazyConversion }>("/api/admin/lazy-pool/convert", { user_id: userId, idempotency_key: key }),
+    lazyConversions: (userId: number) =>
+      request<{ items: LazyConversion[] }>(`/api/admin/lazy-conversions?user_id=${userId}`),
     /** 18.12: `confirm` — приложение спросило, прежде чем потратить одно из последних распознаваний
      * (409 ocr_confirm); `fresh` — спросить модель заново, хотя это фото уже распознано минуту назад. */
     parsePayoutPhoto: (photo: Blob, networkId: number | null, opts: { confirm?: boolean; fresh?: boolean } = {}) => {
@@ -3187,6 +3570,30 @@ export const api = {
       const query = qs.toString();
       return upload<ParsedReport>(`/api/admin/payouts/parse-photo${query ? `?${query}` : ""}`, photo, TIMEOUT_MS.photo);
     },
+    // ---------------------------------------------------------------- 25.12 (ТЗ «Пешеходы» №10): «Замеры»
+    /** Скриншот промежуточного результата → черновик-карточка (сомнительное распознавание ждёт подтверждения).
+     * Тот же лимит распознаваний, что у фото ведомости; `confirm` — после вопроса приложению. */
+    workCheckUpload: (photo: Blob, opts: { user_id?: number; shift_id?: number; measured_at?: string; confirm?: boolean } = {}) => {
+      const qs = new URLSearchParams();
+      if (opts.user_id != null) qs.set("user_id", String(opts.user_id));
+      if (opts.shift_id != null) qs.set("shift_id", String(opts.shift_id));
+      if (opts.measured_at) qs.set("measured_at", opts.measured_at);
+      if (opts.confirm) qs.set("confirm", "1");
+      const query = qs.toString();
+      return upload<{ check: WorkCheck; ocr_budget?: OcrBudget | null }>(
+        `/api/admin/work-checks${query ? `?${query}` : ""}`, photo, TIMEOUT_MS.photo);
+    },
+    workChecksDay: (day?: string, userId?: number) =>
+      request<WorkCheckDay>(`/api/admin/work-checks?${new URLSearchParams({
+        ...(day ? { day } : {}), ...(userId != null ? { user_id: String(userId) } : {})})}`),
+    workChecksHistory: (userId: number) => request<{ items: WorkCheck[] }>(`/api/admin/work-checks/${userId}/history`),
+    workCheckConfirm: (id: number, body: { user_id?: number; units?: number; kind?: "cumulative" | "increment";
+                     note?: string | null }, key: string) =>
+      post<{ check: WorkCheck; changed: boolean }>(`/api/admin/work-checks/${id}/confirm`, { ...body, idempotency_key: key }),
+    workCheckCorrect: (id: number, body: { units: number; kind?: "cumulative" | "increment"; note?: string | null }, key: string) =>
+      post<{ check: WorkCheck; changed: boolean }>(`/api/admin/work-checks/${id}/correct`, { ...body, idempotency_key: key }),
+    workCheckDiscard: (id: number, key: string) =>
+      post<{ changed: boolean }>(`/api/admin/work-checks/${id}/discard`, { idempotency_key: key }),
     setInstructor: (userId: number, instructorId: number | null, key: string) =>
       post<{ user: User; changed: boolean }>(`/api/admin/team/${userId}/instructor`, { instructor_id: instructorId, idempotency_key: key }),
     setUserRates: (userId: number, body: { personal_rate?: number | null; clear_personal_rate?: boolean; lazy_exempt?: boolean;
@@ -3209,6 +3616,8 @@ export const api = {
         /** 08.12: уведомление о выплате после фиксации (оба по умолчанию включены) */
         notify?: boolean;
         notify_all?: boolean;
+        /** 25.12 (ТЗ №15): итоги последнего подтверждённого предпросмотра; расхождение — 409 calc_changed */
+        expected?: Record<string, number>;
       },
       key: string,
     ) => post<{ batch: PayoutBatch; bank_text: string }>("/api/admin/payouts", { ...body, idempotency_key: key }),
@@ -3326,6 +3735,10 @@ export const api = {
     violations: (status: "pending" | "resolved") =>
       request<{ items: Violation[]; pending: number; quota: number; personal: boolean }>(`/api/admin/violations?status=${status}`),
     scanViolations: () => post<{ created: number }>("/api/admin/violations/scan", {}),
+    /** 25.12 (ТЗ «Пешеходы» №14): the repeats by category for the «Дисциплина» block of the person's card */
+    violationsSummary: (userId: number) =>
+      request<{ summary: { weekly: number; unmarked: number; report: number; underwork: number; total: number; days: number | null };
+        window_days: number; titles: Record<string, string> }>(`/api/admin/violations/summary/${userId}`),
     fineUnmarked: (day: string, body: { user_id: number; units: number; comment: string; media_files: string[] }, key: string) =>
       post<{ violation: Violation; changed: boolean }>(`/api/admin/day/${day}/fine`, { ...body, idempotency_key: key }),
     dayRemind: (day: string, body: { user_ids?: number[]; all?: boolean }, key: string) =>
@@ -3383,6 +3796,8 @@ export const api = {
       request<AnalyticsSeries>(`/api/admin/analytics/series?user_id=${userId}&from=${from}&to=${to}&granularity=${granularity}`),
     analyticsTeam: (from: string, to: string, showBlocked = false) =>
       request<AnalyticsTeam>(`/api/admin/analytics/team?from=${from}&to=${to}&show_blocked=${showBlocked}`),
+    analyticsEfficiency: (from: string, to: string) =>
+      request<Efficiency>(`/api/admin/analytics/efficiency?from=${from}&to=${to}`),
     analyticsBounds: () => request<AnalyticsBounds>("/api/admin/analytics/bounds"),
     analyticsRequests: (from: string, to: string) =>
       request<RequestsSummary>(`/api/admin/analytics/requests?from=${from}&to=${to}`),

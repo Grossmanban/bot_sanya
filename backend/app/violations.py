@@ -134,6 +134,8 @@ def public(conn: sqlite3.Connection, v: dict, nets: dict[int, str] | None = None
         "resolution_comment": v["resolution_comment"],
         "resolved_by": svc.full_name(resolver) if resolver else None,
         "resolved_at": v["resolved_at"],
+        # 25.12 (ТЗ «Пешеходы» №14): the repeat hint for whoever decides on the fine — a text, nothing automatic
+        "repeat_hint": repeat_hint(conn, v["user_id"], v["kind"]),
         "media_count": len(media_ids(v)),
         "fine": {"id": tx["id"], "amount": tx["amount"], "units": tx["pieces"], "status": tx["status"]} if tx else None,
         "created_at": v["created_at"],
@@ -167,6 +169,75 @@ def pending_count(conn: sqlite3.Connection, viewer: dict) -> int:
                            FROM attendance_violations v JOIN users u ON u.id = v.user_id
                            WHERE v.status = 'pending' AND u.id != ?""", (viewer["id"],))
     return sum(perms.manages(viewer, dict(r)) for r in rows)
+
+
+# ---------------------------------------------------------------- repeats (25.12, ТЗ «Пешеходы» №14)
+# The four categories of the owner's decision (ТЗ §23 п. 15): the norm of exits, the unmarked schedule, the
+# no-show / missed report and the under-plan day. Waived and cancelled ones don't count; nothing is fined by
+# itself — the counts are only a hint for whoever decides on the fine.
+CATEGORIES = ("weekly", "unmarked", "report", "underwork")
+CATEGORY_TITLES = {"weekly": "норма выходов", "unmarked": "не отметил график",
+                   "report": "неявка / не сдан отчёт", "underwork": "не выполнил объём"}
+
+
+def history_summary(conn: sqlite3.Connection, user_id: int, days: int | None = None,
+                    kind: str | None = None) -> dict:
+    """The repeats of one person by category over the window (days=None — all time; a single kind on request).
+    `weekly` / `unmarked` — the rows of «Дисциплина» by the week they belong to (waived are not counted);
+    `report` — no-show shifts plus report/no-show fines (cancelled and rejected fines are not counted, a fined
+    no-show shift is one occurrence, not two); `underwork` — the days worked below the plan, information only
+    (a waived shortfall is not counted). Returns the counters per category and the total over the window."""
+    since = None if not days else (today_local() - timedelta(days=days)).isoformat()
+    kinds = CATEGORIES if kind is None else (kind,)
+    out = dict.fromkeys(CATEGORIES, 0)
+    for k in kinds:
+        if k in ("weekly", "unmarked"):
+            out[k] = conn.execute(
+                """SELECT COUNT(*) FROM attendance_violations WHERE user_id = ? AND kind = ? AND status != 'waived'
+                   AND (? IS NULL OR week_start_date >= ?)""", (user_id, k, since, since)).fetchone()[0]
+        elif k == "report":
+            # one occurrence each: a no-show shift (its fine is the same case and is not counted twice), plus the
+            # fines of these kinds whose shift is not a no-show (e.g. a rejected report fined)
+            out[k] = conn.execute(
+                """SELECT
+                     (SELECT COUNT(*) FROM shifts s WHERE s.user_id = ? AND s.report_state = 'no_show'
+                        AND s.status IN ('active','restored')
+                        AND (s.shortfall_status IS NULL OR s.shortfall_status != 'waived')
+                        AND (? IS NULL OR s.shift_date >= ?))
+                   + (SELECT COUNT(*) FROM financial_transactions ft
+                      WHERE ft.user_id = ? AND ft.type = 'fine' AND ft.source IN ('report', 'no_show')
+                        AND ft.status NOT IN ('cancelled', 'rejected') AND (? IS NULL OR ft.event_date >= ?)
+                        AND NOT EXISTS (SELECT 1 FROM shifts s2 WHERE s2.id = ft.shift_id
+                                          AND s2.report_state = 'no_show'
+                                          AND (s2.shortfall_status IS NULL OR s2.shortfall_status != 'waived')))
+                   + (SELECT COUNT(*) FROM financial_transactions ft
+                      WHERE ft.user_id = ? AND ft.type = 'fine' AND ft.source IN ('report', 'no_show')
+                        AND ft.status NOT IN ('cancelled', 'rejected') AND (? IS NULL OR ft.event_date >= ?)
+                        AND ft.shift_id IS NULL)""",
+                (user_id, since, since, user_id, since, since, user_id, since, since)).fetchone()[0]
+        elif k == "underwork":
+            out[k] = conn.execute(
+                """SELECT COUNT(DISTINCT shift_date) FROM shifts WHERE user_id = ? AND status IN ('active','restored')
+                   AND volume IS NOT NULL AND fact_volume IS NOT NULL AND fact_volume < volume
+                   AND (shortfall_status IS NULL OR shortfall_status != 'waived')
+                   AND (? IS NULL OR shift_date >= ?)""", (user_id, since, since)).fetchone()[0]
+    return {**out, "total": sum(out.values()), "days": days}
+
+
+def repeat_hint(conn: sqlite3.Connection, user_id: int, kind: str) -> str | None:
+    """The text where a human decides on a fine (25.12, ТЗ «Пешеходы» №14): «4-е нарушение категории …» — the
+    counts come from history_summary over repeat_window_days, the wording is the editable template repeat_hint.
+    None — fewer than repeat_count. The fine itself is never touched."""
+    from . import app_settings, templates
+
+    if kind not in CATEGORIES:
+        return None
+    cfg = app_settings.get_all(conn)
+    n = history_summary(conn, user_id, cfg["repeat_window_days"], kind)[kind]
+    if n < cfg["repeat_count"]:
+        return None
+    return templates.render(conn, "repeat_hint", n=str(n), category=CATEGORY_TITLES[kind],
+                            days=str(cfg["repeat_window_days"]))
 
 
 # ---------------------------------------------------------------- detection

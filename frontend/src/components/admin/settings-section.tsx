@@ -347,6 +347,87 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
             </Rows>
             <NavButton label="Открыть «Точки» в «Распределении»" onClick={onNavigate && (() => onNavigate("assign", "catalog"))} />
           </Block>
+          {/* 25.12 (ТЗ «Пешеходы» №2): нормативы слоя «Эффективность» — расчёт и рекомендации, статусы LADDER не меняет */}
+          <Block title="Эффективность">
+            <p className="text-sm text-muted-foreground">
+              Вкладка «Эффективность» в «Аналитике»: балльная оценка людей, команд и точек. Личная цель считается
+              с поправкой на выданный команде объём — за невыданное оценка не наказывает. Оценка только считает
+              и рекомендует: статусы LADDER и деньги она не меняет.
+            </p>
+            <div className="space-y-4">
+              <A k="eff_norm_uph">
+                <label className="block space-y-1.5">
+                  <span className="block text-xs text-muted-foreground">Норма единиц/час на человека</span>
+                  <NumberUnit ariaLabel="Норма единиц в час на человека" unit="шт/ч" max={1000}
+                              value={cfg.eff_norm_uph} onChange={(v) => set({ eff_norm_uph: Math.max(0, v) })} />
+                </label>
+              </A>
+              <div className="grid grid-cols-2 gap-3">
+                <A k="eff_low_pct">
+                  <label className="block space-y-1.5">
+                    <span className="block text-xs text-muted-foreground">Ниже нормы, % цели</span>
+                    <NumberUnit ariaLabel="Граница «ниже нормы», процентов" unit="%" max={1000}
+                                value={cfg.eff_low_pct} onChange={(v) => set({ eff_low_pct: Math.max(0, v) })} />
+                  </label>
+                </A>
+                <A k="eff_high_pct">
+                  <label className="block space-y-1.5">
+                    <span className="block text-xs text-muted-foreground">Выше нормы, % цели</span>
+                    <NumberUnit ariaLabel="Граница «выше нормы», процентов" unit="%" max={1000}
+                                value={cfg.eff_high_pct} onChange={(v) => set({ eff_high_pct: Math.max(0, v) })} />
+                  </label>
+                </A>
+              </div>
+              <A k="eff_weight_fulfillment">
+                <div className="space-y-1.5">
+                  <span className="block text-xs text-muted-foreground">Веса балльной оценки (сумма — ровно 100)</span>
+                  <div className="grid grid-cols-3 gap-2">
+                    <NumberUnit ariaLabel="Вес выполнения, процентов" unit="% вып." max={100}
+                                value={cfg.eff_weight_fulfillment}
+                                onChange={(v) => set({ eff_weight_fulfillment: Math.max(0, Math.min(100, v)) })} />
+                    <NumberUnit ariaLabel="Вес ед/час, процентов" unit="% скор." max={100}
+                                value={cfg.eff_weight_uph}
+                                onChange={(v) => set({ eff_weight_uph: Math.max(0, Math.min(100, v)) })} />
+                    <NumberUnit ariaLabel="Вес качества, процентов" unit="% кач." max={100}
+                                value={cfg.eff_weight_quality}
+                                onChange={(v) => set({ eff_weight_quality: Math.max(0, Math.min(100, v)) })} />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Сейчас: {(cfg.eff_weight_fulfillment ?? 0) + (cfg.eff_weight_uph ?? 0) + (cfg.eff_weight_quality ?? 0)} из 100.
+                    Сохранить не получится, пока сумма не сойдётся.
+                  </p>
+                </div>
+              </A>
+            </div>
+          </Block>
+          {/* 25.12 (ТЗ «Пешеходы» №10): напоминания о промежуточных и итоговом скриншотах — служебные
+              уведомления владельцам, тренерам и инструкторам людей смены; уважают «Группировать в сводку» */}
+          <Block title="Замеры работы">
+            <Rows>
+              <div className="space-y-1.5">
+                <span className="block font-medium">Промежуточные скриншоты</span>
+                <span className="block text-sm text-muted-foreground">
+                  Каждые N часов от начала смены руководителям: «Промежуточный скриншот: имя, смена с 14:00».
+                  Одно напоминание на человека на интервал. 0 — выключены.
+                </span>
+                <SelectField ariaLabel="Напоминать каждые, часов" value={cfg.workcheck_remind_every_hours ?? 0}
+                             onChange={(v) => set({ workcheck_remind_every_hours: Number(v) })}>
+                  {[0, 1, 1.5, 2, 3, 4, 6].map((h) => <option key={h} value={h}>{h === 0 ? "выключены" : `${h} ч`}</option>)}
+                </SelectField>
+              </div>
+              <div className="space-y-1.5">
+                <span className="block font-medium">Итоговый скриншот за день</span>
+                <span className="block text-sm text-muted-foreground">
+                  В это время руководителям людей, стоящих в смене: «Загрузите итоговый скриншот за день».
+                </span>
+                <SelectField ariaLabel="Время итогового скриншота" value={cfg.workcheck_final_time || ""}
+                             onChange={(v) => set({ workcheck_final_time: v })}>
+                  {["", "18:00", "19:00", "20:00", "21:00", "21:30", "22:00"].map((t) =>
+                    <option key={t} value={t}>{t === "" ? "выключен" : t}</option>)}
+                </SelectField>
+              </div>
+            </Rows>
+          </Block>
           <Extra open={isExtra("work")} onToggle={() => toggleExtra("work")}>
             <A k="analytics_tolerance_hours">
               <div className="space-y-3">
@@ -413,6 +494,10 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
                     <Toggle k="team_limits_show_remaining" label="Показывать доступный объём сотрудникам" checked={cfg.team_limits_show_remaining}
                             text="Выкл — цифры остатка видят только владелец и админы; ограничения продолжают работать."
                             onChange={(v) => set({ team_limits_show_remaining: v })} />
+                    {/* 25.12 (ТЗ «Пешеходы» №12): точка в заявке сверх лимита — по умолчанию выключена */}
+                    <Toggle k="limit_request_point" label="Точка в заявке сверх лимита" checked={cfg.limit_request_point}
+                            text="Вкл — сотрудник в заявке на дополнительный выход обязан выбрать точку."
+                            onChange={(v) => set({ limit_request_point: v })} />
                   </>
                 )}
               </div>
@@ -568,6 +653,10 @@ export function SettingsSection({ onOpenFund, onNavigate, roleTitle }: {
           <SettingsGroup id="money" open={isOpen("money")} onToggle={() => toggle("money")} changed={touched("money")}
                          title="Ставки и расчёты" hint="За штуку, комиссии, налог на лень">
             <A k="rate_base"><RatesCard cfg={cfg} set={set} /></A>
+            {/* 25.12 (ТЗ «Пешеходы» №15): сообщение сотрудникам после фиксации выплаты — текст в «Текстах» */}
+            <Toggle k="payout_commit_notice_enabled" label="Сообщение после фиксации выплаты"
+                    text="После фиксации сотрудники получают «Сообщение от администратора» с периодом выплаты. Текст — в «Настройки → Тексты и шаблоны» («Выплата: сообщение после фиксации»)."
+                    checked={cfg.payout_commit_notice_enabled} onChange={(v) => set({ payout_commit_notice_enabled: v })} />
           </SettingsGroup>
         )}
 
@@ -726,6 +815,44 @@ function RatesCard({ cfg, set }: { cfg: ScheduleSettings; set: (p: Partial<Sched
                         onChange={(v) => set({ [r.key]: v } as Partial<ScheduleSettings>)} />
           </label>
         ))}
+      </div>
+      {/* 25.12 (ТЗ «Пешеходы» №1): правило v3 — «налог на недобор». Пока выключатель выключен, ни один рубль
+          не меняется: правило видно здесь до включения, дни до границы считаются по прежним правилам. */}
+      <div className="space-y-3 rounded-2xl bg-muted/40 p-4">
+        <label className="flex cursor-pointer items-center gap-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium">Налог на недобор (правило v3)</span>
+            <span className="block text-xs leading-snug text-muted-foreground">
+              С дня включения день копится не всеми штуками, а недобором от личной цели с поправкой на выданное
+              команде. Дни до включения — по прежним правилам; выключение возвращает их.
+            </span>
+          </span>
+          <Switch checked={cfg.lazy_shortfall_tax} onCheckedChange={(v) => set({ lazy_shortfall_tax: v })} />
+        </label>
+        <div className="divide-y divide-border/60">
+          <label className="flex items-center justify-between gap-3 py-3 first:pt-0">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium">Допуск недовыполнения</span>
+              <span className="block text-xs leading-snug text-muted-foreground">% личной цели — ровно допуск и меньше: налога нет</span>
+            </span>
+            <NumberUnit ariaLabel="Допуск недовыполнения" className="w-24 shrink-0" unit="%" max={100}
+                        value={cfg.lazy_allowance_pct} onChange={(v) => set({ lazy_allowance_pct: v })} />
+          </label>
+          <label className="flex items-center justify-between gap-3 py-3 last:pb-0">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium">Кратность налога</span>
+              <span className="block text-xs leading-snug text-muted-foreground">единицы = недобор × кратность, от 1 до 100</span>
+            </span>
+            <NumberUnit ariaLabel="Кратность налога" className="w-24 shrink-0" unit="×" max={100}
+                        value={cfg.lazy_tax_multiplier} onChange={(v) => set({ lazy_tax_multiplier: v })} />
+          </label>
+        </div>
+        <p className="rounded-2xl bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground">
+          Пример: запрос 50, сделано 44 — недобор 6 (12%). Цель с поправкой на выдачу: 50 × (выдано ÷ план команды).
+          При допуске {cfg.lazy_allowance_pct}% и кратности ×{cfg.lazy_tax_multiplier}: 6 × {cfg.lazy_tax_multiplier} = {" "}
+          <span className="font-semibold tabular">{6 * cfg.lazy_tax_multiplier}</span> единиц налога. Ровно{" "}
+          {cfg.lazy_allowance_pct}% — налога нет. Единицы те же, что в копилке: при выплате оплачиваются по ставке лени.
+        </p>
       </div>
       <p className={cn("rounded-2xl px-3.5 py-2.5 text-xs", delta === 0 ? "bg-cancel-soft font-semibold text-cancel" : "bg-muted/50 text-muted-foreground")}>
         Дельта тренеру/инструктору: {delta} ₽ за штуку = предел {cfg.piece_cap} − ставка {cfg.rate_base}.

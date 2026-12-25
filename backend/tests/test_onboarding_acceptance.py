@@ -253,6 +253,6 @@ def test_criteria_19_to_24_rights_deletion_compat_and_safe_migrations(conn, make
     assert res.changed and res.shift["location"] == pt["name"]
     app_settings.update(conn, {"reply_reminder_hours": 24})
     assert app_settings.get_all(conn)["reply_reminder_hours"] == 24
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 94
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 101
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"

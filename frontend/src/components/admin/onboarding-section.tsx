@@ -25,7 +25,7 @@ import { InvitationsLine, WavesPanel } from "./waves-panel";
 /** 25.12 (ТЗ «Меньше кнопок», решение владельца 8): the section's four tabs — the questionnaires (the stages
  * are the switch inside), the invitations, the trainers of a date and the actualisation. Before — eight in one
  * strip: the stages and the tools side by side. The bar is the panel's (`tab` / `onTab`). */
-export type OnboardingTab = "forms" | "waves" | "day" | "refresh";
+export type OnboardingTab = "forms" | "waves" | "day" | "refresh" | "archived";
 /** The stage of a questionnaire — the switch inside «Анкеты». */
 type Tab = "new" | "scheduled" | "internship" | "done" | "rejected";
 const TABS: { id: Tab; label: string }[] = [
@@ -43,6 +43,8 @@ const TOP: { id: OnboardingTab; label: string }[] = [
   { id: "day", label: "Обучающие" },
   // 18.12 (ТЗ онбординга §8–9): the request to actualize old questionnaires; the pill counts those past the time limit
   { id: "refresh", label: "Актуализация" },
+  // 25.12 (ТЗ «Пешеходы» №3): the archive instead of deletion — with the reasons kept and «Вернуть»
+  { id: "archived", label: "Архив" },
 ];
 const DAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 const field = "h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
@@ -72,8 +74,8 @@ export function OnboardingSection({ me, tab: top, onTab }: { me: User; tab: Onbo
     return TABS.some((t) => t.id === s) ? (s as Tab) : "new";
   });
   const pickStage = (t: Tab) => { setTab(t); writeSession("onboarding-stage", t); };
-  // «Актуализация», «Обучающие» and «Приглашения» have their own requests; the tab's data still carries the pills and the trainers
-  const { data, reload } = useLoad(() => api.admin.onboarding(top === "forms" ? tab : "new"), [tab, top]);
+  // «Актуализация», «Обучающие», «Приглашения» and «Архив» have their own requests; the tab's data still carries the pills and the trainers
+  const { data, reload } = useLoad(() => api.admin.onboarding(top === "forms" ? tab : top === "archived" ? "archived" : "new"), [tab, top]);
   const [age, setAge] = useState<[string, string]>(["", ""]);
   const [skill, setSkill] = useState<[number, number]>([1, 10]);
   const [days, setDays] = useState<number[]>([]);
@@ -147,6 +149,9 @@ export function OnboardingSection({ me, tab: top, onTab }: { me: User; tab: Onbo
   // 18.12 (ТЗ онбординга §8–9): «Актуализация» — its own screen under the same tabs
   if (top === "refresh") {
     return <div className="space-y-4">{tabs}<RefreshPanel onDone={reload} canSend={canFull} /></div>;
+  }
+  if (top === "archived") {
+    return <div className="space-y-4">{tabs}<ArchivePanel canFull={canFull} onChanged={reload} /></div>;
   }
   if (top === "day") {
     return <div className="space-y-4">{tabs}<TrainingDayPanel canAssign={canAssign} /></div>;
@@ -304,7 +309,7 @@ export function OnboardingSection({ me, tab: top, onTab }: { me: User; tab: Onbo
   );
 }
 
-type Panel = "trainer" | "training" | "reject" | "contact" | "stage" | "cancel" | "access" | "history" | null;
+type Panel = "trainer" | "training" | "reject" | "contact" | "stage" | "cancel" | "access" | "history" | "archive" | null;
 
 /** 18.12 (ТЗ онбординга §8–9): «Актуализация» — old questionnaires without the experience block. The request to
  * update goes to everyone who can still be asked, or to the chosen ones; under it — how each sent one stands:
@@ -355,9 +360,30 @@ function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolea
         <div className="mt-3 flex flex-wrap gap-1.5">
           <span className={cn(chip, "bg-wait-soft text-wait")}>Ждут ответа · {c.pending}</span>
           <span className={cn(chip, c.overdue ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>Просрочено · {c.overdue}</span>
+          {/* 25.12 (ТЗ «Пешеходы» №3): Telegram не сообщил о доставке — показываем ровно «Не доставлено» */}
+          <span className={cn(chip, c.undelivered ? "bg-cancel-soft text-cancel" : "bg-muted text-muted-foreground")}>Не доставлено · {c.undelivered}</span>
           <span className={cn(chip, "bg-go-soft text-go")}>Обновили · {c.done}</span>
           <span className={cn(chip, "bg-muted text-muted-foreground")}>Отказались · {c.declined}</span>
         </div>
+        {canSend && c.undelivered > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-cancel-soft px-4 py-3 text-sm text-cancel">
+            <AlertTriangle className="size-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              Бот не смог написать {c.undelivered} {plural(c.undelivered, "кандидату", "кандидатам", "кандидатам")} — возможно,
+              они заблокировали бота. Таймер ответа не сбрасывается.
+            </span>
+            <Button size="sm" className="h-9 rounded-xl" disabled={!!busy}
+                    onClick={async () => {
+                      try {
+                        if (await run("resend", (k) => api.admin.resendRefresh(k), "Просьба отправлена ещё раз")) {
+                          reload(); onDone();
+                        }
+                      } catch { /* toast shown */ }
+                    }}>
+              {busy === "resend" ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Повторить недоставленным
+            </Button>
+          </div>
+        )}
         {c.pool > 0 && (
           <ul className="mt-4 space-y-3 border-t pt-4">
             {data.pool.map((a) => (
@@ -385,7 +411,7 @@ function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolea
         <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
           <h3 className="font-semibold">Ждут ответа · {waiting.length}</h3>
           <ul className="mt-3 space-y-2">
-            {waiting.map((a) => <RefreshRow key={a.id} a={a} />)}
+            {waiting.map((a) => <RefreshRow key={a.id} a={a} canRemind={canSend} onReminded={() => { reload(); onDone(); }} />)}
           </ul>
         </section>
       )}
@@ -393,11 +419,69 @@ function RefreshPanel({ onDone, canSend }: { onDone: () => void; canSend: boolea
         <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
           <h3 className="font-semibold">Ответили · {answered.length}</h3>
           <ul className="mt-3 space-y-2">
-            {answered.map((a) => <RefreshRow key={a.id} a={a} />)}
+            {answered.map((a) => <RefreshRow key={a.id} a={a} canRemind={canSend} onReminded={() => { reload(); onDone(); }} />)}
           </ul>
         </section>
       )}
     </div>
+  );
+}
+
+/** 25.12 (ТЗ «Пешеходы» №3, решение §23 п. 6): «Архив» — the stale questionnaires, out of every list, with who and
+ * why kept; «Вернуть из архива» puts the card back to its own tab. Nothing is deleted, the story stays. */
+function ArchivePanel({ canFull, onChanged }: { canFull: boolean; onChanged: () => void }) {
+  const { data, reload } = useLoad(() => api.admin.onboarding("archived"), []);
+  const { busy, run } = useAction();
+  const [open, setOpen] = useState<number | null>(null);
+  const restore = async (a: Application) => {
+    try {
+      if (await run(`restore-${a.id}`, (k) => api.admin.restoreApplication(a.id, k),
+        "Анкета возвращена из архива — она снова в своём списке")) {
+        reload();
+        onChanged();
+      }
+    } catch {
+      /* toast shown */
+    }
+  };
+  if (!data) return <Skeleton className="h-48 rounded-3xl" />;
+  const items = data.items;
+  const label = { new: "Ждал рассмотрения", scheduled: "Обучение", internship: "Стажировка", done: "Завершён",
+    rejected: "Отклонён", returned: "В резерве" } as const;
+  return (
+    <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+      <h3 className="font-semibold">Архив анкет · {items.length}</h3>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Вместо удаления — архив: история, обучение и выплаты остаются целыми. Вернуть можно в любой момент.
+      </p>
+      {items.length === 0 ? (
+        <p className="mt-3 text-sm text-muted-foreground">Архив пуст.</p>
+      ) : (
+        <ul className="mt-4 space-y-2">
+          {items.map((a) => (
+            <li key={a.id} className="rounded-2xl bg-muted/50 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <button type="button" className="min-w-0 truncate text-left font-semibold underline-offset-2 hover:underline"
+                        onClick={() => setOpen(open === a.id ? null : a.id)}>{a.full_name}</button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-muted-foreground">
+                    {label[a.status] ?? a.status}
+                  </span>
+                  {canFull && (
+                    <Button size="sm" variant="secondary" className="h-9 rounded-xl" disabled={!!busy}
+                            onClick={() => restore(a)}>Вернуть из архива</Button>
+                  )}
+                </div>
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                В архиве с {a.archived_at ? mskShort(a.archived_at) : "—"} · причина: {a.archive_reason ?? "—"}
+              </p>
+              {open === a.id && <div className="mt-3 border-t pt-3"><CandidateHistory id={a.id} /></div>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -517,21 +601,33 @@ function TrainingDayPanel({ canAssign }: { canAssign: boolean }) {
   );
 }
 
-function RefreshRow({ a }: { a: Application }) {
+function RefreshRow({ a, canRemind, onReminded }: { a: Application; canRemind?: boolean; onReminded?: () => void }) {
   const r = a.refresh;
+  const { busy, run } = useAction();
   if (!r) return null;
   const overdue = r.state === "overdue";
   const tone = overdue ? "bg-cancel-soft text-cancel" : r.state === "done" ? "bg-go-soft text-go"
     : r.state === "declined" ? "bg-muted text-muted-foreground" : "bg-wait-soft text-wait";
   const label = overdue ? `Просрочено ${r.overdue_wait}` : r.state === "done" ? "Анкета актуализирована"
     : r.state === "declined" ? "Отказался от онбординга" : "Ждёт ответа";
-  // what the time control asks to show: when the request went and how long ago; the reminder; when «Просрочено» came
-  // and how long it has lasted (ТЗ онбординга §9)
+  // what the time control asks to show: when the request went and how long ago, the reminders (how many — №8),
+  // when «Просрочено» came and how long it has lasted (ТЗ онбординга §9)
   const lines = r.state === "done" ? [`Обновил(а) анкету ${r.refreshed_text}`]
     : r.state === "declined" ? [a.decided_at ? `Отказ ${ddmm(a.decided_at.slice(0, 10))}` : "Отказ"]
     : [`Отправлено ${r.sent_text} · ${r.wait} назад`,
-       ...(r.reminded ? ["Напоминание отправлено"] : []),
+       ...(r.delivered === 0 ? ["Не доставлено: бот не смог написать"] : []),
+       ...(r.reminded ? [r.remind_count > 1 ? `Напоминания: ${r.remind_count}, последнее отправлено`
+         : "Напоминание отправлено"] : []),
        ...(overdue && r.overdue_text ? [`Просрочено с ${r.overdue_text} · ${r.overdue_wait}`] : [])];
+  const remind = async () => {
+    try {
+      if (await run(`remind-${a.id}`, (k) => api.admin.refreshRemind(a.id, k), "Напоминание отправлено")) {
+        onReminded?.();
+      }
+    } catch {
+      /* toast shown */
+    }
+  };
   return (
     <li className="rounded-2xl bg-muted/50 px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -540,6 +636,13 @@ function RefreshRow({ a }: { a: Application }) {
         <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", tone)}>{label}</span>
       </div>
       {lines.map((text) => <p key={text} className="mt-0.5 text-xs text-muted-foreground">{text}</p>)}
+      {canRemind && (r.state === "pending" || overdue) && (
+        <div className="mt-2">
+          <Button size="sm" variant="secondary" className="press h-9 rounded-xl" disabled={!!busy} onClick={remind}>
+            {busy === `remind-${a.id}` ? <LoaderCircle className="animate-spin" /> : <Timer />} Напомнить ещё
+          </Button>
+        </div>
+      )}
     </li>
   );
 }
@@ -657,6 +760,12 @@ function Candidate({ a, me, trainers, points, networks, canAssign, canConfirm, c
   add(canFull && (open || a.status === "internship"), "reject",
     <Button variant="ghost" size="sm" className="h-9 rounded-xl text-cancel hover:bg-cancel-soft hover:text-cancel" onClick={() => toggle("reject")}>
       <UserX /> {scheduled ? "Отказать в обучении" : "Отказать"}
+    </Button>);
+  // 25.12 (ТЗ «Пешеходы» №3): «В архив» вместо удаления — завершённым, отклонённым, в резерве и зависшим новым;
+  // идущая стажировка не архивируется, причину спрашивает форма
+  add(canFull && !open && a.status !== "internship", "archive",
+    <Button variant="ghost" size="sm" className="h-9 rounded-xl" onClick={() => toggle("archive")}>
+      <EyeOff /> В архив
     </Button>);
   // the next step of the candidate's path is what stays in sight
   const primary: string[] = a.status === "new" ? ["trainer", "reject"]
@@ -846,6 +955,12 @@ function Candidate({ a, me, trainers, points, networks, canAssign, canConfirm, c
         <ReasonForm kind="reject_candidate" tone="cancel" busy={!!busy} confirm="Да, отказать"
                     note="Кандидат получит отказ, аккаунт будет заблокирован, бот исключит его из «Предзакрепа». Если отказали по ошибке — «Вернуть в резерв» в «Отклонённых»."
                     onSave={(reason) => act("reject", (k) => api.admin.rejectApplication(a.id, reason, k), "Кандидату отказано")} />
+      )}
+      {panel === "archive" && (
+        <ReasonForm kind="archive" busy={!!busy} confirm="Да, в архив"
+                    note="Анкета уйдёт из всех списков в «Архив» — история, обучение и выплаты останутся. Вернуть можно там же. Новую анкету архивируют, только если она ждёт решения дольше 30 дней."
+                    onSave={(reason) => act("archive", (k) => api.admin.archiveApplication(a.id, reason, k),
+                      "Анкета в архиве: она скрыта из списков, вернуть можно во вкладке «Архив»")} />
       )}
       {panel === "access" && <AccessForm networks={networks} busy={!!busy}
                                          onSave={(placement) => act("start", (k) => api.admin.startTraining(a.id, placement, k),

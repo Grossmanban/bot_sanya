@@ -418,10 +418,11 @@ def match_rows(conn: sqlite3.Connection, rows: list[dict], network_id: int | Non
                         key=lambda x: x[0], reverse=True)
         best = ranked[0] if ranked else None
         matched = bool(best and best[0] >= 0.75)
+        ambiguous = False
         if matched and best[0] == 0.85 and sum(1 for s, u in ranked[:4] if s == 0.85 and u["last_name"] == best[1]["last_name"]) > 1:
-            matched = False  # «Смирнов» alone with two Смирновs in the team — the owner picks
+            matched, ambiguous = False, True  # «Смирнов» alone with two Смирновs in the team — the owner picks
         if matched and best[0] == BY_NAME and sum(1 for s, u in ranked[:4] if s == BY_NAME) > 1:
-            matched = False  # two people fit by the first name under a different surname — the owner picks
+            matched, ambiguous = False, True  # two people fit by the first name under a different surname — the owner picks
         alts = [{"user_id": u["id"], "name": svc.full_name(u)} for _, u in ranked[:4]]
         if matched:
             alts = [a for a in alts if a["user_id"] != best[1]["id"]]
@@ -429,6 +430,9 @@ def match_rows(conn: sqlite3.Connection, rows: list[dict], network_id: int | Non
             **row,
             "text": row["name"],
             "matched": matched,
+            # 25.12 (ТЗ «Пешеходы» №10): matched=False из-за нескольких равных кандидатов — черновик замера
+            # отличает «имя не нашлось» от «имя подходит нескольким»
+            "ambiguous": ambiguous,
             "by_name": bool(matched and best[0] == BY_NAME),
             "user_id": best[1]["id"] if best and matched else None,
             "name": svc.full_name(best[1]) if best and matched else None,
@@ -858,3 +862,62 @@ async def parse_career_photos(conn: sqlite3.Connection, photos: list[tuple[bytes
         dropped += drop
     view = _give_back(conn, user_id, None)
     return {"rows": match_rows(conn, merge_career_rows(per_photo), network_id), "dropped": dropped, "ocr_budget": view}
+
+
+# ---------------------------------------------------------------- 25.12 (ТЗ «Пешеходы» №10): замеры «имя → сколько сделано»
+
+WORKCHECK_PROMPT = (
+    "Это скриншот результата работы (игра или таблица): у людей указано, сколько единиц они сделали. "
+    "Найди ВСЕ строки с людьми и их объёмами. Верни ТОЛЬКО JSON-массив без пояснений, вида "
+    '[{"name": "Фамилия И.", "value": 20}] — один элемент на человека: name — как на скриншоте, '
+    "value — целое число сделанных единиц. Игнорируй шапку, нумерацию, строки «Итого»/«Всего» и подписи. "
+    'Если число в строке разобрать нельзя — верни строку с "value": null. '
+    "Если строку человека разобрать нельзя — не включай её."
+)
+
+
+def parse_workcheck_report(reply: str) -> tuple[list[dict], list[str]]:
+    """Ответ модели → строки {name, value}; объём может отсутствовать (None) — черновик без единиц."""
+    text = re.sub(r"```(?:json)?", "", reply)
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end <= start:
+        raise ServiceError("Модель не вернула таблицу — попробуйте скриншот получше", 422, "ocr_no_json")
+    try:
+        items = json.loads(text[start:end + 1])
+    except json.JSONDecodeError as exc:
+        raise ServiceError("Ответ модели не разобрать — попробуйте ещё раз", 422, "ocr_bad_json") from exc
+    if not isinstance(items, list) or len(items) > MAX_ROWS:
+        raise ServiceError("Таблица выглядит неправдоподобно", 422, "ocr_bad_json")
+    rows, dropped = [], []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())
+        if not name or DROP_RE.search(name):
+            if name:
+                dropped.append(name)
+            continue
+        value = _to_rubles(item.get("value"))
+        if value is not None and value < 0:
+            value = None
+        rows.append({"name": name, "value": value})
+    if not rows:
+        raise ServiceError("На скриншоте не нашлось строк с людьми и объёмами", 422, "ocr_empty")
+    return rows, dropped
+
+
+async def parse_workcheck_photo(conn: sqlite3.Connection, data: bytes, mime: str, network_id: int | None,
+                                user_id: int | None = None, confirm: bool = False) -> dict:
+    """Один скриншот «имя → сколько сделано» → строки, сопоставленные с командой; ничего не пишется в базу —
+    модуль workchecks решает, черновик это или сомнительное распознавание. То же распознавание из общего лимита,
+    что у фото ведомости и карьерных скриншотов."""
+    if not configured():
+        raise ServiceError("Распознавание не настроено: задайте OCR_BASE_URL и OCR_MODEL в .env", 409, "ocr_not_configured")
+    _enter(conn, user_id, count=1, confirm=confirm)
+    try:
+        rows, dropped = parse_workcheck_report(await _ask(data, mime, WORKCHECK_PROMPT))
+    except BaseException as exc:  # the mark must go even when the request is cancelled
+        _settle(conn, user_id, exc)
+        raise
+    view = _give_back(conn, user_id, None)
+    return {"rows": match_rows(conn, rows, network_id), "dropped": dropped, "ocr_budget": view}

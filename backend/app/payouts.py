@@ -13,6 +13,7 @@ Money is settled oldest first while it fits: deductions, then fines. What doesn'
 the debt is kept and the payout never goes below zero. Settled entries become 'offset' with the payout id.
 """
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -226,6 +227,108 @@ def reset_lazy_pools(conn: sqlite3.Connection, actor: dict, key: str) -> str:
     return today
 
 
+# ------------------------------------------------- conversion of the pool into fine units (ТЗ «Пешеходы» №7)
+
+
+def _conversion_math(units: int, delta: int, unit_rate: int) -> tuple[int, int, int]:
+    """№7 (§23 п. 5): штрафные единицы = пол(единицы × (ставка − ставка лени) ÷ личная ставка); дробный
+    остаток остаётся в копилке целыми штуками: written = units − (fine × unit_rate) ÷ delta (вниз).
+    Пример владельца: 60 × (120 − 100) ÷ 120 = 10. Returns (fine_units, written_units, remainder_units)."""
+    if delta <= 0 or unit_rate <= 0:
+        return 0, 0, units
+    fine = units * delta // unit_rate
+    written = fine * unit_rate // delta
+    return fine, written, units - written
+
+
+def _conversion_view(conn: sqlite3.Connection, row: dict) -> dict:
+    user = svc.get_user(conn, row["user_id"])
+    tx = finance.get(conn, row["tx_id"]) if row.get("tx_id") else None
+    delta = row["rate_base"] - row["rate_lazy"]
+    written = (row["fine_units"] * row["unit_rate"] // delta) if delta > 0 else 0
+    return {**row, "name": svc.full_name(user) if user else None, "written_units": written,
+            "tx_pieces": tx.get("pieces") if tx else None, "tx_status": tx.get("status") if tx else None}
+
+
+def lazy_convert_preview(conn: sqlite3.Connection, actor: dict, user_id: int) -> dict:
+    """№7: расчёт конвертации копилки налога на лень в штрафные единицы — ТОЛЬКО предпросмотр, ничего
+    не списывается и не создаётся. Операция всегда ручная: предпросмотр → подтверждение (lazy_convert)."""
+    actor = _fresh_actor(conn, actor)
+    if not perms.can(actor, "money"):
+        raise ServiceError("Конвертирует копилку только владелец", 403, "owner_only")
+    user = svc.get_user(conn, user_id)
+    if user is None:
+        raise ServiceError("Сотрудник не найден", 404, "not_found")
+    own = for_user(conn, user_id)
+    today = today_local()
+    units = lazy_pool(conn, user_id, own["lazy_threshold"], today)
+    delta, unit_rate = own["rate_base"] - own["rate_lazy"], finance.unit_rate(conn, user_id)
+    fine, written, remainder = _conversion_math(units, delta, unit_rate)
+    return {"user_id": user_id, "name": svc.full_name(user), "units": units,
+            "rate_base": own["rate_base"], "rate_lazy": own["rate_lazy"], "unit_rate": unit_rate,
+            "fine_units": fine, "written_units": written, "remainder_units": remainder,
+            "rub_equivalent": units * delta, "formula": f"{units} шт. × ({own['rate_base']} − {own['rate_lazy']}) "
+                                                        f"÷ {unit_rate} = {fine} штрафных единиц"}
+
+
+def lazy_convert(conn: sqlite3.Connection, actor: dict, user_id: int, key: str) -> dict:
+    """№7: конвертация копилки налога на лень в штрафные единицы — отдельная операция с идемпотентностью.
+    Списанные единицы уходят из копилки таблицей lazy_writes (lazy_pool их вычитает) — двойного учёта нет:
+    при выплате они больше не оплачиваются по ставке лени (payout_items.lazy_units не трогается). Штрафные
+    единицы создаются через finance.record_fine (source='lazy_conversion') — ставка замораживается на момент.
+    ВАЖНО: конвертация НЕ откатывается при правке или аннулировании выплаты — это отдельная операция.
+    Дробный остаток (§23 п. 5) остаётся в копилке целыми штуками (см. _conversion_math)."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            row = conn.execute("SELECT new_value FROM event_logs WHERE idempotency_key = ?", (key,)).fetchone()
+            cid = json.loads(row[0] or "{}").get("conversion") if row else None
+            found = conn.execute("SELECT * FROM lazy_conversions WHERE id = ?", (cid,)).fetchone() if cid else None
+            if found is None:
+                raise ServiceError("Конвертация уже обрабатывается — обновите данные", 409, "in_progress")
+            return _conversion_view(conn, dict(found))
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "money"):
+            raise ServiceError("Конвертирует копилку только владелец", 403, "owner_only")
+        user = svc.get_user(conn, user_id)
+        if user is None:
+            raise ServiceError("Сотрудник не найден", 404, "not_found")
+        own = for_user(conn, user_id)
+        today = today_local()
+        units = lazy_pool(conn, user_id, own["lazy_threshold"], today)
+        if units <= 0:
+            raise ServiceError("Копилка налога на лень пуста", 409, "empty_pool")
+        delta, unit_rate = own["rate_base"] - own["rate_lazy"], finance.unit_rate(conn, user_id)
+        fine, written, remainder = _conversion_math(units, delta, unit_rate)
+        if fine <= 0:
+            raise ServiceError("Эквивалент копилки меньше одной штрафной единицы — конвертировать нечего",
+                               409, "nothing_to_convert")
+        cur = conn.execute(
+            """INSERT INTO lazy_conversions (user_id, pool_units, rate_base, rate_lazy, unit_rate, fine_units,
+                                             remainder_units, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (user_id, units, own["rate_base"], own["rate_lazy"], unit_rate, fine, remainder,
+             actor["telegram_id"], now_iso()))
+        cid = cur.lastrowid
+        reason = (f"Конвертация копилки налога на лень: {units} шт. × ({own['rate_base']} − {own['rate_lazy']}) "
+                  f"÷ {unit_rate} = {fine} штрафных единиц")
+        tx = finance.record_fine(conn, user_id=user_id, units=fine, reason=reason, actor_tg=actor["telegram_id"],
+                                 source="lazy_conversion", event_date=today.isoformat())
+        conn.execute("UPDATE lazy_conversions SET tx_id = ? WHERE id = ?", (tx["id"], cid))
+        conn.execute("INSERT INTO lazy_writes (user_id, units, kind, conversion_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                     (user_id, written, "lazy_conversion", cid, now_iso()))
+        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="LAZY_CONVERTED", key=key,
+                  old={"pool": units}, new={"conversion": cid, "tx": tx["id"], "fine_units": fine,
+                                            "written_units": written, "remainder_units": remainder})
+    return _conversion_view(conn, dict(conn.execute("SELECT * FROM lazy_conversions WHERE id = ?", (cid,)).fetchone()))
+
+
+def lazy_conversions(conn: sqlite3.Connection, user_id: int, limit: int = 50) -> list[dict]:
+    """№7: история конвертаций человека — что списано, во что превращено, ставка, кто и когда."""
+    return [_conversion_view(conn, dict(r)) for r in conn.execute(
+        "SELECT * FROM lazy_conversions WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit))]
+
+
 def _lazy_since(conn, user_id: int) -> str | None:
     """The last day paid before the pool existed: those payouts already paid lazy days at the lazy rate."""
     row = conn.execute(
@@ -245,58 +348,128 @@ def _day_tolerance(conn: sqlite3.Connection) -> int:
     return app_settings.get_all(conn)["lazy_day_tolerance"]
 
 
+def _rule_v3_since(conn: sqlite3.Connection) -> str:
+    """25.12 (ТЗ «Пешеходы» №1): день включения правила v3 («налог на недобор», raw:lazy_rule_v3_since);
+    более ранние дни — по прежним правилам (v2/старое), прошлое не переписывается. '' — правило выключено."""
+    return app_settings.get_raw(conn, "lazy_rule_v3_since") or ""
+
+
+def _v3_params(conn: sqlite3.Connection) -> tuple[int, int]:
+    """25.12 (№1): личный допуск недовыполнения, % и кратность налога (единицы = пол(недобор × кратность))."""
+    s = app_settings.get_all(conn)
+    return s["lazy_allowance_pct"], s["lazy_tax_multiplier"]
+
+
+def _lazy_days(conn: sqlite3.Connection, user_id: int, threshold: int, since: str, upto: str) -> list[dict]:
+    """The lazy-candidate days of one person with the day's team numbers. The base selection is the rule-of-day
+    lazy predicate (fact below the threshold and/or the request) — every day any of the rules can tax passes it,
+    so the per-day rules are applied on top in Python (v3 needs arithmetic, not a flat sum). `threshold` is the
+    caller's effective one (personal, exempt — 0; the payout wizard may set its own for one payout)."""
+    rows = conn.execute(
+        f"""SELECT s.shift_date, s.volume AS request, s.fact_volume AS fact,
+                   (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
+                    AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL) AS team_plan,
+                   (SELECT da.actual FROM day_actuals da WHERE da.day = s.shift_date) AS issued
+            FROM shifts s WHERE s.user_id = ? AND s.status IN {ACTIVE} AND s.report_state = 'approved'
+              AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.volume IS NOT NULL
+              AND s.shift_date > ? AND s.shift_date <= ?
+              AND (CASE WHEN s.shift_date >= ? THEN (s.fact_volume < ? OR s.fact_volume < s.volume)
+                        ELSE (s.fact_volume < ? AND s.fact_volume < s.volume) END)
+            ORDER BY s.shift_date""",
+        (user_id, since, upto, _rule_v2_since(conn), threshold, threshold)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _day_units(day: str, request: int, fact: int, team_plan: int, issued: int | None, *, threshold: int,
+               v2: str, v3: str, tol: int, allowance: int, multiplier: int) -> tuple[int, dict]:
+    """25.12 (№1): сколько единиц день добавляет в копилку по правилу своего дня (0 — не копится) и справка
+    для истории: правило, личная цель, недобор, % недобора, допуски. Всё на целых числах — без дробных рублей.
+    Командный гейт у всех правил один (включительно): выдача × 100 ≥ план команды × (100 − допуск);
+    у дней до v2 допуск 0. Без внесённой выдачи день не копится — нет доказательства, что объёма хватило.
+    v3 (с дня включения): цель = запрос × min(1, выдано ÷ план команды); недобор = max(0, цель − факт);
+    недобор ≤ допуск% цели (включительно) — налога нет, иначе пол(недобор × кратность)."""
+    info = {"rule": "old" if day < v2 else ("v3" if v3 and day >= v3 else "v2"), "goal": 0.0, "shortfall": 0.0,
+            "shortfall_pct": 0.0, "allowance": 0, "multiplier": 0, "gate_ok": False}
+    if issued is None:
+        return 0, info
+    if day < v2:  # старое правило 09.12: меньше порога И меньше запроса, выдача ≥ всего плана
+        info["gate_ok"] = issued * 100 >= team_plan * 100
+        return (fact if info["gate_ok"] else 0), info
+    info["allowance"], info["multiplier"] = (0, 0) if day < v3 or not v3 else (allowance, multiplier)
+    if day < v3 or not v3:  # правило v2: ниже порога ИЛИ запроса — в копилку идут все штуки дня
+        info["gate_ok"] = issued * 100 >= team_plan * (100 - tol)
+        return (fact if info["gate_ok"] else 0), info
+    # v3: командный гейт прежний, дальше — личный недобор от цели с поправкой на выданное
+    info["gate_ok"] = issued * 100 >= team_plan * (100 - tol)
+    if not info["gate_ok"]:
+        return 0, info
+    # план команды 0 — выданного не было, цели нет (№3: не наказываем за объём, который не выдали)
+    got, den = (0, 1) if team_plan <= 0 else (min(issued, team_plan), team_plan)
+    s_num = request * got - fact * den  # недобор × den, целые
+    if s_num <= 0:
+        return 0, info
+    goal_num = request * got  # цель = goal_num / den
+    info["goal"] = round(goal_num / den, 1)
+    info["shortfall"] = round(s_num / den, 1)
+    info["shortfall_pct"] = round(s_num * 100 / goal_num, 1) if goal_num > 0 else 0.0
+    if s_num * 100 <= goal_num * allowance:  # недобор ≤ допуск% цели — включительно, налога нет
+        return 0, info
+    return (s_num * multiplier // den), info
+
+
 def lazy_pool(conn: sqlite3.Connection, user_id: int, threshold: int, upto: date) -> int:
-    """L: pieces of approved lazy days up to `upto`, minus what payouts took at the lazy rate.
-    Kept across weeks and months; a person with «не применять налог на лень» (threshold 0) has none.
-    18.11: days before the owner's pool reset never count (a changed threshold must not rewrite the past).
-    10.12 (правило владельца v2, с raw:lazy_rule_v2_since): день копится, когда сделано меньше порога
-    ИЛИ меньше своего запроса, И команде выдали не меньше (100 − lazy_day_tolerance)% плана дня.
-    Более ранние дни — по старому правилу 09.12: меньше порога И меньше запроса, выдача ≥ плана.
-    Без внесённой выдачи день не копится — нет доказательства, что объёма хватило."""
+    """L: pieces of approved lazy days up to `upto`, minus what payouts took at the lazy rate and what a
+    conversion wrote off. Kept across weeks and months; a person with «не применять налог на лень» (threshold 0)
+    has none. 18.11: days before the owner's pool reset never count (a changed threshold must not rewrite the past).
+    10.12 (правило v2, с raw:lazy_rule_v2_since): день копится, когда сделано меньше порога ИЛИ меньше своего
+    запроса, И команде выдали не меньше (100 − lazy_day_tolerance)% плана дня. Более ранние дни — по старому
+    правилу 09.12: меньше порога И меньше запроса, выдача ≥ плана. Без внесённой выдачи день не копится.
+    25.12 (№1, правило v3 с raw:lazy_rule_v3_since): день добавляет не все штуки, а пол(недобор × кратность),
+    где недобор — от личной цели с поправкой на выданное команде; дни до границы считаются по прежним правилам.
+    Единица копилки — та же валюта при любой выплате (split_lazy): min(штук, копилка) по ставке лени,
+    остаток копилки переносится на следующую выплату."""
     if threshold <= 0:
         return 0
     since = max(_lazy_since(conn, user_id) or "", _pool_since(conn), _pool_since_user(conn, user_id))
-    v2, tol = _rule_v2_since(conn), _day_tolerance(conn)
-    accrued = conn.execute(
-        f"""SELECT COALESCE(SUM(s.fact_volume), 0) FROM shifts s WHERE s.user_id = ? AND s.status IN {ACTIVE}
-            AND s.report_state = 'approved' AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.volume IS NOT NULL
-            AND s.shift_date > ? AND s.shift_date <= ?
-            AND (CASE WHEN s.shift_date >= ? THEN (s.fact_volume < ? OR s.fact_volume < s.volume)
-                      ELSE (s.fact_volume < ? AND s.fact_volume < s.volume) END)
-            AND EXISTS (SELECT 1 FROM day_actuals da WHERE da.day = s.shift_date AND da.actual * 100 >=
-                (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
-                 AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL)
-                * (CASE WHEN s.shift_date >= ? THEN 100 - ? ELSE 100 END))
-            """, (user_id, since, upto.isoformat(), v2, threshold, threshold, v2, tol)).fetchone()[0]
-    # an edited or annulled payout gives its lazy pieces back (ТЗ 28.10 §25): only live rows count
+    v2, tol, v3 = _rule_v2_since(conn), _day_tolerance(conn), _rule_v3_since(conn)
+    allowance, multiplier = _v3_params(conn) if v3 else (0, 0)
+    accrued = 0
+    for d in _lazy_days(conn, user_id, threshold, since, upto.isoformat()):
+        units, _ = _day_units(d["shift_date"], d["request"], d["fact"], d["team_plan"], d["issued"],
+                              threshold=threshold, v2=v2, v3=v3, tol=tol, allowance=allowance, multiplier=multiplier)
+        accrued += units
+    # an edited or annulled payout gives its lazy pieces back (ТЗ 28.10 §25): only live rows count;
+    # a conversion's write-off (№7) removes its units from the pool for good — they are fines now
     taken = conn.execute("SELECT COALESCE(SUM(lazy_units), 0) FROM payout_items WHERE user_id = ? AND voided = 0",
                          (user_id,)).fetchone()[0]
+    taken += conn.execute("SELECT COALESCE(SUM(units), 0) FROM lazy_writes WHERE user_id = ?", (user_id,)).fetchone()[0]
     return max(0, accrued - taken)
 
 
 def lazy_history(conn: sqlite3.Connection, user_id: int, threshold: int, limit: int = 120) -> list[dict]:
     """09.12: история налога на лень с причинами — запрос команды, выдано, личный план/факт, порог и копится ли день.
     10.12: дни отбираются по правилу своего дня (v2 — ниже порога ИЛИ запроса, выдача с допуском), `tolerance`
-    показывает допуск этого дня (у старых дней 0)."""
-    v2, tol = _rule_v2_since(conn), _day_tolerance(conn)
-    rows = conn.execute(
-        f"""SELECT s.shift_date, s.volume AS plan, s.fact_volume AS fact,
-                   (SELECT COALESCE(SUM(s2.volume), 0) FROM shifts s2 WHERE s2.shift_date = s.shift_date
-                    AND s2.status IN {ACTIVE} AND s2.start_time IS NOT NULL AND s2.volume IS NOT NULL) AS team_plan,
-                   (SELECT da.actual FROM day_actuals da WHERE da.day = s.shift_date) AS issued
-            FROM shifts s WHERE s.user_id = ? AND s.status IN {ACTIVE} AND s.report_state = 'approved'
-              AND s.training = 0 AND s.fact_volume IS NOT NULL AND s.volume IS NOT NULL
-              AND (CASE WHEN s.shift_date >= ? THEN (s.fact_volume < ? OR s.fact_volume < s.volume)
-                        ELSE (s.fact_volume < ? AND s.fact_volume < s.volume) END)
-              AND s.shift_date <= ?
-            ORDER BY s.shift_date DESC LIMIT ?""",
-        (user_id, v2, threshold, threshold, today_local().isoformat(), limit)).fetchall()
+    показывает допуск этого дня (у старых дней 0).
+    25.12 (№1): у дня нового правила v3 показываются ещё запрос/факт/выдано, личная цель, недобор, % недобора,
+    личный допуск, кратность и единицы налога; `accrued` — день попал в копилку, `units` — сколько единиц."""
+    v2, tol, v3 = _rule_v2_since(conn), _day_tolerance(conn), _rule_v3_since(conn)
+    allowance, multiplier = _v3_params(conn) if v3 else (0, 0)
+    rows = _lazy_days(conn, user_id, threshold, "", today_local().isoformat())
     out = []
-    for r in rows:
-        r = dict(r)
+    for r in reversed(rows[-limit:]):
         r["threshold"] = threshold
-        r["tolerance"] = tol if r["shift_date"] >= v2 else 0
-        r["accrued"] = r["issued"] is not None and r["issued"] * 100 >= r["team_plan"] * (100 - r["tolerance"])
+        old_day = r["shift_date"] < v2
+        r["tolerance"] = 0 if old_day else tol
+        r["rule"] = "old" if old_day else ("v3" if v3 and r["shift_date"] >= v3 else "v2")
+        units, info = _day_units(r["shift_date"], r["request"], r["fact"], r["team_plan"], r["issued"],
+                                 threshold=threshold, v2=v2, v3=v3, tol=tol, allowance=allowance,
+                                 multiplier=multiplier)
+        r.update(info)
+        r["plan"] = r["request"]  # «plan» — прежнее имя запроса смены в истории (клиенты и тесты)
+        if r["rule"] == "v3" and r["allowance"] == 0:
+            r["allowance"], r["multiplier"] = allowance, multiplier  # справка о правиле дня, даже если гейт не прошёл
+        r["units"] = units
+        r["accrued"] = units > 0
         out.append(r)
     return out
 
@@ -324,6 +497,78 @@ def employee_view(conn: sqlite3.Connection, user_id: int, today: date) -> dict:
     own = for_user(conn, user_id)  # one row — this is asked for every person of «Команда»
     return {"to_pay_pieces": pieces, "paid_through": paid_through or None,
             "lazy_units": lazy_pool(conn, user_id, own["lazy_threshold"], today)}
+
+
+def _period_quality(conn: sqlite3.Connection, user_id: int, date_from: str, date_to: str) -> int | None:
+    """25.12 (№13): % качества за период — среднее оценок недель, пересекающих период (quality_marks
+    понедельно, последняя оценка недели), или None — оценок нет. Сохранённые значения, без пересчёта."""
+    from .analytics import quality
+
+    weeks = quality(conn, user_id, date.fromisoformat(date_from), date.fromisoformat(date_to))["weeks"]
+    marks = [w["pct"] for w in weeks if w["pct"] is not None]
+    return round(sum(marks) / len(marks)) if marks else None
+
+
+def _fine_units_taken(conn: sqlite3.Connection, user_id: int, batch_id: int) -> int:
+    """№13: штрафные единицы, удержанные этой выплатой, — по сохранённым записям «учтён в выплате»
+    (payout_id). Штрафы старого формата без единиц не пересчитываются (§23 п. 17)."""
+    return conn.execute(
+        "SELECT COALESCE(SUM(pieces), 0) FROM financial_transactions WHERE user_id = ? AND payout_id = ? "
+        "AND type = 'fine'", (user_id, batch_id)).fetchone()[0]
+
+
+def employee_payout_view(conn: sqlite3.Connection, item: dict) -> dict:
+    """№13: одна выплата глазами сотрудника — разбивка без рублей штрафов (ТЗ 27.10 §19): выполненные и
+    принятые штуки, качество периода, начислено, налог в штуках, бонусы и вычеты в рублях (с оговоркой,
+    что выплата может быть ниже), итого. Строго сохранённые значения — ничего не пересчитывается (§23 п. 17)."""
+    lazy_units = item["lazy_units"] or 0
+    accepted = item["entered_units"] if item["entered_units"] is not None else item["personal_volume"]
+    rate_base, rate_lazy = item["rate_base"], item["rate_lazy"]
+    full_units = max(0, (accepted or 0) - lazy_units)
+    return {
+        "id": item["id"], "batch_id": item["batch_id"], "title": item["title"],
+        "period_from": item["period_from"], "period_to": item["period_to"], "fixed_at": item["fixed_at"],
+        "personal_volume": item["personal_volume"], "accepted_units": accepted,
+        "quality_pct": _period_quality(conn, item["user_id"], item["period_from"], item["period_to"]),
+        "earned": (item["base"] or 0) + (item["bonuses"] or 0),
+        "base": item["base"], "commission": item["commission"], "team_volume": item["team_volume"],
+        "pieces_pay": item["pieces_pay"], "lazy_units": lazy_units, "full_units": full_units,
+        "rate_base": rate_base, "rate_lazy": rate_lazy,
+        "fine_units": _fine_units_taken(conn, item["user_id"], item["batch_id"]),
+        "bonuses": item["bonuses"], "deductions": item["deductions"], "total": item["total"],
+        "formula": (f"{item['pieces_pay'] or 0} ₽ = {full_units} шт. × {rate_base} ₽"
+                    + (f" + {lazy_units} шт. × {rate_lazy} ₽ (налог на лень)" if lazy_units else "")
+                    + (f" + команда {item['commission']} ₽" if item["commission"] else "")),
+    }
+
+
+def employee_payouts(conn: sqlite3.Connection, user_id: int) -> dict:
+    """№13: история выплат сотрудника (без аннулированных версий и без продуктовых выплат «Алисы»/«Плюса» —
+    это другой контур) и суммы «заработано / выплачено / к выплате». Рублёвого баланса тут нет (ТЗ 27.10 §19):
+    суммы — факты прошедших выплат, «к выплате» — штуки по принятым отчётам."""
+    rows = [dict(r) for r in conn.execute(
+        """SELECT i.*, b.title, b.period_from, b.period_to, b.created_at AS fixed_at
+           FROM payout_items i JOIN payout_batches b ON b.id = i.batch_id
+           WHERE i.user_id = ? AND i.voided = 0 AND b.product IS NULL
+           ORDER BY b.period_to DESC, i.id DESC""", (user_id,))]
+    items = [employee_payout_view(conn, it) for it in rows]
+    today = today_local()
+    mine = employee_view(conn, user_id, today)
+    return {"items": items,
+            "totals": {"earned": sum(i["earned"] for i in items), "paid": sum(i["total"] or 0 for i in items),
+                       "to_pay_pieces": mine["to_pay_pieces"], "paid_through": mine["paid_through"],
+                       "lazy_units": mine["lazy_units"]}}
+
+
+def employee_payout(conn: sqlite3.Connection, user_id: int, item_id: int) -> dict:
+    """№13: карточка выплаты с расчётом — та же разбивка плюс ставки и формула. Чужая выплата — 404."""
+    row = conn.execute(
+        """SELECT i.*, b.title, b.period_from, b.period_to, b.created_at AS fixed_at
+           FROM payout_items i JOIN payout_batches b ON b.id = i.batch_id
+           WHERE i.id = ? AND i.user_id = ? AND i.voided = 0 AND b.product IS NULL""", (item_id, user_id)).fetchone()
+    if row is None:
+        raise ServiceError("Выплата не найдена", 404, "not_found")
+    return employee_payout_view(conn, dict(row))
 
 
 def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: Rates,
@@ -492,7 +737,40 @@ def calculate(conn: sqlite3.Connection, date_from: date, date_to: date, rates: R
                            for t in money if t["type"] in ("deduction", "fine")],
             **settle(base, money),
         })
+    # 25.12 (ТЗ «Пешеходы» №15): the trainer's/instructor's earning breakdown — one card with the team's
+    # volume, the fines/deductions taken off, the payable units, the step, the formula and the money
+    for r in rows:
+        r["team_math"] = _team_math(book, led, r, rows, included if manual else None)
     return sorted(rows, key=lambda r: r["name"])
+
+
+def _team_math(book, led: dict[int, int], row: dict, rows: list[dict], included: set[int] | None) -> dict | None:
+    """The breakdown of a trainer's/instructor's commission in the wizard (C in ТЗ №15): the same numbers the
+    commission was counted from — the team's gross units, what the fines and deductions (and the internship)
+    took off, the payable volume, the step rate and the paid rate within the delta, the formula's money."""
+    kind, detail = row.get("commission_kind"), row.get("commission_detail")
+    if kind not in ("trainer", "instructor") or not detail:
+        return None
+    uid = row["user_id"]
+    if kind == "trainer":
+        net = book.nets.get(led.get(uid))
+        members = {m for m, u in book.users.items() if net is not None and u["network_id"] == net["id"]
+                   and (m != net["trainer_id"] or net["ladder_counts_trainer"])}
+    else:
+        members = set(book.instructor_people(uid))
+    mine = [r for r in rows if r["user_id"] in members and r.get("entered_units")
+            and (included is None or r["user_id"] in included)]
+    gross = sum(int(r["entered_units"] or 0) for r in mine)
+    intern = sum(float((r.get("internship") or {}).get("take") or 0) for r in mine)
+    lost = round(gross - detail["volume"] - intern, 2)  # what fines and deductions took off the team's units
+    return {"kind": kind,
+            "gross_units": gross,
+            "intern_units": round(intern, 2),
+            "lost_units": max(0.0, lost),
+            "fines": sum(r["fines"] for r in mine),
+            "deductions": sum(r["deductions"] for r in mine),
+            "volume": detail["volume"], "step_rate": detail["step_rate"], "rate": detail["rate"],
+            "delta": book.delta(), "amount": detail["amount"]}
 
 
 def summary(conn: sqlite3.Connection, rows: list[dict], date_from: date, date_to: date,
@@ -745,9 +1023,12 @@ def restore_paid_volumes(conn: sqlite3.Connection, batch_id: int, actor_tg: int)
 
 
 def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, date_to: date, rates: Rates,
-           network_id: int | None, choices: list[dict], proof: list[str], deduction_proof: list[str], key: str) -> dict:
+           network_id: int | None, choices: list[dict], proof: list[str], deduction_proof: list[str], key: str,
+           expected: dict[int, int] | None = None) -> dict:
     """«Зафиксировать выплату» (ТЗ 11.3): recalculated on the server; the checkbox-chosen people with their
-    hand-entered amounts (18.11); bonuses, fines and deductions of any date settle here."""
+    hand-entered amounts (18.11); bonuses, fines and deductions of any date settle here.
+    25.12 (ТЗ «Пешеходы» №15): `expected` — the totals the owner confirmed in the last preview; if the live
+    recalculation differs (a fine arrived meanwhile), nothing is fixed — 409 calc_changed with the new rows."""
     title = " ".join((title or "").split())[:100]
     if not title:
         raise ServiceError("Назовите выплату, например «Зарплата, октябрь 1–15»", 422, "title_required")
@@ -775,6 +1056,16 @@ def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, d
         clash = _overlap(conn, [r["user_id"] for r in rows], date_from, date_to)
         if clash:
             raise ServiceError("Период пересекается с действующей выплатой: " + "; ".join(clash[:5]), 409, "overlap")
+        # 25.12 (ТЗ «Пешеходы» №15): the final check — the confirmed preview and the fresh recalculation must
+        # agree to the ruble; a drift means fines/deductions/pools moved since the owner last saw the grid
+        if expected is not None:
+            changed = {r["user_id"]: r["total"] for r in rows
+                       if r["user_id"] in expected and r["total"] != expected[r["user_id"]]}
+            if changed:
+                raise ServiceError("Расчёт изменился с последнего предпросмотра — проверьте новые суммы", 409,
+                                   "calc_changed",
+                                   {"rows": [{k: v for k, v in r.items() if k != "tx_ids"} for r in rows],
+                                    "total": sum(r["total"] for r in rows)})
         cur = conn.execute(
             """INSERT INTO payout_batches (title, period_from, period_to, network_id, rates, proof_media, deduction_media,
                                            total, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
@@ -790,6 +1081,10 @@ def commit(conn: sqlite3.Connection, actor: dict, title: str, date_from: date, d
                      (grand, json.dumps(summary(conn, committed, date_from, date_to, network_id)), batch_id))
         log_event(conn, user_id=actor["id"], actor_id=actor["telegram_id"], event_type="PAYOUT_COMMITTED", key=key,
                   new={"batch": batch_id, "total": grand, "people": len(rows)}, description=title)
+        # 25.12 (ТЗ «Пешеходы» №15): the wizard's draft is done — reopening it shows the result, not a new wizard
+        conn.execute("""UPDATE payout_drafts SET committed_batch_id = ?, committed_at = ?
+                        WHERE user_id = ? AND committed_batch_id IS NULL""",
+                     (batch_id, now_iso(), actor["id"]))
     result = batch(conn, batch_id)
     if closed:
         result["internship_closed"] = closed
@@ -1370,11 +1665,25 @@ def payout_paid_text(conn, it: dict, period: str, common: dict | None = None, pe
     return PayoutReport(conn, common, people).text(it, period)
 
 
+def bank_groups(b: dict) -> list[tuple[str, int, int]]:
+    """(bank, people, rubles) of the payout's transferable rows (total > 0), «Реквизиты не указаны» last.
+    25.12 (ТЗ «Пешеходы» №15): shared by bank_text and the commit-notice template's {banks}."""
+    groups: dict[str, list[dict]] = {}
+    for it in b["items"]:
+        if it["total"] > 0:
+            groups.setdefault(it["bank"] or "Реквизиты не указаны", []).append(it)
+    return [(bank, len(items), sum(it["total"] for it in items))
+            for bank, items in sorted(groups.items(), key=lambda kv: (kv[0] == "Реквизиты не указаны", kv[0]))]
+
+
 def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):
     """08.12: «Сообщение от администратора» после успешной фиксации выплаты — обычная рассылка
     (квитанции и повтор неотправленных работают как у всех). Автор — владелец: текст от администрации,
-    держатель гранта `money` без права рассылки всё равно уведомляет всю команду."""
+    держатель гранта `money` без права рассылки всё равно уведомляет всю команду.
+    25.12 (ТЗ «Пешеходы» №15): the text is the editable template «payout_commit_notice» (period, total,
+    people, banks); sending itself is switched by the setting payout_commit_notice_enabled (checked by the route)."""
     from . import notify
+    from . import templates
     from .config import settings
 
     if not notify_all and not batch["items"]:
@@ -1383,7 +1692,9 @@ def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):
     author = owner if owner is not None and owner["status"] == "approved" else actor
     d1 = f"{batch['period_from'][8:10]}.{batch['period_from'][5:7]}"
     d2 = f"{batch['period_to'][8:10]}.{batch['period_to'][5:7]}"
-    html = f"‼️ За период с {d1}–{d2} выплатил за вычетом стажировочных, штрафов, вычетов и налогов на лень!"
+    banks = "; ".join(f"{bank} — {rub} ₽ ({people} чел.)" for bank, people, rub in bank_groups(batch))
+    html = templates.render(conn, "payout_commit_notice", period=f"{d1}–{d2}", total=f"{batch['total']} ₽",
+                            people=str(len(batch["items"])), banks=banks)
     row, recipients = svc.create_broadcast(
         conn, author, "all" if notify_all else [], html,
         user_ids=None if notify_all else [it["user_id"] for it in batch["items"]],
@@ -1391,3 +1702,219 @@ def commit_notice(conn, actor: dict, batch: dict, notify_all: bool):
     conn.execute("UPDATE payout_batches SET notify_broadcast_id = ?, notify_all = ? WHERE id = ?",
                  (row["id"], int(notify_all), batch["id"]))
     return row, recipients
+
+
+# ---------------------------------------------------------------- the wizard's server-side draft (ТЗ «Пешеходы» №15)
+
+MAX_DRAFT_STATE = 400_000  # a JSON body cap: the wizard's fields, OCR rows and picks — no photos here
+
+
+def draft_get(conn: sqlite3.Connection, user_id: int) -> dict | None:
+    """The owner's last draft (or None): state JSON, revision, and if it was already committed — which payout
+    came out of it (reopening shows the result, not a fresh wizard)."""
+    row = conn.execute("SELECT * FROM payout_drafts WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["state"] = json.loads(d["state"])
+    return d
+
+
+def draft_put(conn: sqlite3.Connection, actor: dict, revision: int, state: dict) -> dict:
+    """Autosave: {revision, state}; a stale revision — 409 stale_revision, so two open tabs never overwrite
+    each other blindly. The photos are stored separately (draft_photo_save), their ids live inside the state."""
+    body = json.dumps(state, ensure_ascii=False) if isinstance(state, dict) else None
+    if body is None:
+        raise ServiceError("Состояние мастера — объект", 422, "bad_state")
+    if len(body) > MAX_DRAFT_STATE:
+        raise ServiceError("Черновик слишком велик — уберите лишнее из состояния", 422, "too_large")
+    if isinstance(revision, bool) or not isinstance(revision, int) or not 0 <= revision <= 1_000_000:
+        raise ServiceError("Ревизия — целое число", 422, "bad_revision")
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "money"):
+            raise ServiceError("Мастер выплат ведёт только владелец", 403, "owner_only")
+        row = conn.execute("SELECT * FROM payout_drafts WHERE user_id = ?", (actor["id"],)).fetchone()
+        if row is not None and row["committed_batch_id"]:
+            raise ServiceError("Этот черновик уже зафиксирован выплатой — начните новый", 409, "committed",
+                               {"draft": draft_get(conn, actor["id"])})
+        if row is None:
+            if revision != 0:
+                raise ServiceError("Черновик уже создан в другой вкладке — обновите страницу", 409, "stale_revision",
+                                   {"draft": draft_get(conn, actor["id"])})
+            conn.execute(
+                "INSERT INTO payout_drafts (user_id, state, revision, created_at, updated_at) VALUES (?, ?, 1, ?, ?)",
+                (actor["id"], body, now_iso(), now_iso()))
+            return {"revision": 1, "draft": draft_get(conn, actor["id"])}
+        if row["revision"] != revision:
+            raise ServiceError("Черновик сохранён в другой вкладке с новой ревизией", 409, "stale_revision",
+                               {"draft": draft_get(conn, actor["id"])})
+        conn.execute("UPDATE payout_drafts SET state = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+                     (body, now_iso(), row["id"]))
+    return {"revision": revision + 1, "draft": draft_get(conn, actor["id"])}
+
+
+def draft_delete(conn: sqlite3.Connection, actor: dict) -> dict:
+    """«Начать заново»: the draft and its photos are gone (a committed draft is deleted the same way —
+    the payout itself stays)."""
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "money"):
+            raise ServiceError("Мастер выплат ведёт только владелец", 403, "owner_only")
+        conn.execute("DELETE FROM payout_draft_files WHERE user_id = ?", (actor["id"],))
+        conn.execute("DELETE FROM payout_drafts WHERE user_id = ?", (actor["id"],))
+    return {"deleted": True}
+
+
+def draft_photo_save(conn: sqlite3.Connection, actor: dict, data: bytes, mime: str) -> dict:
+    """The wizard's photo into the database (ocr._cache is process memory and dies with the restart);
+    the same photo is stored once — the sha256 keys it. Shown through a signed /api/media/draft link."""
+    sha = hashlib.sha256(data).hexdigest()
+    with transaction(conn):
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "money"):
+            raise ServiceError("Мастер выплат ведёт только владелец", 403, "owner_only")
+        row = conn.execute("SELECT id FROM payout_draft_files WHERE user_id = ? AND sha256 = ?",
+                           (actor["id"], sha)).fetchone()
+        if row is not None:
+            fid = row["id"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO payout_draft_files (user_id, mime, data, sha256, created_at) VALUES (?, ?, ?, ?, ?)",
+                (actor["id"], mime, data, sha, now_iso()))
+            fid = cur.lastrowid
+    from . import media
+    return {"id": fid, "url": media.photo_url(fid, kind="draft"), "sha256": sha}
+
+
+# ---------------------------------------------------------------- «Выплачено» marks of the transfers (§23 п. 12–13)
+
+def _marks_of(conn, item_ids: list[int]) -> tuple[dict[int, int], dict[int, list[dict]]]:
+    """item_id → (the sum of the live marks, the full history with names). Nothing is deleted: an undone mark
+    keeps who/when — that is the history §23 п. 13 asks for."""
+    paid, history = {}, {}
+    if not item_ids:
+        return paid, history
+    marks = [dict(r) for r in conn.execute(
+        f"SELECT * FROM payout_marks WHERE payout_item_id IN ({','.join('?' * len(item_ids))}) ORDER BY id",
+        item_ids)]
+    names = {r["telegram_id"]: svc.full_name(dict(r)) for r in conn.execute(
+        "SELECT telegram_id, first_name, last_name FROM users")}
+    for m in marks:
+        history.setdefault(m["payout_item_id"], []).append({
+            "id": m["id"], "amount": m["amount"], "comment": m["comment"],
+            "marked_by_name": names.get(m["marked_by"]), "marked_at": m["marked_at"],
+            "undone_at": m["undone_at"], "undone_by_name": names.get(m["undone_by"]) if m["undone_by"] else None})
+        if m["undone_at"] is None:
+            paid[m["payout_item_id"]] = paid.get(m["payout_item_id"], 0) + m["amount"]
+    return paid, history
+
+
+def transfers(conn: sqlite3.Connection, batch_id: int) -> dict:
+    """Экран «Переводы» (ТЗ №15): строки выплаты с отметками, группы по банкам («Банк закрыт» — все его люди
+    отмечены) и общий прогресс. Отметки не меняют расчёт — выплата зафиксирована до переводов (§23 п. 12)."""
+    b = batch(conn, batch_id)
+    if b is None:
+        raise ServiceError("Выплата не найдена", 404, "not_found")
+    items = [it for it in b["items"] if it["total"] > 0]
+    paid, history = _marks_of(conn, [it["id"] for it in items])
+    rows = []
+    for it in items:
+        p = paid.get(it["id"], 0)
+        remaining = max(0, int(it["total"]) - p)
+        rows.append({"id": it["id"], "user_id": it["user_id"], "name": it["name"], "recipient": it["recipient"],
+                     "phone": it["phone"], "bank": it["bank"], "amount": int(it["total"]), "paid": p,
+                     "remaining": remaining,
+                     "status": "paid" if remaining == 0 else "partial" if p > 0 else "unpaid",
+                     "marks": history.get(it["id"], [])})
+    banks: dict[str, dict] = {}
+    for it in rows:
+        g = banks.setdefault(it["bank"] or "Реквизиты не указаны",
+                             {"bank": it["bank"] or "Реквизиты не указаны", "people": 0, "paid_people": 0,
+                              "total": 0, "paid": 0, "closed": False})
+        g["people"] += 1
+        g["total"] += it["amount"]
+        g["paid"] += it["paid"]
+        g["paid_people"] += it["status"] == "paid"
+    for g in banks.values():
+        g["closed"] = g["people"] > 0 and g["paid_people"] == g["people"]
+    return {"batch_id": batch_id, "title": b["title"], "status": b["status"], "items": rows,
+            "banks": sorted(banks.values(), key=lambda g: (g["bank"] == "Реквизиты не указаны", g["bank"])),
+            "progress": {"people": len(rows), "paid_people": sum(1 for i in rows if i["status"] == "paid"),
+                         "total": sum(i["amount"] for i in rows), "paid": sum(i["paid"] for i in rows),
+                         "left_transfers": sum(1 for i in rows if i["remaining"] > 0)}}
+
+
+def mark_paid(conn: sqlite3.Connection, actor: dict, batch_id: int, item_id: int, amount: int | None,
+              comment: str | None, key: str) -> dict:
+    """Ручная отметка «Выплачено» (§23 п. 12–13): банковской интеграции нет, подтверждает владелец.
+    `amount` None — вся оставшаяся сумма строки; частичная — меньше; сумма отметок строки не больше
+    самой строки (422 overpay). Отметка не трогает ни расчёт, ни финансовые операции."""
+    _check_key(key)
+    comment = " ".join((comment or "").split())[:300] or None
+    with transaction(conn):
+        if _seen(conn, key):
+            return transfers(conn, batch_id)
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "money"):
+            raise ServiceError("Отметить выплату может только владелец", 403, "owner_only")
+        b = conn.execute("SELECT status FROM payout_batches WHERE id = ?", (batch_id,)).fetchone()
+        if b is None:
+            raise ServiceError("Выплата не найдена", 404, "not_found")
+        if b["status"] == "annulled":
+            raise ServiceError("Выплата аннулирована — отмечать переводы нельзя", 409, "annulled")
+        it = conn.execute("SELECT * FROM payout_items WHERE id = ? AND batch_id = ? AND voided = 0",
+                          (item_id, batch_id)).fetchone()
+        if it is None:
+            raise ServiceError("Строка выплаты не найдена", 404, "not_found")
+        it = dict(it)
+        paid = _marks_of(conn, [item_id])[0].get(item_id, 0)
+        remaining = int(it["total"]) - paid
+        if amount is None:
+            amount = remaining
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise ServiceError("Сумма отметки — целое число рублей больше нуля", 422, "bad_amount")
+        if amount > remaining:
+            raise ServiceError(f"Отметка больше остатка: по строке осталось {remaining} ₽ из {it['total']} ₽",
+                               422, "overpay")
+        conn.execute(
+            "INSERT INTO payout_marks (payout_item_id, user_id, amount, marked_by, marked_at, comment) "
+            "VALUES (?, ?, ?, ?, ?, ?)", (item_id, it["user_id"], amount, actor["telegram_id"], now_iso(), comment))
+        log_event(conn, user_id=it["user_id"], actor_id=actor["telegram_id"], event_type="PAYOUT_MARKED", key=key,
+                  new={"batch": batch_id, "item": item_id, "amount": amount, "marked": paid + amount,
+                       "total": int(it["total"])}, description=comment)
+    return transfers(conn, batch_id)
+
+
+def unmark_paid(conn: sqlite3.Connection, actor: dict, batch_id: int, item_id: int, mark_id: int | None,
+                comment: str | None, key: str) -> dict:
+    """Снять ошибочную отметку — разрешено всегда (даже частичную и задним числом), в историю пишутся
+    кто/когда/комментарий. Без mark_id снимаются все живые отметки строки."""
+    _check_key(key)
+    comment = " ".join((comment or "").split())[:300] or None
+    with transaction(conn):
+        if _seen(conn, key):
+            return transfers(conn, batch_id)
+        actor = _fresh_actor(conn, actor)
+        if not perms.can(actor, "money"):
+            raise ServiceError("Снимать отметку может только владелец", 403, "owner_only")
+        if conn.execute("SELECT 1 FROM payout_batches WHERE id = ?", (batch_id,)).fetchone() is None:
+            raise ServiceError("Выплата не найдена", 404, "not_found")
+        it = conn.execute("SELECT user_id FROM payout_items WHERE id = ? AND batch_id = ?",
+                          (item_id, batch_id)).fetchone()
+        if it is None:
+            raise ServiceError("Строка выплаты не найдена", 404, "not_found")
+        filter_sql = " AND id = ?" if mark_id is not None else ""
+        params = (item_id,) if mark_id is None else (item_id, mark_id)
+        rows = conn.execute(f"SELECT * FROM payout_marks WHERE payout_item_id = ? AND undone_at IS NULL{filter_sql}",
+                            params).fetchall()
+        if not rows:
+            raise ServiceError("Активных отметок у этой строки нет", 404, "not_found")
+        now = now_iso()
+        for m in rows:
+            conn.execute("UPDATE payout_marks SET undone_at = ?, undone_by = ? WHERE id = ?",
+                         (now, actor["telegram_id"], m["id"]))
+        log_event(conn, user_id=it["user_id"], actor_id=actor["telegram_id"], event_type="PAYOUT_UNMARKED", key=key,
+                  new={"batch": batch_id, "item": item_id, "marks": [m["id"] for m in rows],
+                       "amount": sum(m["amount"] for m in rows)}, description=comment)
+    return transfers(conn, batch_id)

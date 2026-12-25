@@ -159,6 +159,11 @@ export function MiniApp() {
       writeSession("tab", "profile");
       return "profile";
     }
+    if (link?.open === "contacts") {
+      // 25.12 (ТЗ «Пешеходы» №16): «Указать новый номер» — straight into Профиль → Контакты для связи
+      writeSession("tab", "profile");
+      return "profile";
+    }
     if (link?.open === "schedule") {
       writeSession("tab", "schedule");
       return "schedule";
@@ -444,7 +449,7 @@ export function MiniApp() {
                 {id === tab && tab === "career" && <CareerScreen />}
                 {id === tab && tab === "training" && <TrainingScreen trainer={!!me.training} manuals={me.manuals ?? 0} />}
                 {id === tab && tab === "work" && <WorkScreen products={me.products ?? []} working={working} onOpenProfile={() => go("profile")} />}
-                {id === tab && tab === "profile" && <ProfileScreen user={user} pricing={me.pricing!} onUserChange={updateUser} botUsername={me.bot_username} />}
+                {id === tab && tab === "profile" && <ProfileScreen user={user} pricing={me.pricing!} onUserChange={updateUser} botUsername={me.bot_username} openContacts={startLink?.open === "contacts"} />}
                 {id === tab && tab === "admin" && staff && (
                   <AdminScreen me={user} caps={me.capabilities ?? []} network={me.network} manageable={me.manageable_products ?? []}
                                productsEnabled={!!me.products_enabled} home={home} tabLabel={STAFF_TAB[user.role]} />

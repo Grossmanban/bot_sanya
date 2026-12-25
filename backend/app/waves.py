@@ -50,9 +50,11 @@ MONTHS = ("января", "февраля", "марта", "апреля", "ма�
           "декабря")
 COUNTS = ("total", "delivered", "sending", "undelivered", "can", "cannot", "waiting", "overdue", "selected", "not_selected",
           "left")
-# the invitation's candidate is still in the onboarding — reminders, the overdue mark and the repeat go to them only
+# the invitation's candidate is still in the onboarding — reminders, the overdue mark and the repeat go to them only;
+# an archived questionnaire (25.12, ТЗ «Пешеходы» №3) is out of the onboarding, as with a refusal
 _ACTIVE = """EXISTS (SELECT 1 FROM applications a JOIN users u ON u.id = a.user_id
-                              WHERE a.id = i.application_id AND a.status IN ('new', 'scheduled') AND u.account_state = 'active')"""
+                              WHERE a.id = i.application_id AND a.status IN ('new', 'scheduled')
+                                AND a.archived_at IS NULL AND u.account_state = 'active')"""
 
 
 # ---------------------------------------------------------------- dates and texts
@@ -104,7 +106,8 @@ def pool(conn: sqlite3.Connection, day: str) -> list[dict]:
     already assigned to this very date. The newest first, like the onboarding lists."""
     weekday = date.fromisoformat(day).weekday()
     rows = conn.execute("""SELECT a.* FROM applications a JOIN users u ON u.id = a.user_id
-                           WHERE a.status IN ('new', 'scheduled') AND a.hidden_at IS NULL AND u.account_state = 'active'
+                           WHERE a.status IN ('new', 'scheduled') AND a.hidden_at IS NULL AND a.archived_at IS NULL
+                             AND u.account_state = 'active'
                              AND (a.training_date IS NULL OR a.training_date != ?)
                            ORDER BY a.id DESC LIMIT 300""", (day,)).fetchall()
     out = []
@@ -531,7 +534,8 @@ def invitation_view(conn: sqlite3.Connection, r: dict, wave: dict, now: datetime
     now = now or now_local()
     app = recruiting.get(conn, r["application_id"]) or {}
     user = svc.get_user(conn, r["user_id"]) or {}
-    active = app.get("status") in recruiting.OPEN and user.get("account_state") == "active"
+    active = (app.get("status") in recruiting.OPEN and not app.get("archived_at")
+              and user.get("account_state") == "active")
     hours, wait = _hours(r["invited_at"], now)
     answered = datetime.fromisoformat(r["answered_at"]) if r["answered_at"] else None
     overdue_hours, overdue_wait = _hours(r["overdue_at"], now)

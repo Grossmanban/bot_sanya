@@ -128,6 +128,13 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
         ran.append("report_reminder")
     if await safe("no_show", no_shows, conn, notifier, now, since):
         ran.append("no_show")
+    # 25.12 (ТЗ «Пешеходы» №10): напоминания о промежуточных скриншотах — каждые N часов от начала смены
+    # (0 — выкл.) и итоговый скриншот за день в своё время; получателям решать нечего — это служебные сводки
+    if cfg["workcheck_remind_every_hours"] and await safe("workcheck_remind", workcheck_reminders, conn, notifier,
+                                                          now, cfg["workcheck_remind_every_hours"]):
+        ran.append("workcheck_remind")
+    await daily("workcheck_final", bool(cfg["workcheck_final_time"]), cfg["workcheck_final_time"] or "23:59",
+                lambda: workcheck_final(conn, notifier, today))
     # ТЗ 28.10 §14: an urgent request for a day that has passed can't be decided any more — it closes by itself
     for shift in svc.expire_urgent(conn, today):
         ran.append("urgent_expired")
@@ -211,12 +218,15 @@ async def tick(conn: sqlite3.Connection, notifier: Notifier, now: datetime | Non
     for application in recruiting.reached(conn):
         ran.append("stage_reached")
         await safe("stage_reached", notifier.stage_reached, application)
-    # 18.12 (ТЗ онбординга §9): the request to actualize the questionnaire — a reminder after 24 h (each once),
-    # «Просрочено» after 48 h; nothing is deleted and nobody is refused by itself
+    # 18.12 (ТЗ онбординга §9): the request to actualize the questionnaire — a reminder after 24 h, then repeats
+    # every reply_reminder_hours (at most refresh_remind_max), «Просрочено» after reply_overdue_hours without an
+    # answer; nothing is deleted and nobody is refused by itself
     to_remind, _ = plain("refresh_due", recruiting.refresh_due, conn, now) or ([], 0)
     for application in to_remind:
         ran.append("refresh_reminder")
-        await safe("refresh_reminder", notifier.refresh_reminder, application)
+        delivered = await safe("refresh_reminder", notifier.refresh_reminder, application)
+        if delivered is not None:  # 25.12 (ТЗ «Пешеходы» №3): what Telegram said about the reminder stays recorded
+            recruiting.refresh_delivered_mark(conn, application["id"], bool(delivered))
     # 18.12 (ТЗ онбординга §5, §9): the invitations on a date — the same time control: a reminder after 24 h (each
     # once), «Просрочено» after 48 h; only those whose message reached the candidate, nothing is decided by itself
     to_remind, _ = plain("wave_due", waves.due, conn, now) or ([], 0)
@@ -423,6 +433,55 @@ async def no_shows(conn, notifier: Notifier, now: datetime, since: date) -> int:
             if not shift["shortfall_status"]:
                 await notifier.no_show(shift)
     return marked
+
+
+def _todays_shifts(conn, day: date) -> list[dict]:
+    """Held shifts of `day` with the employee joined — the people the work-check reminders are about."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            f"""SELECT s.*, u.telegram_id FROM shifts s JOIN users u ON u.id = s.user_id
+                WHERE s.shift_date = ? AND s.status IN {svc.ACTIVE} AND s.start_time IS NOT NULL
+                  AND u.status = 'approved' AND u.account_state != 'blocked' AND u.hidden_at IS NULL""",
+            (day.isoformat(),),
+        )
+    ]
+
+
+async def workcheck_reminders(conn, notifier: Notifier, now: datetime, every_hours: float) -> int:
+    """25.12 (ТЗ «Пешеходы» №10): каждые N часов от начала смены руководителям — «Промежуточный скриншот».
+    Одно напоминание на человека на интервал: интервал закрепляется в job_runs (workcheck_remind:<shift>:<k>),
+    так что рестарт не спамит. Получатели — владельцы, админы и тренер/инструктор человека (to_managers);
+    уведомление информационное — уважает «Группировать в сводку»."""
+    if not every_hours or every_hours <= 0:
+        return 0  # выключено
+    sent = 0
+    for s in _todays_shifts(conn, now.date()):
+        start = reports.shift_start(s)
+        if now < start:
+            continue
+        interval = int((now - start).total_seconds() // (every_hours * 3600))
+        if interval < 1 or not claim(conn, f"workcheck_remind:{s['id']}:{interval}", now.date()):
+            continue
+        user = svc.get_user(conn, s["user_id"])
+        await notifier.to_managers(user, f"📸 Промежуточный скриншот: {escape(svc.full_name(user))}, смена с {s['start_time']}.",
+                                   category="workchecks")
+        sent += 1
+    return sent
+
+
+async def workcheck_final(conn, notifier: Notifier, day: date) -> int:
+    """25.12: в workcheck_final_time — напоминание об итоговом скриншоте за день (информационное, тем же
+    получателям: владельцы, тренеры и инструкторы людей, стоящих в смене)."""
+    sent = 0
+    for s in _todays_shifts(conn, day):
+        user = svc.get_user(conn, s["user_id"])
+        await notifier.to_managers(
+            user, f"📸 Итоговый скриншот за день: {escape(svc.full_name(user))}, смена {s['start_time']}–{s['end_time']}. "
+                  "Загрузите замер в карточке человека.",
+            category="workchecks")
+        sent += 1
+    return sent
 
 
 async def report_digest(conn, notifier: Notifier, today: date, audience: str) -> int:

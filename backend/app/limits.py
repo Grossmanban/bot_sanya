@@ -176,6 +176,7 @@ def public_request(r: dict | None) -> dict | None:
     return {"id": r["id"], "date": r["shift_date"], "volume": r["volume"], "comment": r["comment"],
             "status": r["status"], "created_at": r["created_at"], "decided_at": r["decided_at"],
             "decision_reason": r["decision_reason"], "expires_at": r["expires_at"],
+            "point": r.get("point"),
             "used": r["used_at"] is not None}
 
 
@@ -214,6 +215,8 @@ def week_limits(conn, user: dict, days: list[date]) -> dict:
     show = bool(s["team_limits_show_remaining"]) or staff
     history = bool(user.get("limits_history"))
     figures = show or history  # limit + done are visible to a history person regardless of the global toggle
+    # 25.12 (ТЗ «Пешеходы» №12): точка в заявке сверх лимита обязательна, когда включена настройка
+    point_required = bool(s["limit_request_point"])
     first, last = days[0].isoformat(), days[-1].isoformat()
     done = conn.execute(
         f"SELECT COALESCE(SUM(fact_volume), 0) FROM shifts WHERE shift_date BETWEEN ? AND ? AND training = 0 "
@@ -263,8 +266,10 @@ def week_limits(conn, user: dict, days: list[date]) -> dict:
                             else "mid" if reserved >= limit * 0.35 else "low")
                            if (enabled and limit > 0) else None),
             "my_request": public_request(req),
+            "point_required": point_required,
         })
     return {"enabled": enabled, "show_numbers": show, "is_staff": staff, "show_history": history,
+            "point_required": point_required,
             "week": {"done": done if show else None, "requested": requested if show else None,
                      "limit": week_limit if (show and enabled) else None,
                      "pct_done": round(done * 100 / requested) if (show and requested > 0) else None},
@@ -273,7 +278,8 @@ def week_limits(conn, user: dict, days: list[date]) -> dict:
 
 # ---------------------------------------------------------------- the requests
 
-def create_request(conn, user: dict, day: date, volume: int, comment: str | None, key: str) -> tuple[dict, bool]:
+def create_request(conn, user: dict, day: date, volume: int, comment: str | None, key: str,
+                   point: str | None = None) -> tuple[dict, bool]:
     _check_key(key)
     with transaction(conn):
         if _seen(conn, key):
@@ -294,15 +300,21 @@ def create_request(conn, user: dict, day: date, volume: int, comment: str | None
         if isinstance(volume, bool) or not isinstance(volume, int) or not 1 <= volume <= svc.MAX_VOLUME:
             raise ServiceError(f"Объём — от 1 до {svc.MAX_VOLUME}", 422, "bad_volume")
         comment = " ".join((comment or "").split())[:COMMENT_MAX] or None
+        # 25.12 (ТЗ «Пешеходы» №12): точка обязательна, когда включена настройка; выключена — точка не участвует
+        s = app_settings.get_all(conn)
+        point = " ".join((point or "").split())[:svc.MAX_LOCATION] or None if s["limit_request_point"] else None
+        if s["limit_request_point"] and point is None:
+            raise ServiceError("Укажите точку", 422, "point_required")
         if conn.execute("SELECT 1 FROM limit_requests WHERE user_id = ? AND shift_date = ? AND status = 'pending'",
                         (user["id"], day.isoformat())).fetchone():
             raise ServiceError("На эту дату уже есть запрос на рассмотрении", 409, "already_pending")
         cur = conn.execute(
-            """INSERT INTO limit_requests (user_id, shift_date, volume, comment, status, created_at)
-               VALUES (?, ?, ?, ?, 'pending', ?)""",
-            (user["id"], day.isoformat(), volume, comment, now_iso()))
+            """INSERT INTO limit_requests (user_id, shift_date, volume, comment, point, status, created_at)
+               VALUES (?, ?, ?, ?, ?, 'pending', ?)""",
+            (user["id"], day.isoformat(), volume, comment, point, now_iso()))
         log_event(conn, user_id=user["id"], actor_id=user["telegram_id"], event_type="LIMIT_REQUESTED", key=key,
-                  new={"request": cur.lastrowid, "date": day.isoformat(), "volume": volume, "comment": comment})
+                  new={"request": cur.lastrowid, "date": day.isoformat(), "volume": volume, "comment": comment,
+                       "point": point})
     return dict(conn.execute("SELECT * FROM limit_requests WHERE id = ?", (cur.lastrowid,)).fetchone()), True
 
 
@@ -326,7 +338,8 @@ def cancel_request(conn, user: dict, request_id: int, key: str) -> tuple[dict, b
 def decide(conn, actor: dict, request_id: int, approve: bool, reason: str | None, key: str) -> tuple[dict, bool]:
     """Owner/admin (or a personal settings grant) — по всей команде; тренер/инструктор сети сотрудника —
     по своим людям (19.12, просьба владельца: запрос сверх лимита уходит руководителю сети). Одобрение
-    одноразовое и истекает в конце даты."""
+    одноразовое и истекает в конце даты. 25.12 (ТЗ «Пешеходы» №12): держатель личного права «График смен»
+    получает заявку и решает её по всей команде — маршрут, счётчики и кнопки бота уже пускают его."""
     _check_key(key)
     with transaction(conn):
         if _seen(conn, key):
@@ -336,7 +349,7 @@ def decide(conn, actor: dict, request_id: int, approve: bool, reason: str | None
         if row is None:
             raise ServiceError("Запрос не найден", 404, "not_found")
         requester = svc.get_user(conn, row["user_id"])
-        if not (perms.can(actor, "settings") or perms.manages(actor, requester)):
+        if not (perms.can(actor, "settings") or perms.can(actor, "schedule", requester)):
             raise ServiceError("Решает владелец, администратор или руководитель сети сотрудника", 403, "forbidden")
         if row["status"] != "pending":
             return dict(row), False

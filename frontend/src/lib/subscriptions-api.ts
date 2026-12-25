@@ -8,7 +8,9 @@ import { patch, post, request, upload } from "./api";
  * and the delivery queue carries no money at all — the server leaves them out, the types keep only what arrives. */
 
 export type SubscriptionStatus = "active" | "paused" | "closed";
-export type PayMethod = "payout" | "manual";
+export type PayMethod = "payout" | "manual" | "units";
+/** 25.12 (ТЗ «Пешеходы» №11): 'rub' — as before; 'units' — fixed in units; 'dynamic' — units from the ruble price by the person's rate */
+export type PriceKind = "rub" | "units" | "dynamic";
 export type RefundMode = "full" | "prorated";
 export type DeliveryMode = "auto" | "manual";
 export type SubProduct = "alice" | "plus";
@@ -31,6 +33,10 @@ export interface SubscriptionTerms {
   refund_days: number;
   refund_mode: RefundMode;
   delivery: DeliveryMode;
+  /** 25.12 (№11): the shop's price fields are frozen with the version, as the price itself */
+  price_kind?: PriceKind;
+  price_units?: number | null;
+  market_price?: number | null;
 }
 
 /** What the owner's routes count: connections, working, waiting, paid and expected money. */
@@ -59,6 +65,11 @@ export interface SubPeriod {
   tx_id: number | null;
   paid_at: string | null;
   paid_by: PayMethod | null;
+  /** 25.12 (№11): the shop purchase — the frozen units price, the rate, the formula, the market price and the balance after */
+  units_price?: number | null;
+  rate_snapshot?: number | null;
+  formula?: string | null;
+  balance_after?: number | null;
   grace_until: string | null;
   /** the employee's «Я оплатил» mark — a claim, not a payment */
   claimed_paid_at: string | null;
@@ -119,6 +130,11 @@ export interface SubscriptionBase {
   refund_mode: RefundMode;
   delivery: DeliveryMode;
   product: SubProduct | null;
+  /** 25.12 (ТЗ «Пешеходы» №11): the shop — the price kind, the fixed units price, the market price, the visibility */
+  price_kind: PriceKind;
+  price_units: number | null;
+  market_price: number | null;
+  shop: 0 | 1;
   version: number;
   created_at: string;
   closed_at: string | null;
@@ -193,6 +209,11 @@ export interface SubscriptionInput {
   fund_percent?: number | null;
   network_id?: number | null;
   audience?: number[] | null;
+  /** 25.12 (ТЗ «Пешеходы» №11): the shop — the price kind, the fixed units price, the market price, the visibility */
+  price_kind?: PriceKind;
+  price_units?: number | null;
+  market_price?: number | null;
+  shop?: boolean;
 }
 
 function query(params: Record<string, string | number | boolean | undefined | null>): string {

@@ -36,7 +36,7 @@ export function ContactsView({ onBack }: { onBack: () => void }) {
 }
 
 function Form({ data, setData }: { data: ContactsViewT; setData: (v: ContactsViewT) => void }) {
-  const { contacts, state, pending, rejected } = data;
+  const { contacts, state, pending, rejected, replacement } = data;
   const [rows, setRows] = useState<ContactRow[]>(() => toRows((rejected ?? pending)?.data.contacts ?? contacts));
   const { busy, run } = useAction();
   const s = STATE[state.status];
@@ -44,6 +44,19 @@ function Form({ data, setData }: { data: ContactsViewT; setData: (v: ContactsVie
   const problem = rowsProblem(rows);
   // nothing changed against what is already confirmed — there is nothing to send
   const dirty = rowsChanged(rows, contacts);
+  const asked = !!replacement && (replacement.status === "sent" || replacement.status === "waiting");
+
+  /** 25.12 (ТЗ «Пешеходы» №16): the button marks the manager's request «Ждёт номер» (opening this screen does
+   * it too) and scrolls to the form. */
+  async function acknowledge() {
+    try {
+      const res = await api.myContacts();
+      setData(res);
+      document.getElementById("contacts-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch {
+      /* toast shown */
+    }
+  }
 
   return (
     <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
@@ -67,6 +80,17 @@ function Form({ data, setData }: { data: ContactsViewT; setData: (v: ContactsVie
               <span className="text-xs font-normal text-muted-foreground">{c.primary ? "основной" : c.label || "запасной"}</span>
             </p>
           ))}
+        </div>
+      )}
+
+      {asked && replacement && (
+        <div className="space-y-2 rounded-2xl bg-wait-soft px-4 py-3 text-sm text-wait">
+          <p className="font-semibold">Руководитель просит заменить номер</p>
+          {replacement.reason && <p>{replacement.reason}</p>}
+          <p className="text-foreground/75">Запрос: {replacement.status_label}. Укажите актуальный номер в форме ниже.</p>
+          <Button size="sm" className="press h-10 rounded-xl px-4 font-semibold" disabled={!!busy} onClick={() => void acknowledge()}>
+            Указать новый номер
+          </Button>
         </div>
       )}
 
@@ -96,7 +120,7 @@ function Form({ data, setData }: { data: ContactsViewT; setData: (v: ContactsVie
       )}
 
       {editing && (
-        <>
+        <div id="contacts-form" className="space-y-4">
           <ContactRows rows={rows} onChange={setRows} disabled={!!busy} />
           {problem && <p className="text-xs text-muted-foreground">{problem}</p>}
           <p className="flex items-start gap-2 text-xs text-muted-foreground">
@@ -118,7 +142,7 @@ function Form({ data, setData }: { data: ContactsViewT; setData: (v: ContactsVie
                   }}>
             {busy && <LoaderCircle className="animate-spin" />} Отправить на подтверждение
           </Button>
-        </>
+        </div>
       )}
     </section>
   );

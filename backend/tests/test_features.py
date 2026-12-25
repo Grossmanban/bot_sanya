@@ -318,12 +318,14 @@ def test_fact_request_after_shift_end(conn, make_user):
     s = shift(conn, u)
     n = FakeNotifier(conn)
     run(jobs.tick(conn, n, at(THU, "19:10")))
-    assert not [t for _, t in n.sent if "скриншот" in t]
+    # 25.12 (ТЗ «Пешеходы» №10): «Промежуточный скриншот» — отдельное служебное напоминание замеров;
+    # этот тест — о запросе отчёта: смотрим только его формулировку «пришли скриншот»
+    assert not [t for _, t in n.sent if "пришли скриншот" in t]
     run(jobs.tick(conn, n, at(THU, "19:16")))
-    asks = [t for _, t in n.sent if "скриншот" in t]
+    asks = [t for _, t in n.sent if "пришли скриншот" in t]
     assert len(asks) == 1 and "План был 25" in asks[0] and "Сдать до 00:00" in asks[0]
     run(jobs.tick(conn, n, at(THU, "19:30")))
-    assert len([t for _, t in n.sent if "скриншот" in t]) == 1
+    assert len([t for _, t in n.sent if "пришли скриншот" in t]) == 1
     assert svc.get_shift(conn, s["id"])["fact_asked_at"]
 
 

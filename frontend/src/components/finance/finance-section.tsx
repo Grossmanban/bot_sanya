@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, ChevronRight, LoaderCircle, MessageCircle, Plus, X } from "lucide-react";
+import { Check, ChevronRight, LoaderCircle, MessageCircle, Plus, Repeat, X } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type LazyDay, type MoneyPerson, type Tx, type TxType, type User } from "@/lib/api";
+import { api, type LazyConversion, type LazyConvertPreview, type LazyDay, type MoneyPerson, type Tx, type TxType, type User } from "@/lib/api";
 import { useCan } from "@/lib/caps";
 import { ddmm, rub } from "@/lib/format";
 import { useAction, useLoad } from "@/lib/hooks";
@@ -23,7 +23,7 @@ import { openProfile } from "@/lib/telegram";
 import { useWide } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import { Avatar } from "../avatar";
-import { BalanceCard, TxForm, TxRow } from "./money";
+import { BalanceCard, TxForm, TxRow, unitsText } from "./money";
 
 export type FinanceTab = "people" | "approvals" | "journal";
 
@@ -140,7 +140,7 @@ function People({ people, onPick }: { people: MoneyPerson[]; onPick: (p: MoneyPe
       {poolTotal > 0 && (
         <p className="rounded-2xl bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
           Копилки налога на лень: <span className="font-semibold text-foreground tabular">{poolTotal} шт.</span> у {poolPeople} чел.
-          Нажмите на человека, чтобы обнулить его копилку.
+          Нажмите на человека, чтобы конвертировать его копилку в штрафные или обнулить.
         </p>
       )}
       {active.length > 0 ? (
@@ -170,6 +170,96 @@ function People({ people, onPick }: { people: MoneyPerson[]; onPick: (p: MoneyPe
         </section>
       )}
     </div>
+  );
+}
+
+/** 25.12 (ТЗ «Пешеходы» №7): конвертация копилки налога на лень в штрафные единицы — предпросмотр с
+ *  расчётом, подтверждение, история. Отдельная операция: правка или аннулирование выплаты её не откатывает.
+ *  `onDone` получает проведённую конвертацию (сколько штук списано). */
+export function LazyConvertDialog({ person, open, onOpenChange, onDone }: {
+  person: { id: number; name: string };
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onDone?: (conversion: LazyConversion) => void;
+}) {
+  const preview = useLoad(() => (open ? api.admin.lazyConvertPreview(person.id) : Promise.resolve(null)),
+    [open, person.id]);
+  const [histOpen, setHistOpen] = useState(false);
+  const convs = useLoad(() => (open && histOpen ? api.admin.lazyConversions(person.id) : Promise.resolve(null)),
+    [open, histOpen, person.id]);
+  const { busy, run } = useAction();
+  const p = preview.data as LazyConvertPreview | null;
+
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent className="max-h-[92dvh] overflow-y-auto rounded-3xl">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="font-display">Конвертировать в штрафные</AlertDialogTitle>
+          <AlertDialogDescription asChild>
+            <div className="space-y-3 text-sm">
+              <p className="text-muted-foreground">
+                Копилка налога на лень превратится в штрафные единицы — они гасятся как обычный штраф.
+                Операция отдельная: правка или аннулирование выплаты её не откатывает.
+              </p>
+              {!p ? <Skeleton className="h-28 rounded-2xl" /> : p.units <= 0 ? (
+                <p className="rounded-2xl bg-muted/50 px-3.5 py-2.5 text-muted-foreground">Копилка пуста.</p>
+              ) : (
+                <div className="space-y-2 rounded-2xl bg-muted/50 px-3.5 py-3 text-foreground">
+                  <p>{p.formula}</p>
+                  <p className="text-muted-foreground">
+                    Денежный эквивалент копилки: {rub(p.rub_equivalent)} ({p.units} шт. × ({p.rate_base} − {p.rate_lazy}) ₽),
+                    цена единицы {rub(p.unit_rate)}.
+                  </p>
+                  {p.remainder_units > 0 && (
+                    <p className="text-muted-foreground">
+                      Дробный остаток — {p.remainder_units} шт. — останется в копилке.
+                    </p>
+                  )}
+                </div>
+              )}
+              <button type="button" className="flex w-full items-center justify-between text-left text-sm font-semibold"
+                      onClick={() => setHistOpen((v) => !v)}>
+                История конвертаций
+                <ChevronRight className={cn("size-4 transition-transform", histOpen && "rotate-90")} />
+              </button>
+              {histOpen && (
+                convs.data === null ? <p className="text-xs text-muted-foreground">Загрузка…</p>
+                  : (convs.data as { items: LazyConversion[] }).items.length === 0
+                    ? <p className="text-xs text-muted-foreground">Конвертаций ещё не было.</p>
+                    : <ul className="space-y-1.5">
+                        {(convs.data as { items: LazyConversion[] }).items.map((c) => (
+                          <li key={c.id} className="text-xs text-muted-foreground">
+                            {ddmm(c.created_at.slice(0, 10))} · {c.pool_units} шт. → {unitsText(c.fine_units)},
+                            остаток {c.remainder_units} шт. (ставки {c.rate_base}/{c.rate_lazy} ₽, цена {c.unit_rate} ₽)
+                          </li>
+                        ))}
+                      </ul>
+              )}
+            </div>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+          <AlertDialogAction className="rounded-xl" disabled={!p || p.units <= 0 || p.fine_units <= 0 || !!busy}
+                             onClick={async (e) => {
+                               e.preventDefault();
+                               try {
+                                 const res = await run("lazy-convert", (k) => api.admin.lazyConvert(person.id, k),
+                                   "Конвертировано в штрафные единицы");
+                                 if (res) {
+                                   onOpenChange(false);
+                                   await preview.reload();
+                                   onDone?.(res.conversion);
+                                 }
+                               } catch {
+                                 /* toast shown */
+                               }
+                             }}>
+            {busy === "lazy-convert" && <LoaderCircle className="animate-spin" />} Конвертировать
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -283,9 +373,10 @@ export function PersonMoney({ person, onClose, onChanged }: {
   const { data, reload } = useLoad(() => (person ? api.admin.finances({ userId: person.id }) : Promise.resolve(null)), [person?.id]);
   const { busy, run } = useAction();
   const [resetPool, setResetPool] = useState(false);
+  const [convertOpen, setConvertOpen] = useState(false);
   const [hist, setHist] = useState<LazyDay[] | null>(null);
   const [histOpen, setHistOpen] = useState(false);
-  useEffect(() => { setHist(null); setHistOpen(false); }, [person?.id]);
+  useEffect(() => { setHist(null); setHistOpen(false); setConvertOpen(false); }, [person?.id]);
   const refresh = async () => {
     await reload();
     onChanged();
@@ -323,11 +414,21 @@ export function PersonMoney({ person, onClose, onChanged }: {
                     Накопилось ниже порога — в ближайшей выплате эти штуки оплачиваются по ставке лени.
                   </span>
                 </span>
-                <Button size="sm" variant="outline" className="press h-9 shrink-0 rounded-xl" disabled={!!busy}
-                        onClick={() => setResetPool(true)}>
-                  {busy === "pool-reset" && <LoaderCircle className="animate-spin" />} Обнулить
-                </Button>
+                <div className="flex shrink-0 flex-col gap-2">
+                  {/* 25.12 (№7): конвертация копилки в штрафные единицы — с предпросмотром и подтверждением */}
+                  <Button size="sm" className="press h-9 rounded-xl" disabled={!!busy}
+                          onClick={() => setConvertOpen(true)}>
+                    <Repeat /> Конвертировать
+                  </Button>
+                  <Button size="sm" variant="outline" className="press h-9 rounded-xl" disabled={!!busy}
+                          onClick={() => setResetPool(true)}>
+                    {busy === "pool-reset" && <LoaderCircle className="animate-spin" />} Обнулить
+                  </Button>
+                </div>
               </div>
+            )}
+            {person && canPay && (
+              <LazyConvertDialog person={person} open={convertOpen} onOpenChange={setConvertOpen} onDone={refresh} />
             )}
             <AlertDialog open={resetPool} onOpenChange={setResetPool}>
               <AlertDialogContent className="rounded-3xl">
@@ -374,10 +475,16 @@ export function PersonMoney({ person, onClose, onChanged }: {
                       {hist.map((d) => (
                         <li key={d.shift_date} className="text-xs">
                           <span className="font-semibold">{ddmm(d.shift_date)}</span> · запрос {d.plan}, факт {d.fact} (порог {d.threshold})
+                          {d.rule === "v3" && (
+                            <span className="block text-muted-foreground">
+                              Правило v3: цель {d.goal}, недобор {d.shortfall} ({d.shortfall_pct}%)
+                              {d.gate_ok ? `, допуск ${d.allowance}%, кратность ×${d.multiplier}` : ""}
+                            </span>
+                          )}
                           <span className="block text-muted-foreground">
                             Команда: запрос {d.team_plan}, выдано {d.issued ?? "не внесено"}
                             {d.tolerance > 0 ? ` (допуск ${d.tolerance}%)` : ""} —{" "}
-                            {d.accrued ? `налог +${d.fact} шт.` : d.issued == null ? "налога нет: выдача не внесена" : "налога нет: объёма не хватило"}
+                            {d.accrued ? `налог +${d.units ?? d.fact} шт.` : d.issued == null ? "налога нет: выдача не внесена" : "налога нет: объёма не хватило"}
                           </span>
                         </li>
                       ))}

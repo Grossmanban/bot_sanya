@@ -123,13 +123,18 @@ def state(conn: sqlite3.Connection, user_id: int) -> dict:
     return {"status": status, "reason": last["reason"] if last and last["status"] == "rejected" else None}
 
 
-def view(conn: sqlite3.Connection, user: dict) -> dict:
+def view(conn: sqlite3.Connection, user: dict, seen: bool = False) -> dict:
+    """The employee's contacts screen. 25.12 (ТЗ «Пешеходы» №16): `seen` — the person opened the form from the
+    notification or the banner; their active replacement request flips «Отправлен» → «Ждёт номер» then."""
     from . import profiles
 
+    if seen:
+        open_replacement(conn, user)
     last = profiles.request_of(conn, user["id"], KIND)
     return {"contacts": listing(conn, user["id"]), "state": state(conn, user["id"]),
             "pending": profiles.public_request(conn, last) if last and last["status"] == "pending" else None,
             "rejected": profiles.public_request(conn, last) if last and last["status"] == "rejected" else None,
+            "replacement": request_view(conn, active_replacement(conn, user["id"])),
             "max": MAX_CONTACTS}
 
 
@@ -154,6 +159,112 @@ def _apply(conn: sqlite3.Connection, user_id: int, data: dict, actor_tg: int, me
     from . import calllist
 
     calllist.clear_wrong(conn, user_id)  # номера обновились — «неверный номер» в «Обзвоне» больше не висит
+    close_replacement(conn, user_id, actor_tg)  # 25.12 (№16): заявка на замену закрыта — номера подтверждены
+
+
+# ---------------------------------------------------------------- 25.12 (ТЗ «Пешеходы» №16): запрос замены номера
+
+REQUEST_TITLES = {"sent": "Отправлен", "waiting": "Ждёт номер", "done": "Выполнен", "cancelled": "Отменён"}
+ACTIVE_REQUESTS = ("sent", "waiting")
+
+
+def _target_of(conn: sqlite3.Connection, actor: dict, user_id: int) -> dict:
+    """The person a manager asks — the scope of «Команды»/обзвона (perms.can по праву contacts, как _may_decide)."""
+    target = svc.get_user(conn, user_id)
+    if target is None:
+        raise ServiceError("Пользователь не найден", 404, "not_found")
+    if not perms.can(actor, KIND, target):
+        raise ServiceError("Недостаточно прав", 403, "forbidden")
+    return target
+
+
+def active_replacement(conn: sqlite3.Connection, user_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM contact_requests WHERE user_id = ? AND status IN ('sent','waiting') "
+                       "ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def request_view(conn: sqlite3.Connection, r: dict | None) -> dict | None:
+    if r is None:
+        return None
+    by = svc.get_user_by_tg(conn, r.get("requested_by") or 0)
+    return {"id": r["id"], "user_id": r["user_id"], "status": r["status"], "status_label": REQUEST_TITLES[r["status"]],
+            "reason": r["reason"], "created_at": r["created_at"], "seen_at": r["seen_at"], "decided_at": r["decided_at"],
+            "cancelled_at": r["cancelled_at"], "requested_by": svc.full_name(by) if by else None}
+
+
+def replacement_history(conn: sqlite3.Connection, user_id: int) -> list[dict]:
+    return [request_view(conn, dict(r)) for r in conn.execute(
+        "SELECT * FROM contact_requests WHERE user_id = ? ORDER BY id DESC LIMIT 50", (user_id,))]
+
+
+def create_replacement(conn: sqlite3.Connection, actor: dict, user_id: int, reason: str | None, key: str) -> tuple[dict, bool]:
+    """«Запросить замену номера» из карточки человека: разрешена и когда номер есть, и когда его нет (§23);
+    активная заявка одна — повтор 409 already_requested; сама не истекает."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            made = conn.execute("SELECT new_value FROM event_logs WHERE idempotency_key = ?", (key,)).fetchone()
+            rid = (json.loads(made[0] or "{}") or {}).get("request") if made else None
+            row = conn.execute("SELECT * FROM contact_requests WHERE id = ?", (rid,)).fetchone() if rid else None
+            return (dict(row) if row else None), False
+        actor = _fresh_actor(conn, actor)
+        target = _target_of(conn, actor, user_id)
+        if active_replacement(conn, user_id) is not None:
+            raise ServiceError("Запрос на замену номера уже отправлен", 409, "already_requested")
+        reason = " ".join((reason or "").split())[:200] or None
+        cur = conn.execute(
+            "INSERT INTO contact_requests (user_id, requested_by, status, reason, created_at) VALUES (?, ?, 'sent', ?, ?)",
+            (user_id, actor["telegram_id"], reason, now_iso()))
+        log_event(conn, user_id=user_id, actor_id=actor["telegram_id"], event_type="CONTACT_REPLACEMENT_REQUESTED",
+                  key=key, new={"request": cur.lastrowid, "reason": reason})
+        row = dict(conn.execute("SELECT * FROM contact_requests WHERE id = ?", (cur.lastrowid,)).fetchone())
+    return row, True
+
+
+def cancel_replacement(conn: sqlite3.Connection, actor: dict, request_id: int, key: str) -> tuple[dict, bool]:
+    """«Отменить» — руководитель забирает свой запрос; решённая или отменённая остаётся как есть."""
+    _check_key(key)
+    with transaction(conn):
+        if _seen(conn, key):
+            row = conn.execute("SELECT * FROM contact_requests WHERE id = ?", (request_id,)).fetchone()
+            return (dict(row) if row else {}), False
+        actor = _fresh_actor(conn, actor)
+        row = conn.execute("SELECT * FROM contact_requests WHERE id = ?", (request_id,)).fetchone()
+        if row is None:
+            raise ServiceError("Запрос не найден", 404, "not_found")
+        _target_of(conn, actor, row["user_id"])
+        if row["status"] not in ACTIVE_REQUESTS:
+            return dict(row), False
+        conn.execute("UPDATE contact_requests SET status = 'cancelled', cancelled_by = ?, cancelled_at = ? WHERE id = ?",
+                     (actor["telegram_id"], now_iso(), request_id))
+        log_event(conn, user_id=row["user_id"], actor_id=actor["telegram_id"], event_type="CONTACT_REPLACEMENT_CANCELLED",
+                  key=key, new={"request": request_id})
+        row = dict(conn.execute("SELECT * FROM contact_requests WHERE id = ?", (request_id,)).fetchone())
+    return row, True
+
+
+def open_replacement(conn: sqlite3.Connection, user: dict) -> None:
+    """Сотрудник открыл «Контакты для связи» из уведомления или плашки: «Отправлен» → «Ждёт номер».
+    Вызывается из /me/contacts (там транзакции нет — пометка одна строка, журнал идёт рядом)."""
+    active = active_replacement(conn, user["id"])
+    if active is None or active["status"] != "sent":
+        return
+    with transaction(conn):
+        conn.execute("UPDATE contact_requests SET status = 'waiting', seen_at = ? WHERE id = ?", (now_iso(), active["id"]))
+        log_event(conn, user_id=user["id"], actor_id=user["telegram_id"], event_type="CONTACT_REPLACEMENT_SEEN",
+                  key=svc.new_key(), new={"request": active["id"]})
+
+
+def close_replacement(conn: sqlite3.Connection, user_id: int, actor_tg: int) -> None:
+    """Номера подтверждены (заявка сотрудника одобрена или руководитель вписал сам) — активная заявка
+    закрывается сама («Выполнен»). Вызывается внутри транзакции _apply."""
+    active = active_replacement(conn, user_id)
+    if active is None:
+        return
+    conn.execute("UPDATE contact_requests SET status = 'done', decided_at = ? WHERE id = ?", (now_iso(), active["id"]))
+    log_event(conn, user_id=user_id, actor_id=actor_tg, event_type="CONTACT_REPLACEMENT_DONE",
+              key=svc.new_key(), new={"request": active["id"]})
 
 
 def submit(conn: sqlite3.Connection, user: dict, raw: dict, key: str) -> tuple[dict, bool]:

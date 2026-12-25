@@ -3,7 +3,7 @@
 import { DateInput } from "@/components/ui/date-input";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Hourglass, ImagePlus, LoaderCircle, Pencil, Plus, ScanLine, X } from "lucide-react";
+import { AlertTriangle, Ban, Check, ChevronLeft, ChevronRight, Copy, FileSpreadsheet, Hourglass, ImagePlus, LoaderCircle, Pencil, Plus, ScanLine, Search, X } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { ApiError, api, newKey, ROLE_TITLES, type OcrBudget, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary } from "@/lib/api";
+import { ApiError, api, newKey, ROLE_TITLES, type LazyRuleV3, type OcrBudget, type ParsedReport, type PayoutBatch, type PayoutRates, type PayoutRow, type PayoutSummary, type PayoutTransferItem, type PayoutTransfers } from "@/lib/api";
 import { useProductsEnabled } from "@/lib/caps";
 import { compressImage } from "@/lib/image";
 import { addDays, dayMonth, ddmm, parseDay, plural, rub } from "@/lib/format";
@@ -24,6 +24,7 @@ import { TONE_CHIP } from "@/lib/tone";
 import { cn } from "@/lib/utils";
 import { TxForm } from "./money";
 import { AlicePayout } from "./alice-payout";
+import { OcrWait } from "../ui/ocr-wait";
 import { ReasonChips } from "../reason-chips";
 
 const field = "h-11 w-full rounded-xl border-0 bg-muted px-3 text-[15px] outline-none focus:ring-2 focus:ring-ring/25";
@@ -130,6 +131,9 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
   const today = moscowToday();
   const presets = periodPresets(today);
   const nets = useLoad(() => api.admin.networks(), []);
+  // 25.12 (ТЗ №15): настройка выключила сообщение после фиксации — блок в шаге 3 не показываем
+  const cfg = useLoad(() => api.admin.settings(), [], false);
+  const noticeOn = cfg.data ? cfg.data.settings.payout_commit_notice_enabled !== false : true;
   const [step, setStep] = useState(1);
   const autoTitle = (f: string, t: string) => `Зарплата ${ddmm(f)}–${ddmm(t)}`;
   const [title, setTitle] = useState(autoTitle(presets[0].from, presets[0].to));
@@ -146,6 +150,8 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
   const [rates, setRates] = useState<PayoutRates>(defaults);
   const [rows, setRows] = useState<PayoutRow[]>([]);
   const [summary, setSummary] = useState<PayoutSummary | null>(null);
+  // 25.12 (№1): правило v3 — кратность налога для формулы у копилки
+  const [lazyRule, setLazyRule] = useState<LazyRuleV3 | null>(null);
   const [include, setInclude] = useState<Record<number, boolean>>({});
   // 30.11: «Показывать заблокированных» — off by default; on it the blocked appear with their open debts
   const [showBlocked, setShowBlocked] = useState(false);
@@ -187,6 +193,17 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
   // сервер спросил, тратить ли одно из последних распознаваний (409 ocr_confirm) — фото лежит здесь до ответа
   // (`fresh` — вопрос возник после «Заново»: согласие снова спрашивает модель, а не берёт прежний результат)
   const [confirmAsk, setConfirmAsk] = useState<{ blob: Blob; text: string; fresh: boolean } | null>(null);
+  // 25.12 (ТЗ №15): черновик мастера на сервере — восстановление после закрытия вкладки, обновления или
+  // перезапуска; автосохранение с дебаунсом, ревизии не дают двум вкладкам затирать друг друга
+  const draft = useLoad(() => api.admin.payoutDraft(), []);
+  const [restored, setRestored] = useState(false);
+  const [committedDraft, setCommittedDraft] = useState<number | null>(null);
+  const [draftPhoto, setDraftPhoto] = useState<{ id: number; url: string } | null>(null);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "retry" | "error">("idle");
+  const revision = useRef(0);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastDraftSig = useRef("");
+  const saveRetries = useRef(0);
 
   // перерыв кончился по часам устройства — счётчик берём у сервера: за перерыв он мог измениться
   useEffect(() => {
@@ -205,6 +222,83 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
     const t = setInterval(() => setWaited(Math.round((Date.now() - photoSince) / 1000)), 1000);
     return () => clearInterval(t);
   }, [photoSince]);
+
+  // восстановление: OCR-результаты, суммы, галочки, документы и фото приходят из черновика — OCR заново не
+  // запускается; зафиксированный черновик открывает итог выплаты, а не нового мастера
+  useEffect(() => {
+    const d = draft.data?.draft;
+    if (!draft.data || restored) return;
+    if (d?.committed_batch_id) {
+      setCommittedDraft(d.committed_batch_id);
+      setRestored(true);
+      return;
+    }
+    if (d) {
+      const s = d.state as Record<string, unknown>;
+      revision.current = d.revision;
+      if (typeof s.step === "number" && s.step >= 1 && s.step <= 3) setStep(s.step);
+      if (typeof s.title === "string") { setTitle(s.title); setTitleTouched(!!s.title_touched); }
+      if (typeof s.from === "string") setFrom(s.from);
+      if (typeof s.to === "string") setTo(s.to);
+      if ("network" in s) setNetwork((s.network as number | null) ?? null);
+      if (s.rates && typeof s.rates === "object") setRates({ ...defaults, ...(s.rates as PayoutRates) });
+      if (s.amounts && typeof s.amounts === "object") setAmounts(s.amounts as Record<number, string>);
+      if (s.include && typeof s.include === "object") setInclude(s.include as Record<number, boolean>);
+      if (typeof s.show_blocked === "boolean") setShowBlocked(s.show_blocked);
+      if (typeof s.sort_by_photo === "boolean") setSortByPhoto(s.sort_by_photo);
+      if (s.report && typeof s.report === "object") setReport(s.report as ParsedReport);
+      if ("photo_picks" in s) setPhotoPicks((s.photo_picks as Record<number, number | null> | null) ?? null);
+      if ("photo_order" in s) setPhotoOrder((s.photo_order as number[] | null) ?? null);
+      if (Array.isArray(s.proof)) setProof(s.proof as string[]);
+      if (Array.isArray(s.ded_proof)) setDedProof(s.ded_proof as string[]);
+      if (Array.isArray(s.rows)) setRows(s.rows as PayoutRow[]);
+      if (s.summary && typeof s.summary === "object") setSummary(s.summary as PayoutSummary);
+      if (s.photo && typeof s.photo === "object") setDraftPhoto(s.photo as { id: number; url: string });
+    }
+    setRestored(true);
+  }, [draft.data, restored, defaults]);
+
+  // named function expression: the retry refers to its own name, so the hook needs no dependency on itself
+  const saveDraft = useCallback(async function saveDraft() {
+    if (committedDraft) return;
+    setSaveState("saving");
+    const state = { step, title, title_touched: titleTouched, from, to, network, rates, amounts, include,
+      show_blocked: showBlocked, sort_by_photo: sortByPhoto, report, photo_picks: photoPicks,
+      photo_order: photoOrder, proof, ded_proof: dedProof, rows, summary, photo: draftPhoto };
+    try {
+      const res = await api.admin.savePayoutDraft(revision.current, state as unknown as Record<string, unknown>);
+      revision.current = res.revision;
+      saveRetries.current = 0;
+      setSaveState("saved");
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "committed") return;  // черновик уже зафиксирован — нечего сохранять
+      if (e instanceof ApiError && e.code === "stale_revision" && e.data.draft) {
+        // другая вкладка сохранила позже — берём её ревизию и повторяем свою попытку
+        revision.current = (e.data.draft as { revision: number }).revision;
+      }
+      saveRetries.current += 1;
+      if (saveRetries.current > 5) {
+        setSaveState("error");
+        return;
+      }
+      setSaveState("retry");
+      setTimeout(() => { void saveDraft(); }, 1500 * saveRetries.current);
+    }
+  }, [committedDraft, step, title, titleTouched, from, to, network, rates, amounts, include, showBlocked, sortByPhoto,
+      report, photoPicks, photoOrder, proof, dedProof, rows, summary, draftPhoto]);
+
+  // автосохранение с дебаунсом — состояние «Сохранено / Сохраняю… / Не сохранилось — повторяю»; повторный вход с той же
+  // сигнатурой отсекается сравнением выше, поэтому смена saveDraft при каждом изменении полей лишних запросов не даёт
+  const draftSig = JSON.stringify([step, title, titleTouched, from, to, network, rates, amounts, include,
+    showBlocked, sortByPhoto, report, photoPicks, photoOrder, proof, dedProof, rows, summary, draftPhoto]);
+  useEffect(() => {
+    if (!restored || committedDraft) return;
+    if (draftSig === lastDraftSig.current) return;
+    lastDraftSig.current = draftSig;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => { void saveDraft(); }, 800);
+  }, [draftSig, restored, committedDraft, saveDraft]);
+  useEffect(() => () => { if (saveTimer.current) clearTimeout(saveTimer.current); }, []);
 
   const entered = useMemo(() => Object.fromEntries(
     Object.entries(amounts).filter(([, v]) => v !== "").map(([id, v]) => [Number(id), Number(v)])) as Record<number, number>,
@@ -241,6 +335,7 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
       if (seq !== reqSeq.current) return;
       setRows(res.rows);
       setSummary(res.summary);
+      setLazyRule(res.lazy_rule);  // 25.12 (№1): кратность налога — для формулы у копилки
       if (!keepTicks) {
         setInclude(Object.fromEntries(res.rows.map((r) => [r.user_id,
           !!(r.personal_volume || r.plan_volume || r.bonuses || r.fines || r.deductions || r.commission || r.team_active)])));
@@ -272,16 +367,24 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
   const needsDedProof = picked.some((r) => r.deductions > 0 || (r.open_debts ?? []).some((d) => d.type === "deduction"));
 
   async function commit() {
+    // 25.12 (ТЗ №15): финальная серверная проверка — сервер сверит подтверждённые итоги с живым расчётом;
+    // при расхождении (409 calc_changed) ничего не фиксируется, сетка обновляется новыми строками
+    const expected = Object.fromEntries(picked.map((r) => [String(r.user_id), shown(r)]));
     try {
       const res = await run("commit", (k) => api.admin.commitPayout({
         title, date_from: from, date_to: to, network_id: network, rates,
         choices: rows.map((r) => ({ user_id: r.user_id, include: !!include[r.user_id],
           base_override: null, amount: amounts[r.user_id] ? Number(amounts[r.user_id]) : null })),
-        proof, deduction_proof: dedProof, notify, notify_all: notifyAll,
+        proof, deduction_proof: dedProof, notify, notify_all: notifyAll, expected,
       }, k), "Выплата зафиксирована");
       if (res) onClose(res.batch.id);
-    } catch {
-      /* toast shown */
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "calc_changed") {
+        const fresh = (e.data.rows as PayoutRow[] | undefined) ?? [];
+        if (fresh.length) setRows(fresh);
+        toast.warning("Расчёт изменился с предпросмотра — суммы обновлены. Проверьте и зафиксируйте ещё раз");
+      }
+      /* прочие ошибки — toast shown */
     }
   }
 
@@ -320,7 +423,10 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
 
   async function parsePhoto(file: File) {
     try {
-      await sendPhoto(await compressImage(file));
+      const blob = await compressImage(file);
+      // 25.12 (ТЗ №15): фото в черновик (БД) — переживает перезапуск; сам файл не ждём, ид-шаблон сохранится
+      api.admin.uploadDraftPhoto(blob).then((p) => setDraftPhoto({ id: p.id, url: p.url })).catch(() => undefined);
+      await sendPhoto(blob);
     } catch {
       /* toast shown */
     }
@@ -381,12 +487,52 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
     }
   }
 
+  // восстановление после фиксации: открываем итог выплаты, а не нового мастера
+  if (committedDraft) {
+    return (
+      <section className="space-y-3 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <h2 className="font-display text-lg font-semibold">Этот мастер уже зафиксирован</h2>
+        <p className="text-sm text-muted-foreground">
+          Из этого черновика зафиксирована выплата №{committedDraft} — второй раз зафиксировать его нельзя,
+          повторная выплата не создастся. Откройте итог или начните новый мастер.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button className="press h-11 rounded-xl font-semibold" onClick={() => onClose(committedDraft)}>
+            Открыть выплату №{committedDraft}
+          </Button>
+          <Button variant="secondary" className="press h-11 rounded-xl"
+                  onClick={async () => {
+                    try { await api.admin.deletePayoutDraft(); } catch { /* toast shown */ }
+                    setCommittedDraft(null);
+                  }}>
+            Начать новую выплату
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="sm" className="h-9 rounded-xl" onClick={() => (step > 1 ? setStep(step - 1) : onClose())}>
           <ChevronLeft /> {step > 1 ? "Назад" : "Отмена"}
         </Button>
+        {restored && (
+          <span className={cn("text-xs",
+            saveState === "saved" ? "text-muted-foreground" : saveState === "error" ? "font-semibold text-cancel" : "font-semibold text-wait")}>
+            {saveState === "saved" ? "Черновик сохранён"
+              : saveState === "saving" || saveState === "idle" ? "Сохраняю…"
+              : saveState === "retry" ? "Не сохранилось — повторяю…"
+              : "Черновик не сохранился"}
+            {saveState === "error" && (
+              <button className="ml-1.5 text-primary underline underline-offset-2"
+                      onClick={() => { saveRetries.current = 0; void saveDraft(); }}>
+                Сохранить ещё раз
+              </button>
+            )}
+          </span>
+        )}
         <div className="ml-auto flex gap-1.5">
           {[1, 2, 3].map((s) => (
             <span key={s} className={cn("h-1.5 w-8 rounded-full", s <= step ? "bg-primary" : "bg-foreground/12")} />
@@ -481,8 +627,10 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
                            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void parsePhoto(f); }} />
                   </>
                 )}
+                {/* 25.12 (ТЗ №15): расчёт актуален сам — предпросмотр уходит на сервер при каждом вводе;
+                    кнопка только принудительно обновляет, не второй источник правды */}
                 <button className="text-sm font-semibold text-primary underline-offset-2 hover:underline" onClick={() => recalc()}>
-                  {busy === "calc" ? "Считаю…" : "Пересчитать"}
+                  {busy === "calc" ? "Считаю…" : "Обновить"}
                 </button>
               </div>
             </div>
@@ -526,14 +674,14 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
                     return a.name.localeCompare(b.name, "ru");
                   }).map((r) => (
                     <PayoutRowCard key={r.user_id} row={r} on={!!include[r.user_id]} total={shown(r)}
-                                   amount={amounts[r.user_id] ?? ""}
+                                   amount={amounts[r.user_id] ?? ""} lazyRule={lazyRule}
                                    onToggle={() => setInclude({ ...include, [r.user_id]: !include[r.user_id] })}
                                    onAmount={(v) => setAmounts({ ...amounts, [r.user_id]: v })} onMoney={() => recalc()} />
                   ))}
                 </ul>
               </>
             ) : (
-              <PayoutGroups rows={rows} include={include} amounts={amounts} shown={shown}
+              <PayoutGroups rows={rows} include={include} amounts={amounts} shown={shown} lazyRule={lazyRule}
                             onToggle={(id) => setInclude({ ...include, [id]: !include[id] })}
                             onAmount={(id, v) => setAmounts({ ...amounts, [id]: v })} onMoney={() => recalc()} />
             )}
@@ -557,25 +705,16 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
                      onNewPhoto={() => { setPhotoOpen(false); photoInput.current?.click(); }} />
       )}
 
-      {/* 18.12: фото ушло в модель — видно, что работа идёт, сколько ждать и что останется до перерыва */}
+      {/* 18.12: фото ушло в модель — видно, что работа идёт, сколько ждать и что останется до перерыва.
+          25.12 (ТЗ №15): индикация вынесена в общий компонент (та же — в аналитике LADDER) */}
       {busy === "photo" && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-6" role="alert" aria-live="polite">
-          <div className="w-full max-w-xs rounded-3xl bg-card p-6 text-center shadow-lift">
-            <LoaderCircle className="mx-auto size-10 animate-spin text-primary" />
-            <p className="mt-4 font-display text-lg font-semibold">Распознаю фото…</p>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Подождите{waited ? ` — ${waited} с` : ""}. Обычно 10–30 секунд, на трудном фото — до двух минут.
-              Не закрывайте приложение.
-            </p>
-            {quota?.left != null && !paused && (
-              <p className={cn("mt-3 text-sm font-semibold", quota.left <= quota.reserve + 1 && "text-wait")}>
-                {quota.left > 1
-                  ? `После этого фото до перерыва останется ещё ${recognitions(quota.left - 1)}`
-                  : "После этого фото начнётся перерыв"}
-              </p>
-            )}
-          </div>
-        </div>
+        <OcrWait waited={waited} label="Распознаю фото…"
+                 afterLine={quota?.left != null && !paused
+                   ? quota.left > 1
+                     ? `После этого фото до перерыва останется ещё ${recognitions(quota.left - 1)}`
+                     : "После этого фото начнётся перерыв"
+                   : null}
+                 afterWarn={!!quota && quota.left != null && quota.left <= quota.reserve + 1} />
       )}
 
       {/* 18.12: остались последние распознавания — сервер спрашивает, тратить ли одно на это фото */}
@@ -665,7 +804,8 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
             <p className="text-muted-foreground">{picked.length} {plural(picked.length, "человек", "человека", "человек")}, к выплате {rub(total)}</p>
             <p className="mt-1 text-muted-foreground">Штрафы, бонусы и вычеты в выплате получат статус «учтён в выплате». Реестр Excel и список для банка придут вам в бот, сводка — в архив.</p>
           </div>
-          {/* 08.12: уведомление сотрудникам после успешной фиксации */}
+          {/* 08.12: уведомление сотрудникам после успешной фиксации; 25.12 (ТЗ №15): выключено настройкой — блока нет */}
+          {noticeOn && (
           <div className="space-y-3 rounded-2xl bg-muted/60 p-4">
             <label className="flex cursor-pointer items-start gap-3">
               <span className="flex-1">
@@ -692,6 +832,7 @@ function Wizard({ defaults, ocr, quota: startQuota, onClose }: {
               <Pencil /> Посмотреть и изменить сообщение сотрудникам
             </Button>
           </div>
+          )}
           <Button className="press h-12 w-full rounded-2xl text-[15px] font-semibold" disabled={!!busy} onClick={commit}>
             {busy === "commit" ? <LoaderCircle className="animate-spin" /> : <Check />} Зафиксировать выплату
           </Button>
@@ -857,14 +998,16 @@ function settleDebts(row: PayoutRow, amount: number) {
 /** 09.12: группировка шага «Команда и суммы» — сеть (тренер → инструктора со своими людьми → остальные),
  * люди без сети — отдельной группой ниже. Внутри групп — порядок сервера (по имени).
  * 12.12: два блока — «В выплате» (галочка включена) сверху, «Не в выплате» ниже; сети внутри каждого. */
-function PayoutGroups({ rows, include, amounts, shown, onToggle, onAmount, onMoney }: {
+function PayoutGroups({ rows, include, amounts, shown, onToggle, onAmount, onMoney, lazyRule }: {
   rows: PayoutRow[]; include: Record<number, boolean>; amounts: Record<number, string>;
   shown: (r: PayoutRow) => number; onToggle: (id: number) => void; onAmount: (id: number, v: string) => void;
   onMoney: () => void;
+  /** 25.12 (№1): правило v3 — кратность налога в подписи у копилки */
+  lazyRule: LazyRuleV3 | null;
 }) {
   const card = (r: PayoutRow) => (
     <PayoutRowCard key={r.user_id} row={r} on={!!include[r.user_id]} total={shown(r)}
-                   amount={amounts[r.user_id] ?? ""}
+                   amount={amounts[r.user_id] ?? ""} lazyRule={lazyRule}
                    onToggle={() => onToggle(r.user_id)} onAmount={(v) => onAmount(r.user_id, v)} onMoney={onMoney} />
   );
   const head = (text: string, count: number) => (
@@ -930,8 +1073,9 @@ function PayoutGroups({ rows, include, amounts, shown, onToggle, onAmount, onMon
   );
 }
 
-function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: {  row: PayoutRow; on: boolean; total: number; amount: string; onToggle: () => void; onAmount: (v: string) => void;
+function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney, lazyRule }: {  row: PayoutRow; on: boolean; total: number; amount: string; onToggle: () => void; onAmount: (v: string) => void;
   onMoney: () => void;
+  lazyRule: LazyRuleV3 | null;
 }) {
   const [adding, setAdding] = useState(false);
   const rate = row.rate_base ?? 0;
@@ -975,6 +1119,7 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
               <span className="text-muted-foreground">(лестница {detail.step_rate} ₽, платим в пределах {row.delta} ₽ за шт.)</span>
             </p>
           )}
+          {row.team_math && <TeamMath m={row.team_math} />}
           {!!row.commission_days?.length && <CommissionDays row={row} />}
         </div>
         <span className="font-display text-lg font-semibold tabular">{rub(total)}</span>
@@ -1006,6 +1151,7 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
         // а не на сегодня — ленивый день после конца периода не попадал в ближайшую выплату
         <p className="mt-2 pl-9 text-xs text-muted-foreground">
           Копилка налога на лень: <span className="font-semibold text-foreground tabular">{pool} шт.</span> на сегодня
+          {lazyRule?.enabled ? ` (правило v3: недобор × ${lazyRule.multiplier})` : ""}
           {row.internship
             ? " — пока идёт стажировка, не списывается."
             : <> — при выплате до {pool} шт. пройдут по {row.rate_lazy} ₽ вместо {rate} ₽.</>}
@@ -1047,9 +1193,46 @@ function PayoutRowCard({ row, on, total, amount, onToggle, onAmount, onMoney }: 
   );
 }
 
+/** 25.12 (ТЗ №15): расшифровка командной выплаты тренера/инструктора одной карточкой — объём команды,
+ * штрафы и вычеты людей, единицы к оплате, ставка, ступень, формула и итог в рублях. Данные сервера. */
+function TeamMath({ m }: { m: NonNullable<PayoutRow["team_math"]> }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="mt-2 overflow-hidden rounded-xl bg-muted/50 pl-3 pr-3 pt-2 text-xs">
+      <button className="flex w-full items-center gap-1 font-semibold text-foreground" onClick={() => setOpen((v) => !v)}>
+        {open ? "Свернуть" : "Расчёт командной выплаты"}
+        {open ? <ChevronLeft className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+      </button>
+      {open && (
+        <dl className="mt-1.5 space-y-1 pb-2 tabular">
+          <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Команда сделала (по суммам)</dt>
+            <dd className="font-medium">{m.gross_units} шт.</dd></div>
+          {m.lost_units > 0 && (
+            <div className="flex justify-between gap-3">
+              <dt className="text-muted-foreground">Штрафы и вычеты людей{m.fines + m.deductions > 0 ? ` (${rub(m.fines + m.deductions)})` : ""}</dt>
+              <dd className="font-medium text-cancel">−{+m.lost_units.toFixed(2)} шт.</dd></div>
+          )}
+          {m.intern_units > 0 && (
+            <div className="flex justify-between gap-3"><dt className="text-muted-foreground">В зачёт стажировки</dt>
+              <dd className="font-medium">−{+m.intern_units.toFixed(2)} шт.</dd></div>
+          )}
+          <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Единицы к оплате</dt>
+            <dd className="font-semibold">{+m.volume.toFixed(2)} шт.</dd></div>
+          <div className="flex justify-between gap-3">
+            <dt className="text-muted-foreground">Ступень {m.step_rate} ₽, платим {m.rate} ₽/шт.
+              {m.rate < m.step_rate ? ` (предел ${m.delta} ₽)` : ""}</dt>
+            <dd className="font-medium">{+m.volume.toFixed(2)} × {m.rate} = {rub(m.amount)}</dd></div>
+          <div className="flex justify-between gap-3 border-t border-border/60 pt-1">
+            <dt className="font-semibold">Итого командных</dt>
+            <dd className="font-semibold">{rub(m.amount)}</dd></div>
+        </dl>
+      )}
+    </div>
+  );
+}
+
 /** ТЗ 27.10 §25: metric (approved pieces), per day — the result, the step reached, the rate paid within the delta. */
-function CommissionDays({ row }: { row: PayoutRow }) {
-  const [open, setOpen] = useState(false);
+function CommissionDays({ row }: { row: PayoutRow }) {  const [open, setOpen] = useState(false);
   const days = row.commission_days ?? [];
   return (
     <div className="mt-1">
@@ -1180,6 +1363,8 @@ function BatchView({ id, onBack }: { id: number; onBack: () => void }) {
   const byBank = useMemo(() => groupByBank(data?.batch), [data]);
   const [editing, setEditing] = useState(false);
   const [annulling, setAnnulling] = useState(false);
+  // 25.12 (ТЗ «Пешеходы» №15): «Переводы» — по умолчанию после фиксации; «Детали» — расчёт и документы
+  const [tab, setTab] = useState<"transfers" | "details">("transfers");
   const totalRef = useCountUp(data?.batch.total ?? 0, rub);
   if (!data) return <Skeleton className="h-80 rounded-3xl" />;
   const b = data.batch;
@@ -1189,6 +1374,7 @@ function BatchView({ id, onBack }: { id: number; onBack: () => void }) {
       confirmed: (b.rates as unknown as { confirmed?: Record<string, number> }).confirmed ?? {} }}
                         onClose={async () => { setEditing(false); await reload(); }} />;
   }
+  const tabs: [("transfers" | "details"), string][] = annulled ? [["details", "Детали"]] : [["transfers", "Переводы"], ["details", "Детали"]];
   return (
     <div className="space-y-4">
       <Button variant="ghost" size="sm" className="h-9 rounded-xl" onClick={onBack}><ChevronLeft /> Все выплаты</Button>
@@ -1202,7 +1388,7 @@ function BatchView({ id, onBack }: { id: number; onBack: () => void }) {
             {busy ? <LoaderCircle className="animate-spin" /> : <FileSpreadsheet />} Excel в бот
           </Button>
           <Button className="press h-10 rounded-xl bg-white/10 text-white hover:bg-white/15"
-                  onClick={async () => { try { await navigator.clipboard.writeText(data.bank_text); } catch { /* shown */ } haptic("success"); toast.success("Список для банка скопирован"); }}>
+                  onClick={async () => { await copyText(data.bank_text, "Список для банка скопирован"); }}>
             <Copy /> Список для банка
           </Button>
           {!annulled && (
@@ -1229,37 +1415,268 @@ function BatchView({ id, onBack }: { id: number; onBack: () => void }) {
           </p>
         )}
       </section>
-      {editing && !b.product && (
-        <EditPeople b={b} onDone={async (res) => { setEditing(false); if (res) setData(res); }} />
+      {tabs.length > 1 && (
+        <div className="flex gap-1 rounded-2xl bg-card p-1 shadow-lift">
+          {tabs.map(([key, label]) => (
+            <button key={key} onClick={() => { tapHaptic(); setTab(key); }}
+                    className={cn("press h-10 flex-1 rounded-xl text-sm font-semibold", tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>
+              {label}
+            </button>
+          ))}
+        </div>
       )}
-      <AnnulDialog open={annulling} batch={b} onClose={() => setAnnulling(false)}
-                   onDone={async () => { setAnnulling(false); await reload(); }} />
-      {b.summary && b.summary.revenue_per_piece > 0 && <OwnerSummary s={b.summary} picked={b.total} />}
-      {byBank.map(([bank, items]) => (
-        <section key={bank} className="overflow-hidden rounded-3xl bg-card shadow-lift">
-          <div className="flex items-center justify-between px-5 pt-5 pb-2 md:px-6">
-            <h3 className="font-semibold">{bank}</h3>
-            <span className="text-sm font-semibold tabular">{rub(items.reduce((s, i) => s + i.total, 0))}</span>
-          </div>
-          <ul className="divide-y">
-            {items.map((it) => (
-              <li key={it.id} className="flex items-center gap-3 px-5 py-3 md:px-6">
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{it.recipient ?? it.name}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {it.phone ?? "нет телефона"}{it.entered_units ? ` · свои ${it.entered_units} шт.` : ""}
-                    {it.team_volume ? ` + команда ${it.team_volume} шт.` : ""}
-                    {it.bonuses ? ` · +${rub(it.bonuses)}` : ""}{it.fines ? ` · −${rub(it.fines)}` : ""}
-                    {it.deductions ? ` · −${rub(it.deductions)} вычет` : ""}
-                  </span>
-                </span>
-                <span className="font-display font-semibold tabular">{rub(it.total)}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      {tab === "transfers" && !annulled && <TransfersView batchId={b.id} />}
+      {tab === "details" && (
+        <>
+          {editing && !b.product && (
+            <EditPeople b={b} onDone={async (res) => { setEditing(false); if (res) setData(res); }} />
+          )}
+          <AnnulDialog open={annulling} batch={b} onClose={() => setAnnulling(false)}
+                       onDone={async () => { setAnnulling(false); await reload(); }} />
+          {b.summary && b.summary.revenue_per_piece > 0 && <OwnerSummary s={b.summary} picked={b.total} />}
+          {byBank.map(([bank, items]) => (
+            <section key={bank} className="overflow-hidden rounded-3xl bg-card shadow-lift">
+              <div className="flex items-center justify-between px-5 pt-5 pb-2 md:px-6">
+                <h3 className="font-semibold">{bank}</h3>
+                <span className="text-sm font-semibold tabular">{rub(items.reduce((s, i) => s + i.total, 0))}</span>
+              </div>
+              <ul className="divide-y">
+                {items.map((it) => (
+                  <li key={it.id} className="flex items-center gap-3 px-5 py-3 md:px-6">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{it.recipient ?? it.name}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {it.phone ?? "нет телефона"}{it.entered_units ? ` · свои ${it.entered_units} шт.` : ""}
+                        {it.team_volume ? ` + команда ${it.team_volume} шт.` : ""}
+                        {it.bonuses ? ` · +${rub(it.bonuses)}` : ""}{it.fines ? ` · −${rub(it.fines)}` : ""}
+                        {it.deductions ? ` · −${rub(it.deductions)} вычет` : ""}
+                      </span>
+                    </span>
+                    <span className="font-display font-semibold tabular">{rub(it.total)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </>
+      )}
     </div>
+  );
+}
+
+/** 25.12 (ТЗ №15): буфер обмена с запасным выбором текста — старые WebView не дают Clipboard API. */
+async function copyText(text: string, ok: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    try { document.execCommand("copy"); } catch { /* the text stays on screen — nothing else to do */ }
+    document.body.removeChild(area);
+  }
+  haptic("success");
+  toast.success(ok);
+}
+
+const MARK_STATUS = {
+  unpaid: { label: "Не выплачено", cls: "bg-muted text-muted-foreground" },
+  partial: { label: "Частично", cls: "bg-wait-soft text-wait" },
+  paid: { label: "Выплачено", cls: "bg-go-soft text-go" },
+} as const;
+
+/** 25.12 (ТЗ №15, §23 п. 12–13): «Переводы» — группы по банкам, у каждого сотрудника отдельные кнопки
+ * «Копировать номер» и «Копировать сумму», ручная отметка «Выплачено» (частичная — остаток виден),
+ * снятие отметки с историей, поиск по фамилии и прогресс до полного закрытия банков. */
+function TransfersView({ batchId }: { batchId: number }) {
+  const { data, setData } = useLoad(() => api.admin.payoutTransfers(batchId), [batchId]);
+  const [query, setQuery] = useState("");
+  const [dialog, setDialog] = useState<{ item: PayoutTransferItem; unmark: boolean } | null>(null);
+  const [historyOf, setHistoryOf] = useState<number | null>(null);
+  const { busy } = useAction();
+  if (!data) return <Skeleton className="h-64 rounded-3xl" />;
+  const t = data;
+  const q = query.trim().toLowerCase();
+  const items = q ? t.items.filter((i) => `${i.name} ${i.recipient ?? ""}`.toLowerCase().includes(q)) : t.items;
+  const byBank = new Map<string, PayoutTransferItem[]>();
+  for (const it of items) byBank.set(it.bank ?? "Реквизиты не указаны", [...(byBank.get(it.bank ?? "Реквизиты не указаны") ?? []), it]);
+  return (
+    <>
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">Переводы отмечаете вручную — банковской интеграции нет.
+            Выплата уже зафиксирована, отметки не меняют расчёт.</p>
+        </div>
+        <div className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <p className="font-display text-2xl font-semibold tabular">{rub(t.progress.paid)} <span className="text-base font-normal text-muted-foreground">из {rub(t.progress.total)}</span></p>
+          <p className="text-sm text-muted-foreground">
+            {t.progress.paid_people} из {t.progress.people} {plural(t.progress.people, "человек", "человека", "человек")} ·
+            осталось переводов: {t.progress.left_transfers}
+          </p>
+        </div>
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted">
+          <div className="h-full rounded-full bg-primary transition-all"
+               style={{ width: `${t.progress.total ? Math.round((100 * t.progress.paid) / t.progress.total) : 0}%` }} />
+        </div>
+        <label className="mt-4 flex h-11 items-center gap-2 rounded-xl bg-muted px-3.5">
+          <Search className="size-4 shrink-0 text-muted-foreground" />
+          <input className="w-full bg-transparent text-[15px] outline-none placeholder:text-muted-foreground"
+                 placeholder="Поиск по фамилии…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+      </section>
+      {[...byBank.entries()].map(([bank, list]) => {
+        const meta = t.banks.find((g) => g.bank === bank);
+        return (
+          <section key={bank} className="overflow-hidden rounded-3xl bg-card shadow-lift">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5 pb-2 md:px-6">
+              <h3 className="flex items-center gap-2 font-semibold">{bank}
+                {meta?.closed && <span className="rounded-full bg-go-soft px-2 py-0.5 text-[11px] font-semibold text-go">Банк закрыт</span>}
+              </h3>
+              <span className="text-sm font-semibold tabular">
+                {meta ? `${rub(meta.paid)} / ${rub(meta.total)} · ${meta.paid_people}/${meta.people}` : ""}
+              </span>
+            </div>
+            <ul className="divide-y">
+              {list.map((it) => {
+                const st = MARK_STATUS[it.status];
+                return (
+                  <li key={it.id} className={cn("px-5 py-4 md:px-6", it.status === "paid" && "bg-go-soft/40")}>
+                    <div className="flex items-start gap-3">
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="truncate font-semibold">{it.recipient ?? it.name}</span>
+                          <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold", st.cls)}>{st.label}</span>
+                        </span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">{it.name}</span>
+                        <span className="block text-sm">{it.phone ?? "нет телефона"}</span>
+                        {it.status === "partial" && (
+                          <span className="mt-0.5 block text-xs font-semibold text-wait">
+                            Выплачено {rub(it.paid)}, осталось {rub(it.remaining)}
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-right">
+                        <span className="block font-display text-lg font-semibold tabular">{rub(it.amount)}</span>
+                      </span>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button variant="secondary" className="press h-9 rounded-xl px-3 text-xs font-semibold" disabled={!it.phone}
+                              onClick={() => void copyText(it.phone ?? "", "Номер скопирован")}>
+                        <Copy /> Копировать номер
+                      </Button>
+                      <Button variant="secondary" className="press h-9 rounded-xl px-3 text-xs font-semibold"
+                              onClick={() => void copyText(String(it.amount), "Сумма скопирована")}>
+                        <Copy /> Копировать сумму
+                      </Button>
+                      {it.status !== "paid" && (
+                        <Button className="press h-9 rounded-xl px-3 text-xs font-semibold" disabled={!!busy}
+                                onClick={() => setDialog({ item: it, unmark: false })}>
+                          <Check /> Выплачено
+                        </Button>
+                      )}
+                      {it.marks.some((m) => !m.undone_at) && (
+                        <Button variant="ghost" className="press h-9 rounded-xl px-3 text-xs font-semibold text-muted-foreground"
+                                onClick={() => setDialog({ item: it, unmark: true })}>
+                          <X /> Снять отметку
+                        </Button>
+                      )}
+                      {it.marks.length > 0 && (
+                        <Button variant="ghost" className="press h-9 rounded-xl px-3 text-xs font-semibold text-muted-foreground"
+                                onClick={() => setHistoryOf(historyOf === it.id ? null : it.id)}>
+                          История ({it.marks.length})
+                        </Button>
+                      )}
+                    </div>
+                    {historyOf === it.id && (
+                      <ul className="mt-2 space-y-1 rounded-xl bg-muted/50 p-3 text-xs">
+                        {it.marks.map((m) => (
+                          <li key={m.id}>
+                            <span className="font-semibold tabular">{rub(m.amount)}</span>
+                            {" — "}{m.marked_by_name ?? "—"}, {dayMonth(m.marked_at.slice(0, 10))} {m.marked_at.slice(11, 16)}
+                            {m.comment ? `, ${m.comment}` : ""}
+                            {m.undone_at && (
+                              <span className="text-muted-foreground">
+                                {" — снял "}{m.undone_by_name ?? "—"}, {dayMonth(m.undone_at.slice(0, 10))} {m.undone_at.slice(11, 16)}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+              {list.length === 0 && <li className="px-5 py-4 text-sm text-muted-foreground md:px-6">Никого не нашлось.</li>}
+            </ul>
+          </section>
+        );
+      })}
+      {dialog && (
+        <MarkDialog batchId={batchId} item={dialog.item} unmark={dialog.unmark} close={() => setDialog(null)}
+                    onDone={(t2) => { setDialog(null); setData(t2); }} />
+      )}
+    </>
+  );
+}
+
+/** Отметка «Выплачено» (сумма — по умолчанию весь остаток, можно частично) и её снятие. */
+function MarkDialog({ batchId, item, unmark, close, onDone }: {
+  batchId: number; item: PayoutTransferItem; unmark: boolean; close: () => void;
+  onDone: (t: PayoutTransfers) => void;
+}) {
+  const [amount, setAmount] = useState(String(item.remaining));
+  const [comment, setComment] = useState("");
+  const { busy, run } = useAction();
+  return (
+    <AlertDialog open onOpenChange={(o) => !o && close()}>
+      <AlertDialogContent className="rounded-3xl">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="font-display">
+            {unmark ? `Снять отметку: ${item.recipient ?? item.name}?` : `Отметить «Выплачено»: ${item.recipient ?? item.name}?`}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {unmark
+              ? "Отметка станет «снятой» в истории строки: останется кто и когда снял. Расчёт не меняется."
+              : `Строка ${rub(item.amount)}${item.paid > 0 ? `, уже выплачено ${rub(item.paid)}` : ""}. Подтверждаете, что перевели деньги человеку.`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {!unmark && (
+          <label className="block space-y-1">
+            <span className="text-xs text-muted-foreground">Сумма, ₽ (частичная — меньше остатка)</span>
+            <input inputMode="numeric" className={cn(field, "tabular")} value={amount}
+                   onChange={(e) => setAmount(e.target.value.replace(/\D/g, "").slice(0, 8))} />
+          </label>
+        )}
+        <label className="block space-y-1">
+          <span className="text-xs text-muted-foreground">Комментарий (необязательно)</span>
+          <input className={field} value={comment} onChange={(e) => setComment(e.target.value.slice(0, 300))} />
+        </label>
+        <AlertDialogFooter>
+          <AlertDialogCancel className="rounded-xl">Отмена</AlertDialogCancel>
+          <AlertDialogAction className="rounded-xl" disabled={!!busy || (!unmark && !amount)}
+                             onClick={async (e) => {
+                               e.preventDefault();
+                               try {
+                                 const t2 = unmark
+                                   ? await run("mark", (k) => api.admin.unmarkPayout(batchId, { item_id: item.id, comment: comment.trim() || null }, k))
+                                   : await run("mark", (k) => api.admin.markPayout(batchId, {
+                                       item_id: item.id, amount: Number(amount), comment: comment.trim() || null }, k));
+                                 if (t2) {
+                                   haptic("success");
+                                   toast.success(unmark ? "Отметка снята" : "Отмечено: выплачено");
+                                   onDone(t2);
+                                 }
+                               } catch { /* toast shown */ }
+                             }}>
+            {busy === "mark" && <LoaderCircle className="animate-spin" />} {unmark ? "Снять" : "Выплачено"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

@@ -69,9 +69,10 @@ export const ADMIN_SECTIONS: AdminSection[] = [
   ] },
   { id: "reports", label: "Отчёты", need: ["review"], count: ["review", "no_show"] },
   { id: "discipline", label: "Дисциплина", need: ["review"], count: ["violations"] },
-  { id: "analytics", label: "Аналитика", keys: "статистика stats", tabs: [
+  { id: "analytics", label: "Аналитика", keys: "статистика stats эффективность оценка", tabs: [
     { id: "person", label: "Сотрудник", need: ["analytics"] },
     { id: "team", label: "Команда", need: ["analytics"] },
+    { id: "eff", label: "Эффективность", need: ["analytics"] },
     { id: "stats", label: "Статистика", need: ["review"] },
   ] },
 
@@ -87,8 +88,10 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     { id: "analytics", label: "Аналитика" }, { id: "ops", label: "Журнал" },
   ] },
   { id: "collections", label: "Сборы", need: ["finance"], keys: "сбор мероприятия взносы" },
-  { id: "subscriptions", label: "Подписки", need: ["finance", "subscription_delivery"], keys: "выдача подписок услуги", tabs: [
+  { id: "subscriptions", label: "Подписки", need: ["finance", "subscription_delivery"], keys: "выдача подписок услуги магазин единицы начисление", tabs: [
     { id: "catalog", label: "Каталог", need: ["finance"] },
+    { id: "accrual", label: "Начислить", need: ["money"] },
+    { id: "accruals", label: "История", need: ["money"] },
     { id: "delivery", label: "Выдача", need: ["subscription_delivery"] },
   ] },
 

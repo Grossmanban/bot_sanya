@@ -125,6 +125,8 @@ function PendingCard({ v, onPick }: { v: Violation; onPick: (mode: "fine" | "wai
   return (
     <section className="row-in space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
       <Head v={v} />
+      {/* 25.12 (ТЗ «Пешеходы» №14): the repeats — a hint for whoever decides, the amount is not changed by itself */}
+      {v.repeat_hint && <p className="rounded-2xl bg-wait-soft px-4 py-3 text-sm text-wait">{v.repeat_hint}</p>}
       {v.kind === "unmarked" ? (
         <p className="rounded-2xl bg-cancel-soft px-4 py-3 text-sm text-cancel">
           На {dayChip(v.week_start)} к сроку не было ни смены, ни выходного, хотя статус «Работаю».
@@ -223,14 +225,16 @@ function DecisionDrawer({ open, onClose, onDone }: {
   );
 }
 
-/** What the fine form needs: a violation from «Дисциплина», or a person without a mark in «День» (ТЗ 29.10 §6). */
-type FineTarget = Pick<Violation, "suggested_units" | "default_comment" | "unit_rate"> & { id?: number };
+/** What the fine form needs: a violation from «Дисциплина», or a person without a mark in «День» (ТЗ 29.10 §6);
+ *  `repeat_hint` — the repeats of this category (25.12, ТЗ «Пешеходы» №14), a text, never a change of the amount. */
+type FineTarget = Pick<Violation, "suggested_units" | "default_comment" | "unit_rate"> & { id?: number; repeat_hint?: string | null };
 type FineCall = (body: { units: number; comment: string; media_files: string[] }, key: string) => Promise<unknown>;
 
 /** ТЗ 29.10 §6: «Оштрафовать» from «День» — the same form and the same fine as «Дисциплина» (the server finds or
  * creates that day's violation and never makes a second fine). */
 export function UnmarkedFineDrawer({ open, onClose, onDone }: {
-  open: { day: string; userId: number; name: string; suggestedUnits: number; defaultComment: string; unitRate: number } | null;
+  open: { day: string; userId: number; name: string; suggestedUnits: number; defaultComment: string; unitRate: number;
+    repeatHint?: string | null } | null;
   onClose: () => void; onDone: () => void;
 }) {
   const wide = useWide();
@@ -250,7 +254,8 @@ export function UnmarkedFineDrawer({ open, onClose, onDone }: {
               )}
             </div>
             <DecisionForm key={`${open.userId}-${open.day}`} mode="fine" onDone={onDone}
-                          v={{ suggested_units: open.suggestedUnits, default_comment: open.defaultComment, unit_rate: open.unitRate }}
+                          v={{ suggested_units: open.suggestedUnits, default_comment: open.defaultComment,
+                               unit_rate: open.unitRate, repeat_hint: open.repeatHint ?? null }}
                           fineCall={(body, k) => api.admin.fineUnmarked(open.day, { user_id: open.userId, ...body }, k)} />
           </div>
         )}
@@ -295,6 +300,9 @@ function DecisionForm({ v, mode, onDone, fineCall }: { v: FineTarget; mode: "fin
           {v.suggested_units ? (
             <p className="mt-1.5 text-xs text-muted-foreground">За неотмеченный день по правилам — {v.suggested_units} ед.</p>
           ) : null}
+          {v.repeat_hint && (
+            <p className="mt-2 rounded-xl bg-wait-soft px-3 py-2 text-xs text-wait">{v.repeat_hint}</p>
+          )}
         </div>
       )}
 

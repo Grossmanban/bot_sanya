@@ -19,6 +19,7 @@ import { useAction, useLoad } from "@/lib/hooks";
 import { budgetOf, ocrLine, recognitions } from "@/lib/ocr";
 import { cn } from "@/lib/utils";
 import { LpBalanceView, StatusChip } from "../ladder/shared";
+import { OcrWait } from "../ui/ocr-wait";
 
 const KIND = { promote: { label: "Повышение", cls: "bg-go-soft text-go" }, demote: { label: "Понижение", cls: "bg-cancel-soft text-cancel" } };
 type OcrPhotos = { data: string; mime: string }[];  // скриншоты карьеры — base64 в JSON
@@ -417,14 +418,17 @@ function ScreenshotFill({ onDone, quota: loaded }: { onDone: () => Promise<unkno
           {busy === "ocr" && <LoaderCircle className="animate-spin" />} Распознать
         </Button>
       </div>
-      {/* 18.12: скриншоты ушли в модель — видно, что работа идёт, сколько ждать и что останется до перерыва */}
+      {/* 18.12: скриншоты ушли в модель; 25.12 (ТЗ №15): та же индикация «проверка/распознавание», что в мастере
+          выплат, — общий компонент OcrWait */}
       {busy === "ocr" && (
-        <p className="text-sm text-muted-foreground">
-          Распознаю скриншоты — обычно 10–30 секунд, на трудных — до двух минут.
-          {quota?.left != null && !paused && files.length > 0 && (quota.left > files.length
-            ? ` После этого до перерыва останется ещё ${recognitions(quota.left - files.length)}.`
-            : " После этого начнётся перерыв.")}
-        </p>
+        <OcrWait waited={0} label="Распознаю скриншоты…"
+                 note={files.length > 1 ? `Скриншотов: ${files.length}.` : null}
+                 afterLine={quota?.left != null && !paused && files.length > 0
+                   ? quota.left > files.length
+                     ? `После этого до перерыва останется ещё ${recognitions(quota.left - files.length)}`
+                     : "После этого начнётся перерыв"
+                   : null}
+                 afterWarn={!!quota && quota.left != null && quota.left <= quota.reserve + 1} />
       )}
       {rows && (
         <div className="space-y-2">

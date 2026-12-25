@@ -20,7 +20,7 @@ from .test_features import THU, FakeNotifier, at, run
 from .test_questionnaire_experience import EXP, aswho, new_candidate
 from .test_recruiting import FORM, invited
 
-EMPTY = {"pool": 0, "pending": 0, "overdue": 0, "done": 0, "declined": 0}
+EMPTY = {"pool": 0, "pending": 0, "overdue": 0, "done": 0, "declined": 0, "undelivered": 0}
 SENT = "UPDATE applications SET refresh_sent_at = ?"
 
 
@@ -87,32 +87,48 @@ def test_saving_the_questionnaire_answers_the_request(conn, make_user):
 
 
 def test_reminder_after_a_day_and_overdue_after_two(conn, make_user):
+    """25.12 (ТЗ «Пешеходы» №8): the first reminder goes after reply_reminder_hours, the repeats — after the same
+    interval, at most refresh_remind_max per request; the automatic reminders never move the overdue timer —
+    «Просрочено» comes reply_overdue_hours after the request, as before — and the mark of the actual actualization
+    (refreshed_at) stays where it is."""
     svc.ensure_admin(conn, 999, "Саня", "Владелец", "boss")
     apps = [new_candidate(conn, make_user, 6420 + i) for i in range(2)]
     recruiting.send_refresh(conn, svc.get_user_by_tg(conn, 999), None, key())
     sent = now_local()
+    deadline = (sent + timedelta(hours=48)).isoformat(timespec="seconds")
     conn.execute(SENT, (sent.isoformat(timespec="seconds"),))
+    conn.execute("UPDATE applications SET refresh_overdue_at = ?", (deadline,))  # the request's own deadline
     assert recruiting.refresh_due(conn, sent + timedelta(hours=23)) == ([], 0)
-    due, expired = recruiting.refresh_due(conn, sent + timedelta(hours=25))
+    due, expired = recruiting.refresh_due(conn, sent + timedelta(hours=25))     # the first reminder
     assert sorted(a["id"] for a in due) == sorted(a["id"] for a in apps) and expired == 0
-    rows = [dict(r) for r in conn.execute("SELECT * FROM applications")]
-    assert all(r["refresh_reminded_at"] and r["refresh_overdue_at"] is None for r in rows)
-    assert recruiting.refresh_due(conn, sent + timedelta(hours=26)) == ([], 0)  # the reminder — once
-    assert recruiting.refresh_due(conn, sent + timedelta(hours=49)) == ([], 2)
-    later = sent + timedelta(hours=50)
-    v = recruiting.view(conn, recruiting.get(conn, apps[0]["id"]), now=later)["refresh"]
-    assert (v["state"], v["reminded"], v["wait"], v["overdue_wait"]) == ("overdue", True, "2 дня 2 часа", "2 часа")
+    rows = [dict(r) for r in conn.execute("SELECT * FROM applications ORDER BY id")]
+    assert all(r["refresh_remind_count"] == 1 and r["refresh_reminded_at"] for r in rows)
+    assert all(r["refresh_overdue_at"] == deadline for r in rows)  # the reminder did not postpone it
+    assert recruiting.refresh_due(conn, sent + timedelta(hours=26)) == ([], 0)  # the interval has not passed
+    due, expired = recruiting.refresh_due(conn, sent + timedelta(hours=49))     # the second — and «Просрочено»
+    assert len(due) == 2 and expired == 2
+    due, expired = recruiting.refresh_due(conn, sent + timedelta(hours=74))     # the third — the last one
+    assert len(due) == 2 and expired == 2
+    assert recruiting.refresh_due(conn, sent + timedelta(hours=98)) == ([], 2)  # the repeats are over, still overdue
+    # «Просрочено» comes reply_overdue_hours after the request — the reminders did not postpone it (the counter in
+    # the base is already at its maximum: all three ticks above have run)
+    v = recruiting.view(conn, recruiting.get(conn, apps[0]["id"]), now=sent + timedelta(hours=49))["refresh"]
+    assert (v["state"], v["reminded"], v["remind_count"]) == ("overdue", True, 3)
     assert recruiting.refresh_counts(conn) == {**EMPTY, "overdue": 2}
+    # the history row of the cycle keeps the whole story; refreshed_at was never moved
+    hist = recruiting.refresh_view(conn, recruiting.get(conn, apps[0]["id"]))["history"]
+    assert hist == []  # the cycle is still open
+    assert all(r["refreshed_at"] is None for r in rows)
     assert [a["id"] for a in recruiting.refresh_listing(conn)] == sorted((a["id"] for a in apps), reverse=True)
     # nothing is deleted or decided: the candidates are still where they were
     assert {a["status"] for a in recruiting.listing(conn, "new")} == {"new"}
     assert len(recruiting.listing(conn, "new")) == 2
-    # the scheduler's tick sends the reminder; the person who already answered is left alone
+    # the scheduler's tick sends the reminder (and records what Telegram said); the answered one is left alone
     app = new_candidate(conn, make_user, 6429)
     recruiting.send_refresh(conn, svc.get_user_by_tg(conn, 999), [app["id"]], key())
     now = at(THU, "03:00")
     sent_ago(conn, 25, now)
-    conn.execute("UPDATE applications SET refresh_reminded_at = NULL, refresh_overdue_at = NULL, status = 'new'")
+    conn.execute("UPDATE applications SET refresh_reminded_at = NULL, refresh_overdue_at = NULL, refresh_remind_count = 0, status = 'new'")
     conn.execute("UPDATE applications SET refresh_state = 'done' WHERE id != ?", (app["id"],))
     tg = svc.get_user(conn, app["user_id"])["telegram_id"]
     n = FakeNotifier(conn)
@@ -120,7 +136,9 @@ def test_reminder_after_a_day_and_overdue_after_two(conn, make_user):
     assert "refresh_reminder" in ran
     assert [c for c, t in n.sent if "дополните анкету" in t] == [tg]
     row = recruiting.get(conn, app["id"])
-    assert row["refresh_reminded_at"] and row["refresh_overdue_at"] is None
+    assert row["refresh_reminded_at"] and row["refresh_remind_count"] == 1 and row["refresh_delivered"] == 1
+    (cycle,) = conn.execute("SELECT * FROM refresh_history WHERE application_id = ?", (app["id"],)).fetchall()
+    assert cycle["remind_count"] == 1 and cycle["delivered"] == 1 and cycle["outcome"] is None
 
 
 def test_the_candidate_may_refuse(conn, make_user):
@@ -213,7 +231,9 @@ def test_messages_screens_and_the_pill(conn, make_user):
     assert r.status_code == 409 and r.json()["code"] == "nobody"
     assert client.post("/api/admin/onboarding/refresh", json={"idempotency_key": key()},
                        headers=headers(worker["telegram_id"])).status_code == 403
-    # the onboarding's pill counts those past the time limit; the card says how long
+    # the onboarding's pill counts those past the time limit; the card says how long (here the repeats are over —
+    # the cap is reached, so the tick only puts the overdue mark reply_overdue_hours after the request)
+    conn.execute("UPDATE applications SET refresh_remind_count = 3")
     sent_ago(conn, 49)
     assert recruiting.refresh_due(conn)[1] == 1
     board = client.get("/api/admin/onboarding?tab=new", headers=h).json()
@@ -249,11 +269,16 @@ def test_answer_time_limits_in_settings(conn, make_user):
     r = client.patch(url, json={"reply_reminder_hours": 12, "reply_overdue_hours": 36}, headers=h)
     assert r.status_code == 200, r.text
     assert (r.json()["settings"]["reply_reminder_hours"], r.json()["settings"]["reply_overdue_hours"]) == (12, 36)
-    # the time control follows the settings
+    # the time control follows the settings (12 ч до напоминания, 36 ч до просрочки — от самой просьбы)
     app = new_candidate(conn, make_user, 6460)
     recruiting.send_refresh(conn, owner, [app["id"]], key())
-    sent_ago(conn, 13)
-    due, expired = recruiting.refresh_due(conn)
+    base = now_local()
+    deadline = (base + timedelta(hours=36)).isoformat(timespec="seconds")
+    conn.execute(SENT, ((base - timedelta(hours=13)).isoformat(timespec="seconds"),))
+    conn.execute("UPDATE applications SET refresh_overdue_at = ?", (deadline,))
+    due, expired = recruiting.refresh_due(conn, base)
     assert [a["id"] for a in due] == [app["id"]] and expired == 0
-    sent_ago(conn, 37)
-    assert recruiting.refresh_due(conn) == ([], 1)
+    assert recruiting.get(conn, app["id"])["refresh_overdue_at"] == deadline  # the automatic reminder did not move it
+    conn.execute("UPDATE applications SET refresh_remind_count = 3")  # the repeats are over
+    assert recruiting.refresh_due(conn, base + timedelta(hours=35)) == ([], 0)
+    assert recruiting.refresh_due(conn, base + timedelta(hours=37)) == ([], 1)

@@ -276,7 +276,7 @@ def test_migration_86_owner_only_deletion():
     conn.execute("UPDATE attendance_violations SET resolution_admin_id = NULL")  # the resolver's account is gone
     with pytest.raises(sqlite3.IntegrityError):  # a resolved row still needs its comment and time
         conn.execute("UPDATE attendance_violations SET resolution_comment = NULL")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 94
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS) == 101
     conn.close()
 
 
@@ -297,6 +297,13 @@ def sample_rows(conn, people) -> None:
     conn.execute("""INSERT INTO payout_items (batch_id, user_id, role, personal_volume, team_volume, base_calc, base,
                                              bonuses, fines, deductions, total, carried_debt)
                     VALUES ((SELECT MAX(id) FROM payout_batches), ?, 'employee', 1, 0, 1, 0, 0, 0, 0, 0, 0)""", (mid,))
+    # 25.12 (ТЗ «Пешеходы» №15): the wizard's draft with a photo and a «Выплачено» mark on the item above
+    conn.execute("INSERT INTO payout_drafts (user_id, state, revision, created_at, updated_at) VALUES (?, '{}', 1, ?, ?)",
+                 (mid, t, t))
+    conn.execute("INSERT INTO payout_draft_files (user_id, mime, data, sha256, created_at) VALUES (?, 'image/png', x'00', 's', ?)",
+                 (mid, t))
+    conn.execute("""INSERT INTO payout_marks (payout_item_id, user_id, amount, marked_by, marked_at)
+                    VALUES ((SELECT MAX(id) FROM payout_items), ?, 500, 999, ?)""", (mid, t))
     conn.execute("INSERT INTO broadcasts (author_id, audience, text, created_at) VALUES (999, 'all', 'Текст', ?)", (t,))
     broadcast = conn.execute("SELECT MAX(id) FROM broadcasts").fetchone()[0]
     conn.execute("INSERT INTO broadcast_deliveries (broadcast_id, user_id, delivered, sent_at) VALUES (?, ?, 1, ?)",
@@ -332,6 +339,12 @@ def sample_rows(conn, people) -> None:
     conn.execute("INSERT INTO quality_marks (user_id, week_start, pct, set_by, set_at) VALUES (?, '2026-01-05', 90, 999, 't')",
                  (mid,))
     conn.execute("INSERT INTO instructor_requests (user_id, created_at) VALUES (?, 't')", (mid,))
+    # 25.12 (ТЗ «Пешеходы» №16): заявка на замену номера — данные сотрудника, уходят с аккаунтом
+    conn.execute("INSERT INTO contact_requests (user_id, requested_by, status, reason, created_at) "
+                 "VALUES (?, 999, 'sent', 'номер не отвечает', 't')", (mid,))
+    # 25.12 (ТЗ «Пешеходы» №10): a confirmed work check — the measurement goes with the person's account
+    conn.execute("""INSERT INTO work_checks (user_id, kind, units, status, created_by, created_at)
+                    VALUES (?, 'cumulative', 20, 'confirmed', 999, '2026-10-15T16:00:00+03:00')""", (mid,))
     conn.execute("INSERT INTO training_day_trainers (training_date, trainer_id, recommended, set_at) VALUES ('2030-01-10', ?, 2, ?)",
                  (mid, t))
     # 18.12 (ТЗ онбординга §5): a wave — its author, its trainer and one invitation
@@ -343,6 +356,16 @@ def sample_rows(conn, people) -> None:
                     VALUES (?, (SELECT MIN(id) FROM applications), ?, 1, 't', ?)""", (wave, mid, mid))
     conn.execute("INSERT INTO fund_accruals (event_key, kind, user_id, amount, created_at) "
                  "VALUES ('sample:1', 'lazy_tax', ?, 250, 't')", (mid,))
+    # 25.12 (ТЗ «Пешеходы» №11): начисление единиц магазина — уходит с аккаунтом (_OWN_ROWS)
+    conn.execute("""INSERT INTO shop_accruals (user_id, kind, period_from, period_to, proposed_units, units,
+                    status, created_by, created_at) VALUES (?, 'accrual', '2030-01-01', '2030-01-07', 40, 40,
+                    'confirmed', 999, 't')""", (mid,))
+    # 25.12 (ТЗ «Пешеходы» №7): a conversion of the lazy pool and its write-off go with the person's account (_OWN_ROWS)
+    conversion = conn.execute("""INSERT INTO lazy_conversions (user_id, pool_units, rate_base, rate_lazy, unit_rate,
+                               fine_units, remainder_units, created_by, created_at) VALUES (?, 60, 120, 100, 120, 10, 0, 999, 't')""",
+                              (mid,)).lastrowid
+    conn.execute("INSERT INTO lazy_writes (user_id, units, kind, conversion_id, created_at) VALUES (?, 60, 'lazy_conversion', ?, 't')",
+                 (mid, conversion))
     # 18.12 (ТЗ финансов §13–14): sample collection + participant and subscription + member
     conn.execute("""INSERT INTO collections (title, mode, kind, organizer_id, version, created_by, created_at, updated_at)
                     VALUES ('Пробный сбор', 'voluntary', 'free', ?, 1, 999, 't', 't')""", (mid,))

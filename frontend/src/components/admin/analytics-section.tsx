@@ -7,7 +7,9 @@ import { Check, Download, LoaderCircle, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api, type AnalyticsBucket, type AnalyticsCard, type AnalyticsPersonRow, type AnalyticsTeam, type AnalyticsTeamPerson } from "@/lib/api";
+import { api, type AnalyticsBucket, type AnalyticsCard, type AnalyticsPersonRow, type AnalyticsTeam, type AnalyticsTeamPerson,
+         type Efficiency, type EfficiencyCandidate, type EfficiencyLeader, type EfficiencyPerson, type EfficiencyPoint,
+         type EffDirection, type EffZone } from "@/lib/api";
 import { WEEKDAYS_SHORT, addDays, dayMonth, parseDay, plural, rub, weekRange } from "@/lib/format";
 import { moscowToday, useAction, useLoad } from "@/lib/hooks";
 import { openProfile, tapHaptic } from "@/lib/telegram";
@@ -708,6 +710,248 @@ function Metric({ label, children }: { label: string; children: React.ReactNode 
     <div>
       <p className="text-xs text-muted-foreground">{label}</p>
       <p className="mt-0.5 font-semibold">{children}</p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 25.12 (ТЗ «Пешеходы» №2): вкладка «Эффективность»
+
+/* Слой оценки поверх обычной аналитики: система считает и рекомендует, решение о статусе — за руководителем
+   (LADDER не меняется, §23 п.16). Личная цель = запрос × min(1, выдано команде ÷ план команды) за день —
+   за объём, который не выдали, не наказываем. Периоды — те же пресеты, что в «Аналитике». */
+
+const EFF_ZONE_CLS: Record<NonNullable<EffZone>, string> = {
+  low: "bg-cancel-soft text-cancel",
+  norm: "bg-go-soft text-go",
+  high: "bg-primary/10 text-primary",
+};
+
+const EFF_ARROW: Record<NonNullable<EffDirection>, string> = { up: "▲", down: "▼", flat: "—" };
+
+const EFF_FLAG_RU: Record<string, string> = {
+  underfulfilled: "недовыполнение",
+  low_uph: "низкая производительность",
+  idle_possible: "возможное бездействие",
+};
+
+const EFF_TRAINING_RU: Record<string, string> = {
+  new: "новые", scheduled: "назначены", internship: "стажировка", done: "обучены",
+  rejected: "отклонены", returned: "вернулись",
+};
+
+function EffChip({ zone, zoneRu }: { zone: EffZone; zoneRu: string | null }) {
+  if (!zone || !zoneRu) return <span className="text-sm text-muted-foreground">нет данных</span>;
+  return <span className={cn("shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold", EFF_ZONE_CLS[zone])}>{zoneRu}</span>;
+}
+
+function EffDyn({ v }: { v: EffDirection }) {
+  if (!v) return <span className="text-muted-foreground">—</span>;
+  return <span title="К предыдущему периоду той же длины" className={cn("tabular", v === "up" ? "text-go" : v === "down" ? "text-cancel" : "text-muted-foreground")}>{EFF_ARROW[v]}</span>;
+}
+
+function EffPeriodPicker({ ranges, r, set }: {
+  ranges: { label: string; from: string; to: string }[];
+  r: { label: string; from: string; to: string };
+  set: (p: { label: string; from: string; to: string }) => void;
+}) {
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        {ranges.map((p) => (
+          <button key={p.label} onClick={() => { tapHaptic(); set(p); }}
+                  className={cn("press rounded-full px-4 py-2 text-sm font-semibold", r.label === p.label ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="space-y-1.5">
+          <span className="text-sm text-muted-foreground">С</span>
+          <DateInput className={field} value={r.from} onChange={(e) => e.target.value && set({ label: "", from: e.target.value, to: r.to })} />
+        </label>
+        <label className="space-y-1.5">
+          <span className="text-sm text-muted-foreground">По</span>
+          <DateInput className={field} value={r.to} onChange={(e) => e.target.value && set({ label: "", from: r.from, to: e.target.value })} />
+        </label>
+      </div>
+    </>
+  );
+}
+
+export function EfficiencySection() {
+  const bounds = useLoad(() => api.admin.analyticsBounds(), []);
+  const ranges = useMemo(() => presets(moscowToday(), bounds.data?.first_date), [bounds.data?.first_date]);
+  const [range, setRange] = useState(ranges[1]);
+  const eff = useLoad(() => api.admin.analyticsEfficiency(range.from, range.to), [range.from, range.to]);
+  return (
+    <div className="space-y-4">
+      <section className="space-y-4 rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <p className="text-xs font-semibold text-muted-foreground">Период</p>
+        <EffPeriodPicker ranges={ranges} r={range} set={setRange} />
+        <p className="text-xs text-muted-foreground">
+          Система считает и рекомендует: решение о статусе — за руководителем. Личная цель учитывает только
+          выданный команде объём — за невыданное оценка не наказывает.
+        </p>
+      </section>
+      {eff.error ? <p className="text-sm text-destructive">{eff.error.message}</p>
+        : !eff.data ? <Skeleton className="h-72 rounded-3xl" />
+          : <EfficiencyView data={eff.data} />}
+    </div>
+  );
+}
+
+function EfficiencyView({ data }: { data: Efficiency }) {
+  const t = data.team;
+  const s = data.settings;
+  const leaders = [...data.trainers.map((l) => ({ l, kind: "trainer" as const })),
+                   ...data.instructors.map((l) => ({ l, kind: "instructor" as const }))];
+  return (
+    <div className="space-y-4">
+      <section className="rounded-3xl bg-card p-5 shadow-lift md:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">Команда за период</h3>
+          <EffChip zone={t.zone} zoneRu={t.zone_ru} />
+        </div>
+        <p className="mt-2 text-sm text-muted-foreground">{t.summary}</p>
+        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
+          <Metric label="Людей">{t.people}</Metric>
+          <Metric label="Выдано">{t.issued ? `${t.issued} шт.` : "—"}</Metric>
+          <Metric label="Сделано">{t.done} шт.</Metric>
+          <Metric label="Закрыли выданное">{t.fulfillment_pct == null ? "—" : `${t.fulfillment_pct}%`}</Metric>
+          <Metric label="ед/час на человека">{t.units_per_hour == null ? "—" : t.units_per_hour}</Metric>
+          <Metric label="Норма ед/час">{s.norm_uph}</Metric>
+          <Metric label="Среднее по PRIME">
+            {t.prime_uph == null ? "—" : <span>{t.prime_uph} <span className="text-xs font-normal text-muted-foreground">({t.prime_count} чел.)</span></span>}
+          </Metric>
+          <Metric label="Динамика (выполнение · ед/час)">
+            <span className="inline-flex gap-1.5"><EffDyn v={t.dynamics.fulfillment} /><EffDyn v={t.dynamics.units_per_hour} /></span>
+          </Metric>
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          Зоны: ниже {s.low_pct}% цели — «ниже нормы», от {s.high_pct}% — «выше нормы». Оценка 0–100:
+          выполнение {s.weight_fulfillment} · ед/час {s.weight_uph} · качество {s.weight_quality}.
+        </p>
+      </section>
+
+      <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+        <div className="space-y-1 p-5 md:p-6">
+          <h3 className="font-semibold">Люди — по балльной оценке</h3>
+          <p className="text-sm text-muted-foreground">Выполнение считается от личной цели с поправкой на выданное.</p>
+        </div>
+        <div className="divide-y border-t">
+          {data.people.map((p) => <EffPersonRow key={p.user_id} p={p} />)}
+          {data.people.length === 0 && <p className="px-5 py-4 text-sm text-muted-foreground md:px-6">Нет людей в вашей сфере.</p>}
+        </div>
+      </section>
+
+      {data.points.length > 0 && (
+        <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+          <div className="space-y-1 p-5 md:p-6">
+            <h3 className="font-semibold">Точки</h3>
+            <p className="text-sm text-muted-foreground">Запрос, факт и результат/час по местам смен.</p>
+          </div>
+          <div className="divide-y border-t">
+            {data.points.map((pt) => <EffPointRow key={pt.name} pt={pt} />)}
+          </div>
+        </section>
+      )}
+
+      {(leaders.length > 0 || data.candidates.length > 0) && (
+        <section className="overflow-hidden rounded-3xl bg-card shadow-lift">
+          <div className="space-y-1 p-5 md:p-6">
+            <h3 className="font-semibold">Тренеры и инструкторы</h3>
+            <p className="text-sm text-muted-foreground">Средние показатели их людей и динамика команды.</p>
+          </div>
+          <div className="divide-y border-t">
+            {leaders.map(({ l, kind }) => <EffLeaderRow key={`${kind}-${l.leader_id}`} l={l} kind={kind} />)}
+            {data.candidates.map((c) => <EffCandidateRow key={c.user_id} c={c} />)}
+            {leaders.length === 0 && data.candidates.length === 0 &&
+              <p className="px-5 py-4 text-sm text-muted-foreground md:px-6">Пока некого показывать.</p>}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function EffPersonRow({ p }: { p: EfficiencyPerson }) {
+  return (
+    <div className="space-y-1.5 px-5 py-3 md:px-6">
+      <div className="flex items-center justify-between gap-2">
+        <button className="min-w-0 truncate text-left font-medium underline-offset-2 hover:underline"
+                onClick={() => openProfile(p.username, p.telegram_id, p.name)}>
+          {p.name}
+          {p.blocked && <span className="ml-1.5 rounded bg-cancel-soft px-1 text-xs font-semibold text-cancel">блок</span>}
+        </button>
+        <EffChip zone={p.zone} zoneRu={p.zone_ru} />
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sm">
+        <span className="tabular font-semibold">{p.score == null ? "—" : p.score}</span>
+        <span className="text-muted-foreground">из 100</span>
+        <span className="tabular">{p.done}/{p.goal} шт. · {p.fulfillment_pct == null ? "—" : `${p.fulfillment_pct}%`}</span>
+        <span className="tabular">{p.units_per_hour == null ? "—" : `${p.units_per_hour} ед/час`}</span>
+        <span className="tabular">качество {p.quality_pct == null ? "—" : `${p.quality_pct}%`}</span>
+        <span className="inline-flex gap-0.5"><EffDyn v={p.dynamics.fulfillment} /><EffDyn v={p.dynamics.units_per_hour} /></span>
+      </div>
+      {p.flags.length > 0 && (
+        <p className="text-xs font-medium text-wait">{p.flags.map((f) => EFF_FLAG_RU[f] ?? f).join(" · ")}</p>
+      )}
+      <p className="text-xs text-muted-foreground">{p.recommendation}</p>
+    </div>
+  );
+}
+
+function EffPointRow({ pt }: { pt: EfficiencyPoint }) {
+  return (
+    <div className="space-y-1 px-5 py-3 md:px-6">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate font-medium">{pt.name}</span>
+        <EffChip zone={pt.zone} zoneRu={pt.zone_ru} />
+      </div>
+      <p className="tabular text-sm text-muted-foreground">
+        {pt.done}/{pt.requested} шт. · {pt.people} чел. · {pt.hours} ч · {pt.units_per_hour == null ? "—" : `${pt.units_per_hour} ед/час`}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {!pt.registered
+          ? "Точки нет в справочнике «Точки»"
+          : pt.bonus_tiers > 0
+            ? `Надбавка до ${pt.bonus_max} ₽ за день · ступеней: ${pt.bonus_tiers}`
+            : "Без надбавки за точку"}
+      </p>
+    </div>
+  );
+}
+
+function EffLeaderRow({ l, kind }: { l: EfficiencyLeader; kind: "trainer" | "instructor" }) {
+  return (
+    <div className="space-y-1 px-5 py-3 md:px-6">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate font-medium">
+          {l.name} <span className="text-xs font-normal text-muted-foreground">({kind === "trainer" ? "тренер" : "инструктор"}, людей: {l.people})</span>
+        </span>
+        <span className="inline-flex shrink-0 gap-1"><EffDyn v={l.dynamics.fulfillment} /><EffDyn v={l.dynamics.units_per_hour} /></span>
+      </div>
+      <p className="tabular text-sm text-muted-foreground">
+        Сделано {l.done} шт. · выполнение {l.avg_fulfillment_pct == null ? "—" : `${l.avg_fulfillment_pct}%`} ·{" "}
+        {l.units_per_hour == null ? "—" : `${l.units_per_hour} ед/час`} · качество {l.avg_quality_pct == null ? "—" : `${l.avg_quality_pct}%`}
+      </p>
+    </div>
+  );
+}
+
+function EffCandidateRow({ c }: { c: EfficiencyCandidate }) {
+  const statuses = Object.entries(c.training.statuses)
+    .map(([k, n]) => `${EFF_TRAINING_RU[k] ?? k}: ${n}`).join(", ") || "нет назначений";
+  return (
+    <div className="space-y-1 bg-muted/40 px-5 py-3 md:px-6">
+      <p className="font-medium">
+        {c.name} <span className="text-xs font-normal text-muted-foreground">— кандидат в инструкторы, заявка с {dayMonth(c.requested_at.slice(0, 10))}</span>
+      </p>
+      <p className="tabular text-sm text-muted-foreground">
+        Своя неделя: {c.own.done}/{c.own.requested} шт. · {c.own.units_per_hour == null ? "—" : `${c.own.units_per_hour} ед/час`} ·{" "}
+        обучал: {c.training.count} ({statuses}) · закреплено людей: {c.assigned_people}
+      </p>
+      <p className="text-xs text-muted-foreground">Оценка за неделю до конца периода — что удаётся посчитать из данных.</p>
     </div>
   );
 }

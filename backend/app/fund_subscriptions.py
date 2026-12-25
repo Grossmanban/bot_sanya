@@ -23,9 +23,12 @@ from .db import transaction
 from .services import ServiceError, _check_key, full_name, log_event, now_iso
 
 TERM_FIELDS = ("price", "period_days", "pay_payout", "pay_manual", "payment_note", "grace_minutes", "grace_days",
-               "refund_days", "refund_mode", "delivery")
+               "refund_days", "refund_mode", "delivery",
+               # 25.12 (ТЗ «Пешеходы» №11): цена магазина снимается версиями, как рублёвая
+               "price_kind", "price_units", "market_price")
 ORG_FIELDS = ("title", "description", "cover_file_id", "cover_kind", "limit", "self_subscribe", "auto_renew",
-              "network_id", "audience", "product", "fund_percent", "currency")
+              "network_id", "audience", "product", "fund_percent", "currency",
+              "shop")  # 25.12 (ТЗ «Пешеходы» №11): показывать сотрудникам в магазине
 LIVE_PERIOD = ("awaiting_payment", "unpaid", "awaiting_activation", "active")
 AUTO_PAUSE = "auto:not_working"
 MAX_PHOTOS = 10
@@ -126,6 +129,24 @@ def _validate(conn, actor: dict, v: dict, creating: bool) -> dict:
     if v.get("currency", "RUB") != "RUB":
         raise ServiceError("Валюта — только рубли", 422, "bad_currency")
     out["currency"] = "RUB"
+    # 25.12 (ТЗ «Пешеходы» №11): цена магазина — 'rub' как прежде, 'units' фикс в единицах,
+    # 'dynamic' — единицы из рублёвой цены по личной ставке (считает shop.price_of при покупке)
+    kind = v.get("price_kind") or "rub"
+    if kind not in ("rub", "units", "dynamic"):
+        raise ServiceError("Вид цены — рубли, фикс в единицах или по ставке сотрудника", 422, "bad_price_kind")
+    out["price_kind"] = kind
+    pu = v.get("price_units")
+    if kind == "units":
+        if isinstance(pu, bool) or not isinstance(pu, int) or not 0 < pu <= 1_000_000:
+            raise ServiceError("Цена в единицах — целое число от 1", 422, "bad_price_units")
+    else:
+        pu = None
+    out["price_units"] = pu
+    mp = v.get("market_price")
+    if mp is not None and (isinstance(mp, bool) or not isinstance(mp, int) or mp < 0):
+        raise ServiceError("Рыночная цена — целое число рублей от 0", 422, "bad_market_price")
+    out["market_price"] = mp
+    out["shop"] = _flag(v.get("shop", 0), "Показывать в магазине")
     days = v.get("period_days")
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
         raise ServiceError("Период — целое число дней от 1 до 365", 422, "bad_period")
@@ -183,7 +204,10 @@ def _validate(conn, actor: dict, v: dict, creating: bool) -> dict:
 
 
 def period_paid(conn, p: dict) -> int:
-    """Оплаченная сумма периода: из выплаты — удержанное (_taken), вручную — вся цена после подтверждения."""
+    """Оплаченная сумма периода: из выплаты — удержанное (_taken), вручную — вся цена после подтверждения.
+    Покупка за единицы (25.12, ТЗ «Пешеходы» №11) оплачена сразу — рублёвого остатка не бывает."""
+    if p["pay_method"] == "units":
+        return p["price"]
     if p["pay_method"] == "manual":
         return p["price"] if p["paid_at"] else 0
     tx = finance.get(conn, p["tx_id"]) if p.get("tx_id") else None
@@ -270,24 +294,35 @@ def can_view(conn, user: dict, s: dict) -> bool:
 
 def rules(conn, s: dict, terms: dict | None = None) -> list[str]:
     t = terms or _terms_of(conn, s)
-    lines = [f"{t['price']} ₽ за {t['period_days']} {events._plural(t['period_days'], 'день', 'дня', 'дней')}"]
-    pay = []
-    if t["pay_payout"]:
-        pay.append("удержанием из ближайшей выплаты")
-    if t["pay_manual"]:
-        pay.append(f"самостоятельно: {t['payment_note']}")
-    lines.append("Оплата — " + " или ".join(pay))
-    lines.append("Продление — автоматически, пока не выключите" if s["auto_renew"] else "Продление — не продлевается")
-    if t["refund_days"]:
-        what = "вся сумма" if t["refund_mode"] == "full" else "сумма за неиспользованные дни"
-        lines.append(f"Отказ в первые {t['refund_days']} дней — вернётся {what}")
+    period = f"{t['period_days']} {events._plural(t['period_days'], 'день', 'дня', 'дней')}"
+    # 25.12 (ТЗ «Пешеходы» №11): позиция магазина — цена в единицах, рублёвых способов оплаты нет
+    if s["price_kind"] == "units":
+        lines = [f"{t['price_units']} ед. за {period}", "Оплата — рабочими единицами, спишутся с баланса при покупке"]
+    elif s["price_kind"] == "dynamic":
+        lines = [f"Цена — в рабочих единицах по вашей ставке (внутренняя цена {t['price']} ₽), срок — {period}",
+                 "Оплата — рабочими единицами, спишутся с баланса при покупке"]
     else:
-        lines.append("Отказ — без возврата оплаченного")
+        lines = [f"{t['price']} ₽ за {period}"]
+    pay = []
+    if s["price_kind"] == "rub":  # рублёвые правила — только для обычных подписок
+        if t["pay_payout"]:
+            pay.append("удержанием из ближайшей выплаты")
+        if t["pay_manual"]:
+            pay.append(f"самостоятельно: {t['payment_note']}")
+        lines.append("Оплата — " + " или ".join(pay))
+    lines.append("Продление — автоматически, пока не выключите" if s["auto_renew"] else "Продление — не продлевается")
+    if s["price_kind"] == "rub":
+        if t["refund_days"]:
+            what = "вся сумма" if t["refund_mode"] == "full" else "сумма за неиспользованные дни"
+            lines.append(f"Отказ в первые {t['refund_days']} дней — вернётся {what}")
+        else:
+            lines.append("Отказ — без возврата оплаченного")
     lines.append("Выдача услуги — сразу после оплаты" if t["delivery"] == "auto"
                  else "Выдача услуги — после подтверждения сотрудником")
-    lines.append(f"При нехватке заработка остаток удержится следующей выплатой; если оплаты не будет "
-                 f"{t['grace_days']} {events._plural(t['grace_days'], 'день', 'дня', 'дней')}, "
-                 f"услуга приостановится до оплаты")
+    if s["price_kind"] == "rub":
+        lines.append(f"При нехватке заработка остаток удержится следующей выплатой; если оплаты не будет "
+                     f"{t['grace_days']} {events._plural(t['grace_days'], 'день', 'дня', 'дней')}, "
+                     f"услуга приостановится до оплаты")
     lines.append("Если вы не согласитесь, ничего не произойдёт")
     return lines
 
@@ -316,8 +351,10 @@ def stats(conn, s: dict) -> dict:
             awaiting += 1
         if p["status"] == "awaiting_activation":
             activation += 1
-        paid_total += period_paid(conn, p)
-        expected += period_left(conn, p)
+        # 25.12 (ТЗ «Пешеходы» №11): покупки за единицы рублей фонду не приносят — в рублёвую статистику не считаем
+        if p["pay_method"] != "units":
+            paid_total += period_paid(conn, p)
+            expected += period_left(conn, p)
     return {"members": members, "working": working, "awaiting_payment": awaiting,
             "awaiting_activation": activation, "paid_total": paid_total, "expected": expected}
 
@@ -375,7 +412,8 @@ def _employee_view(conn, s: dict) -> dict:
     out = {k: s[k] for k in ("id", "status", "title", "description", "description_html", "cover_kind", "price",
                              "currency", "period_days", "limit", "self_subscribe", "auto_renew", "pay_payout",
                              "pay_manual", "payment_note", "grace_minutes", "grace_days", "refund_days",
-                             "refund_mode", "delivery", "version", "created_at", "closed_at")}
+                             "refund_mode", "delivery", "version", "created_at", "closed_at",
+                             "price_kind", "price_units", "market_price")}  # 25.12: цена магазина
     out["media"] = _media_urls(s)
     return out
 
@@ -517,7 +555,9 @@ def _refund(conn, s: dict, m: dict, p: dict, amount: int, actor_tg: int, reason:
 def _cancel_period(conn, s: dict, m: dict, p: dict, actor_tg: int, reason: str, refund: bool) -> int:
     terms = _terms_of(conn, s, p["terms_version"])
     paid = period_paid(conn, p)
-    amount = _refund_amount(conn, terms, p, paid) if refund else 0
+    # 25.12 (ТЗ «Пешеходы» №11): покупка за единицы рублей не возвращается — возврат единиц делает
+    # владелец корректировкой баланса (shop.correct), след сохраняется
+    amount = 0 if p["pay_method"] == "units" else (_refund_amount(conn, terms, p, paid) if refund else 0)
     _refund(conn, s, m, p, amount, actor_tg, reason)
     if p["tx_id"]:
         tx = finance.get(conn, p["tx_id"])
@@ -549,22 +589,24 @@ def create(conn, actor: dict, data: dict, key: str) -> dict:
                     "pay_manual": 0, "payment_note": None, "grace_minutes": 60, "grace_days": 3, "refund_days": 0,
                     "refund_mode": "full", "delivery": "auto", "product": None, "fund_percent": None,
                     "network_id": None, "audience": None, "cover_file_id": None, "cover_kind": None,
-                    "description": None}
+                    "description": None, "price_kind": "rub", "price_units": None, "market_price": None,
+                    "shop": 0}
         v = _validate(conn, actor, {**defaults, **data}, creating=True)
         stamp = now_iso()
         cols = ("status, title, description, description_html, cover_file_id, cover_kind, media, price, currency, "
                 'period_days, "limit", self_subscribe, auto_renew, pay_payout, pay_manual, payment_note, '
                 "grace_minutes, grace_days, refund_days, refund_mode, delivery, product, fund_percent, network_id, "
-                "audience, version, created_by, created_at, updated_at")
+                "audience, version, created_by, created_at, updated_at, price_kind, price_units, market_price, shop")
         cur = conn.execute(f"""INSERT INTO subscriptions ({cols}) VALUES ('active', ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)""",
                            (v["title"], v["description"], v["description_html"], v["cover_file_id"], v["cover_kind"],
                             v["price"], v["currency"], v["period_days"], v["limit"], v["self_subscribe"],
                             v["auto_renew"], v["pay_payout"], v["pay_manual"], v["payment_note"], v["grace_minutes"],
                             v["grace_days"], v["refund_days"], v["refund_mode"], v["delivery"], v["product"],
                             v["fund_percent"], v["network_id"],
                             json.dumps(v["audience"]) if v["audience"] else None,
-                            actor["telegram_id"], stamp, stamp))
+                            actor["telegram_id"], stamp, stamp,
+                            v["price_kind"], v["price_units"], v["market_price"], v["shop"]))
         sid = cur.lastrowid
         _snapshot(conn, sid, 1, v, actor["telegram_id"])
         _history(conn, sid, "Подписка создана", actor["telegram_id"])
@@ -585,6 +627,10 @@ def patch(conn, actor: dict, subscription_id: int, data: dict, key: str) -> dict
         if s["status"] == "closed":
             raise ServiceError("Закрытая подписка не меняется", 409, "bad_status")
         terms = _terms_of(conn, s)
+        # 25.12 (ТЗ «Пешеходы» №11): в версиях, снятых до магазина, новых полей нет — дополняем текущими
+        # колонками, чтобы сравнение с ними не ломало старые подписки
+        for k in ("price_kind", "price_units", "market_price"):
+            terms.setdefault(k, s[k])
         candidate = {**s, **terms, **data}
         candidate["audience"] = data.get("audience", events.audience_ids(s))
         v = _validate(conn, actor, candidate, creating=False)
@@ -682,6 +728,10 @@ def invite(conn, actor: dict, subscription_id: int, user_id: int, key: str) -> d
         s = _get(conn, subscription_id)
         if s["status"] != "active":
             raise ServiceError("Подписка не принимает подключений", 409, "subscription_closed")
+        # 25.12 (ТЗ «Пешеходы» №11): позиция магазина не приглашением — сотрудник покупает её сам
+        if s["price_kind"] != "rub":
+            raise ServiceError("Позицию магазина не приглашают — сотрудник покупает её сам за единицы",
+                               409, "shop_item")
         user = svc.get_user(conn, user_id)
         if user is None or user["status"] != "approved" or user["account_state"] == "blocked" or user["hidden_at"]:
             raise ServiceError("Сотрудник не найден", 404, "not_found")
@@ -953,6 +1003,9 @@ def subscribe(conn, user: dict, subscription_id: int, pay_method: str | None, ve
             raise ServiceError("Подписка не найдена", 404, "not_found")
         if s["status"] != "active":
             raise ServiceError("Подписка не принимает подключений", 409, "subscription_closed")
+        # 25.12 (ТЗ «Пешеходы» №11): позиция магазина покупается за единицы через /api/shop, не согласием
+        if s["price_kind"] != "rub":
+            raise ServiceError("Эта позиция покупается в магазине за рабочие единицы", 409, "shop_item")
         if not s["self_subscribe"]:
             raise ServiceError("Подключение только по приглашению владельца", 409, "bad_status")
         m = _member(conn, subscription_id, user["id"])
@@ -1184,6 +1237,46 @@ async def renew_due(conn, notifier, now: datetime | None = None) -> list[dict]:
         s = _get(conn, m["subscription_id"])
         user = svc.get_user(conn, m["user_id"])
         working = service_works(conn, s, m, p)
+        # 25.12 (ТЗ «Пешеходы» №11): позиция магазина продлевается за единицы — свой путь с проверкой баланса
+        if p["pay_method"] == "units":
+            from . import shop
+            with transaction(conn):
+                if working and m["auto_renew"] and s["status"] == "active" and not m["paused"]:
+                    price = shop.price_of(conn, s, None, m["user_id"])
+                    need = price["units"] or 0
+                    bal = shop.balance(conn, m["user_id"])
+                    if need <= 0 or need > p["units_price"]:
+                        _complete_period(conn, s, m, p, "Цена в единицах изменилась — продления нет")
+                        _history(conn, s["id"], f"Период №{p['n']} завершён: цена выросла "
+                                 f"{p['units_price']} → {need or '?'} ед.", 0)
+                        done.append({"period": p["id"], "action": "units_price_changed"})
+                        if notifier is not None and user:
+                            notifier.spawn(notifier.shop_renew_price_changed(s, user, p["units_price"], need))
+                    elif bal < need:
+                        _complete_period(conn, s, m, p, "Продления нет: не хватило единиц")
+                        _history(conn, s["id"], f"Продление периода №{p['n']} не состоялось: нужно {need} ед., "
+                                 f"на балансе {bal} ед.", 0)
+                        _audit(conn, 0, "shop_renew_shortfall", "subscription_period", p["id"],
+                               new={"need": need, "balance": bal})
+                        done.append({"period": p["id"], "action": "units_shortfall"})
+                        if notifier is not None and user:
+                            notifier.spawn(notifier.shop_renew_shortfall(s, user, need, bal))
+                    else:
+                        _complete_period(conn, s, m, p, "Продлён")
+                        np = shop._buy_period(conn, s, user, price, need, bal - need, 0, starts=_dt(p["ends_at"]))
+                        _history(conn, s["id"], f"Период №{p['n']} продлён за {need} ед. (период №{np['n']}, "
+                                 f"{price['formula']})", 0)
+                        _audit(conn, 0, "shop_renewed", "subscription_period", np["id"],
+                               new={"units": need, "rate": price["rate"]})
+                        done.append({"period": p["id"], "action": "units_renewed", "new": np["id"]})
+                        if notifier is not None and user:
+                            notifier.spawn(notifier.shop_renewed(s, user, np, need))
+                else:
+                    _complete_period(conn, s, m, p, "Период закончился, продления нет")
+                    done.append({"period": p["id"], "action": "completed"})
+                    if notifier is not None and user and p["status"] in ("active", "awaiting_payment"):
+                        notifier.spawn(notifier.subscription_completed(s, user, p))
+            continue
         with transaction(conn):
             if working and m["auto_renew"] and s["status"] == "active" and not m["paused"]:
                 if s["price"] > p["price"]:

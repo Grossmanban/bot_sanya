@@ -740,6 +740,45 @@ class Notifier:
             sent += await self.send(chat_id, escape(text), self._subscription_keyboard(s))
         return sent
 
+    # --------------------------------------------------------------- магазин (25.12, ТЗ «Пешеходы» №11)
+
+    async def shop_accrued(self, user: dict, units: int, date_from: str, date_to: str) -> bool:
+        f, t = date_from[8:10] + "." + date_from[5:7], date_to[8:10] + "." + date_to[5:7]
+        return await self.send(user["telegram_id"],
+                               f"🎁 Начислены рабочие единицы: +{units} ед. за период {f} – {t}. "
+                               f"Тратить — в «Магазине» приложения.",
+                               InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                                   text="Открыть магазин", web_app=WebAppInfo(url=app_link(open="shop")))]]))
+
+    async def shop_corrected(self, user: dict, units: int, note: str | None) -> bool:
+        sign = "+" if units >= 0 else "−"
+        text = (f"⚖️ Баланс единиц скорректирован: {sign}{abs(units)} ед."
+                + (f". Причина: {escape(note)}." if note else "."))
+        return await self.send(user["telegram_id"], text,
+                               InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                                   text="Открыть магазин", web_app=WebAppInfo(url=app_link(open="shop")))]]))
+
+    async def shop_purchased(self, s: dict, user: dict, p: dict, units: int) -> bool:
+        text = (f"🛒 Покупка «{escape(s['title'])}»: списано {units} ед., период "
+                f"{p['starts_at'][8:10]}.{p['starts_at'][5:7]} – {p['ends_at'][8:10]}.{p['ends_at'][5:7]}. "
+                + ("Услуга работает." if p["status"] == "active" else "Ждёт выдачи — сообщим, когда подключат."))
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def shop_renewed(self, s: dict, user: dict, p: dict, units: int) -> bool:
+        text = (f"🔄 «{escape(s['title'])}» продлена за {units} ед. — период до "
+                f"{p['ends_at'][8:10]}.{p['ends_at'][5:7]}.")
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def shop_renew_shortfall(self, s: dict, user: dict, need: int, have: int) -> bool:
+        text = (f"⏸ «{escape(s['title'])}» не продлена: нужно {need} ед., на балансе {have} ед. "
+                f"Услуга закончилась. Начислят единицы — купите заново.")
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
+    async def shop_renew_price_changed(self, s: dict, user: dict, old_units: int, new_units: int) -> bool:
+        text = (f"Цена «{escape(s['title'])}» в единицах выросла: было {old_units} ед., стало {new_units} ед. "
+                f"Автопродления не было — купите заново в магазине, если согласны.")
+        return await self.send(user["telegram_id"], text, self._subscription_keyboard(s))
+
     async def subscription_delivery_notice(self, s: dict, user: dict, p: dict, chat_id: int) -> bool:
         text = (f"🔑 {escape(svc.full_name(user))} ждёт выдачу услуги «{escape(s['title'])}» "
                 f"(период {p['starts_at'][8:10]}.{p['starts_at'][5:7]} – {p['ends_at'][8:10]}.{p['ends_at'][5:7]}).")
@@ -1529,6 +1568,18 @@ class Notifier:
             except Exception as exc:
                 log.warning("request card to %s failed: %s", chat, exc)
 
+    async def training_autostart(self, trainer: dict, app: dict) -> None:
+        """25.12 (ТЗ «Пешеходы» №17): the trainer started the training of their candidate by the personal right
+        «Начинать обучение без согласования». An informational notice (no decision to make) to those who would
+        otherwise have received the request; the candidate is told by `internship_started` as usual."""
+        cand = svc.get_user(self.conn, app["user_id"])
+        text = ("🎓 <b>Обучение начато без согласования</b>\n"
+                f"Кандидат: {person_link(cand, svc.fio_text(app['full_name']))}\n"
+                f"Тренер: {person_link(trainer)} — по личному праву «Начинать обучение без согласования». "
+                "Кандидату открыто приложение, стажировка идёт; решение от вас не требуется.")
+        chats = [c for c in svc.training_confirm_telegram_ids(self.conn) if c != trainer["telegram_id"]]
+        await self.staff_notice(chats, text, "onboarding")
+
     async def training_request_decided(self, req: dict, actor: dict, effect: dict | None) -> None:
         """Everyone learns the decision; the cards with buttons at every admin become «Решено: кем» (§4, В10)."""
         from . import training
@@ -1738,6 +1789,28 @@ class Notifier:
 
         return await self.send(person["telegram_id"],
                                templates.render(self.conn, "contacts_reminder", имя=escape(person["first_name"])), _open_app())
+
+    async def contact_replacement_requested(self, person: dict, reason: str | None) -> bool:
+        """25.12 (ТЗ «Пешеходы» №16): «Запросить замену номера» — the manager asks for a working number; the
+        button opens the app right on the contacts form."""
+        text = ("📞 <b>Руководитель просит заменить номер телефона</b>\n"
+                + (f"{escape(reason)}\n" if reason else "Номер не отвечает или оказался неверным.\n")
+                + "Укажите актуальный номер в приложении: «Профиль» → «Контакты для связи».")
+        if settings.webapp_url.startswith("https://"):
+            markup = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📞 Указать новый номер",
+                                     web_app=WebAppInfo(url=app_link(open="contacts")))
+            ]])
+        else:
+            markup = None
+        return await self.send(person["telegram_id"], text, markup)
+
+    async def username_reminder(self, person: dict) -> bool:
+        """25.12 (ТЗ «Пешеходы» №6): «Напомнить про username» из «Команды» — how to set it and why it helps."""
+        await self.send(person["telegram_id"],
+                        "👤 Пожалуйста, установите имя пользователя в Telegram: «Настройки» → «Имя пользователя».\n"
+                        "С ним руководитель и бот смогут открывать ваш профиль одной ссылкой — без поиска по ID.",
+                        _open_app())
 
     async def finish_requested(self, app: dict) -> None:
         from . import digest
@@ -2172,7 +2245,8 @@ class Notifier:
             f"{who(user)}\n"
             f"Дата: {ddmm_wd(day)}\n"
             f"Желаемый объём: {request['volume']} шт.\n"
-            f"Лимит команды на день: {limit} шт.\n"
+            + (f"📍 Точка: {escape(request['point'])}\n" if request.get("point") else "")
+            + f"Лимит команды на день: {limit} шт.\n"
             f"Уже запрошено: {reserved} шт.\n"
             f"Доступно: {max(0, limit - reserved)} шт.\n"
             + (f"💬 {escape(request['comment'])}\n" if request.get("comment") else "")
@@ -2180,7 +2254,18 @@ class Notifier:
         )
         # 19.12 (просьба владельца): запрос уходит не только владельцу/админу, но и руководителю сети
         # сотрудника — тренеру и инструктору (to_managers), с кнопками решения; каждый решает по своим людям.
+        # 25.12 (ТЗ «Пешеходы» №12): держатели личного права «График смен» тоже получают заявку — они
+        # решают её по всей команде, как владельцы (limits.decide это пускает). Кто уже получил как
+        # владелец/админ/руководитель сети, повторно не получает.
+        from . import networks as _networks
+
+        leads = {l["telegram_id"] for l in (_networks.trainer_of(self.conn, user), _networks.instructor_of(self.conn, user))
+                 if l}
+        holders = sorted(svc.granted_telegram_ids(self.conn, "schedule")
+                         - set(svc.admin_telegram_ids(self.conn)) - leads)
         await self.to_managers(user, text, limit_keyboard(request["id"]))
+        for chat in holders:
+            await self.send(chat, text, limit_keyboard(request["id"]))
 
     async def limit_request_decided(self, request: dict, actor: dict) -> None:
         user = svc.get_user(self.conn, request["user_id"])
@@ -2608,6 +2693,18 @@ class Notifier:
         await self.archive(["аннулирование", {"fine": "штраф", "bonus": "бонус"}.get(tx["type"], "вычет")],
                            f"↩️ АННУЛИРОВАН {title.upper()}{amount} — {who(user)}\nБыло: {escape(tx['reason'])}\n"
                            f"Причина: {escape(tx['decision_comment'] or '')}\nАннулировал: {who(actor)}", user)
+
+    async def lazy_converted(self, user: dict, pool_units: int, fine_units: int) -> None:
+        """25.12 (ТЗ «Пешеходы» №7): копилка налога на лень конвертирована в штрафные единицы — сотруднику
+        только штуки, без рублей (как у других штрафов, ТЗ 27.10 §19)."""
+        units = finance.units_text({"type": "fine", "pieces": fine_units})
+        await self.send(user["telegram_id"],
+                        f"🔁 Копилка налога на лень ({pool_units} шт.) конвертирована в штрафные единицы: {units}.\n"
+                        "Эти единицы гасятся как обычный штраф.")
+        await self.archive(["штраф", "конвертация"],
+                           f"🔁 КОНВЕРТАЦИЯ КОПИЛКИ НАЛОГА НА ЛЕНЬ — {who(user)}\n"
+                           f"Было в копилке: {pool_units} шт. → стало {finance.units_text({'type': 'fine', 'pieces': fine_units})}",
+                           user)
 
     # ------------------------------------------------------------ schedule violations (ТЗ 12.4)
 
